@@ -1,8 +1,10 @@
 """Таблица `ФайлBinary` ВОР (18 колонок) — эталон `PQ/ВОР/шаблон ВОР.xlsx`.
 
 Перенесено: идентификация строки, роли документа, разбор `КолВо`/`ЕдИзм`
-(`ДопКолВО`, пометки в `Проверку`), разметка разделов (`Раздел`) и удаление
-строк-заголовков разделов (`ВОР_База.pq`). Не перенесено: `ЛистыРД`, `NППРДСО`.
+(`ДопКолВО`, пометки в `Проверку`), разметка разделов (`Раздел`), удаление
+строк-заголовков разделов (`ВОР_База.pq`), `ЛистыРД` и `NППРДСО` из
+`СсылкаНаЧерСпе` (`core/pq_model/references.py`). Не перенесено: колонка
+`Предупреждение` (`ФайлBinary.pq:51–60`).
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ import math
 import re
 from typing import Any
 
-from core.pq_model import common
+from core.pq_model import common, references
 
 COLUMNS = (
     "ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка",
@@ -29,9 +31,6 @@ ROLES = {
     "КолВо": "КолВо",
     "ФормулаРасРасОбъРабИРасМат": "ФормулаРасчета",
 }
-
-# Поля, которые PQ вычисляет запросом, а Python пока не переносил.
-PENDING = ("ЛистыРД", "NППРДСО")
 
 # Служебные колонки разметки разделов (`ВОР_База.pq`, `служебные`): их значения
 # не считаются данными строки. Остальные колонки таблицы документа — «прочие».
@@ -55,12 +54,15 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             if mark["Удалить"]:
                 continue
             parsed = _quantity(row)
+            sheets = _sheets(row)
             item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
             for name, canonical in ROLES.items():
                 item[COLUMNS.index(name)] = common.role_value(row, canonical)
             item[COLUMNS.index("ЕдИзм")] = parsed["ЕдИзм"]
             item[COLUMNS.index("КолВо")] = parsed["КолВо"]
             item[COLUMNS.index("ДопКолВО")] = parsed["ДопКолВО"]
+            item[COLUMNS.index("ЛистыРД")] = sheets["ЛистыРД"]
+            item[COLUMNS.index("NППРДСО")] = sheets["NППРДСО"]
             item[COLUMNS.index("Раздел")] = mark["Раздел"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
@@ -167,6 +169,29 @@ def _quantity(row: dict[str, Any]) -> dict[str, Any]:
     if cached is None:
         cached = quantity(common.role_value(row, "КолВо"), common.role_value(row, "ЕдИзм"))
         row["_quantity"] = cached
+    return cached
+
+
+def _sheets(row: dict[str, Any]) -> dict[str, str]:
+    """`ЛистыРД` и `NППРДСО` строки — шаги `ФайлBinary` 13–27 над `СсылкаНаЧерСпе`.
+
+    Ссылки делятся по `Prefix` (выводится из шифра комплекта), разбираются
+    `fnParseChertezhi` и `fnParseSpec`; к `NППРДСО` добавляются позиции СО,
+    указанные в наименовании работ (`fnSpecFromName`). Без шифра проекта
+    (префикс не определить) обе колонки пустые.
+    """
+    cached = row.get("_sheets")
+    if cached is None:
+        prefix = references.project_prefix(row.get("ШифрПроекта"))
+        split = references.split_references(
+            common.role_text(row, "СсылкаНаЧерСпе"), prefix) if prefix else {}
+        cached = {
+            "ЛистыРД": references.parse_chertezhi(split.get("Чертежи"))["ЛистыРД"],
+            "NППРДСО": references.merge_numbers(
+                references.parse_spec(split.get("Спецификации"))["NППРДСО"],
+                references.spec_from_name(common.role_text(row, "НаименованиеРабот"))),
+        }
+        row["_sheets"] = cached
     return cached
 
 

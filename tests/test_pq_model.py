@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from core import database, documents_store
-from core.pq_model import so_table, vor_table
+from core.pq_model import references, so_table, vor_table
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -237,4 +237,99 @@ def test_numbering_row_is_dropped_like_pq(tmp_path):
     assert first["NПП"] == "4"
     assert (first["Строка"], first["ИдСтроки"]) == (2, "b_table_1.csv|2")
     assert first["Раздел"] == "Оборудование"
+
+
+
+def test_project_prefix_is_the_book_parameter():
+    """`Prefix` книги ВОР — часть шифра до номера проекта (лист `Prefix` шаблона)."""
+    assert references.project_prefix("ЕСТ-ПМ-80825-Р-1-КСОБ") == "ЕСТ-ПМ-80825-"
+    assert references.project_prefix("ЕСТ-ПМ-80825-1-АПС") == "ЕСТ-ПМ-80825-"
+    assert references.project_prefix("ВОР") == ""
+
+
+def test_references_split_into_drawings_and_specs():
+    """`fnSplitReferences`: кусок с `.СО` — спецификация, остальное — чертёж."""
+    prefix = "ЕСТ-ПМ-80825-"
+    text = ("ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.38; "
+            "ЕСТ-ПМ-80825-Р-1-КСОБ Лист 6 - 8; ЕСТ-ПМ-80825-Р-1-КСОБ.КЖ")
+    split = references.split_references(text, prefix)
+    assert split["Спецификации"] == "ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.38;"
+    assert split["Чертежи"] == ("ЕСТ-ПМ-80825-Р-1-КСОБ Лист 6 - 8;\n"
+                                "ЕСТ-ПМ-80825-Р-1-КСОБ.КЖ")
+    mixed = references.split_references("ЕСТ-ПМ-80825-Р-1-КСОБ. Л. 5 .СО поз. 3", prefix)
+    assert mixed["Чертежи"] == "ЕСТ-ПМ-80825-Р-1-КСОБ. Л. 5"
+    assert mixed["Спецификации"] == "ЕСТ-ПМ-80825-Р-1-КСОБ.СО поз. 3"
+
+
+def test_chertezhi_expand_ranges_and_keep_broken_ones():
+    """`fnParseChertezhi`: листы после первого числа, `6-8` разворачивается, `2-8.` — нет."""
+    assert references.parse_chertezhi("ЕСТ-ПМ-80825-Р-1-КСОБ Лист 6 - 8")["ЛистыРД"] == "6,7,8"
+    assert references.parse_chertezhi("ЕСТ-ПМ-80825-Р-1-КСОБ Лист 17, 18, 19")["ЛистыРД"] == "17,18,19"
+    assert references.parse_chertezhi("ЕСТ-ПМ-80825-Р-1-КСОБ.КЖ")["ЛистыРД"] == ""
+    assert references.parse_chertezhi("ЕСТ-ПМ-80825-1-АПС, (л. 2 – 11).")["ЛистыРД"] == "211,."
+    assert references.parse_chertezhi("ЕСТ-ПМ-80825-Р-1-АСПЗ листы 2-8.")["ЛистыРД"] == "2-8."
+    assert references.parse_chertezhi(None)["ЛистыРД"] == ""
+
+
+def test_spec_expands_ranges_and_marks_broken_levels():
+    """`fnParseSpec`: позиции после `.СО`, диапазоны расширяются, разные уровни — `ОШИБКА_УРОВНЕЙ`."""
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-АСПЗ.СО – поз.1.8")["NППРДСО"] == "1.8"
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.20,21")["NППРДСО"] == "20,21"
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-СО.СО поз. 11.4-11.6")["NППРДСО"] == "11.4,11.5,11.6"
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-СО.СО поз. 2.1-3.4")["NППРДСО"] == "ОШИБКА_УРОВНЕЙ(2.1-3.4)"
+    assert references.parse_spec(None)["NППРДСО"] == ""
+
+
+def test_spec_numbers_from_work_name():
+    """`fnSpecFromName`: «см. спец. Поз. 73», «поз. 12.14, 12.15» в наименовании работ."""
+    assert references.spec_from_name("см. спец. Поз. 73") == "73"
+    assert references.spec_from_name("Установка (ЕСТ-ПМ-80825-Р-1-СО (поз. 11.4-11.6))") == "11.4,11.5,11.6"
+    assert references.spec_from_name("поз. 12.14, 12.15") == "12.14,12.15"
+    assert references.spec_from_name("Монтаж кабеля") == ""
+    assert references.merge_numbers("38,20,21", "38,2.1.2") == "38,20,21,2.1.2"
+
+
+def test_vor_sheets_and_spec_numbers_from_references(tmp_path):
+    """`ЛистыРД`/`NППРДСО` строки ВОР: ссылки и позиции из наименования, как в `ФайлBinary`."""
+    connection = database.init_db(str(tmp_path / "r.db"))
+    path = r"C:\РД\ЕСТ-ПМ-80825-Р-1-КСОБ\ИЗМ1\ВОР.docx"
+    file_id = database.add_file(
+        connection, "c" * 64, path, "ВОР.docx",
+        {"doc_code": "ЕСТ-ПМ-80825-Р-1-КСОБ.ВОР", "doc_type": "ВОР", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
+                       (str(tmp_path / "c_table_1.csv"), file_id))
+    connection.commit()
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
+        "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"],
+        "rows": [
+            {"row_index": 1, "cells": ["1", "Прокладка кабеля", "м", "10"],
+             "canonical": {"NПП": "1", "НаименованиеРабот": "Прокладка кабеля", "ЕдИзм": "м",
+                           "КолВо": "10",
+                           "СсылкаНаЧерСпе": ("ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.38; "
+                                              "ЕСТ-ПМ-80825-Р-1-КСОБ Лист 6 - 8; "
+                                              "ЕСТ-ПМ-80825-Р-1-КСОБ.КЖ")}},
+            {"row_index": 2, "cells": ["2", "Монтаж (поз. 2.1.2, поз. 2.2.2)", "шт.", "1"],
+             "canonical": {"NПП": "2", "НаименованиеРабот": "Монтаж (поз. 2.1.2, поз. 2.2.2)",
+                           "ЕдИзм": "шт.", "КолВо": "1"}},
+            {"row_index": 3, "cells": ["3", "Оконцовка кабеля", "шт.", "4"],
+             "canonical": {"NПП": "3", "НаименованиеРабот": "Оконцовка кабеля", "ЕдИзм": "шт.",
+                           "КолВо": "4",
+                           "СсылкаНаЧерСпе": ("ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.20,21; "
+                                              "ЕСТ-ПМ-80825-Р-1-КСОБ.КЖ")}},
+        ],
+    }])
+    try:
+        header, rows = vor_table.build(connection, [file_id])
+    finally:
+        connection.close()
+    assert len(rows) == 3
+    first, second, third = (dict(zip(header, row)) for row in rows)
+    assert (first["ЛистыРД"], first["NППРДСО"]) == ("6,7,8", "38")
+    assert (second["ЛистыРД"], second["NППРДСО"]) == ("", "2.1.2,2.2.2")
+    assert (third["ЛистыРД"], third["NППРДСО"]) == ("", "20,21")
 

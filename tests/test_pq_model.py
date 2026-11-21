@@ -123,6 +123,17 @@ def test_compare_detects_header_order_mismatch():
     assert result["header_mismatch"] is True
 
 
+def test_compare_counts_duplicate_rows():
+    """Набор строк сравнивается с кратностью: повтор ключа — недостающая или лишняя строка."""
+    harness = _load_harness()
+    header = ["ИмяФайла", "Таблица", "Строка", "Тип"]
+    pq = [["a.docx", 1, 2, "дубль"], ["a.docx", 1, 2, "дубль"]]
+    result = harness.compare(header, pq, list(header), [["a.docx", 1, 2, "дубль"]])
+    assert (result["missing_rows"], result["extra_rows"]) == (1, 0)
+    # значения по колонкам сравниваются только на уникальных ключах
+    assert result["columns"] == {}
+
+
 def _mark_row(npp="", name="", columns=None):
     """Строка модели для разметки разделов: канонические роли и «прочие» колонки."""
     headers = ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"]

@@ -6,10 +6,11 @@
 Оба выгружают значения в UTF-16 TSV (pq_eval пишет его с расширением .xlsx, файл не zip).
 
 Запуск:
-  python -X utf8 scripts/pq_vs_python.py --pq <эталон> --kind vor|so [--db data/app.db]
+  python -X utf8 scripts/pq_vs_python.py --pq <эталон> --kind vor|so|link|crossing|only_so|only_vor|errors
+      [--db data/app.db] [--files "ВОР.docx;СО.doc"]
 
-Сравниваются состав и порядок колонок, набор строк (ключ: файл, таблица, строка) и
-значения по каждой колонке. Код возврата 1 — есть расхождения.
+Сравниваются состав и порядок колонок, набор строк (с кратностью) и значения по
+каждой колонке. Код возврата 1 — есть расхождения.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ import datetime as dt
 import os
 import sys
 import zipfile
+from collections import Counter
 from typing import Any
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +33,12 @@ from core.pq_model import build  # noqa: E402
 KEY = ("ИмяФайла", "Таблица", "Строка")
 # Таблица связи «строка ВОР — строка СО»: строка идентифицируется парой строк.
 LINK_KEY = ("ИмяФайла", "Таблица", "Строка", "СО_ИмяФайла", "СО_Таблица", "СО_Строка")
-KEYS = {"vor": KEY, "so": KEY, "link": LINK_KEY}
+# `Пересечение` — одна строка на пункт СО; `Ошибки` — замечание к паре или строке.
+CROSSING_KEY = ("ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "NППСО", "КлючСО")
+ERRORS_KEY = ("ТипПроблемы", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "NПП", "КлючСО",
+              "НаименованиеВОР", "НаименованиеСО")
+KEYS = {"vor": KEY, "so": KEY, "link": LINK_KEY, "only_so": KEY, "only_vor": KEY,
+        "crossing": CROSSING_KEY, "errors": ERRORS_KEY}
 
 
 
@@ -96,15 +103,28 @@ def _key(header: list[str], row: list[Any], names: tuple[str, ...] = KEY) -> tup
 def compare(header: list[str], rows: list[list[Any]],
             py_header: list[str], py_rows: list[list[Any]],
             examples: int = 3, names: tuple[str, ...] = KEY) -> dict[str, Any]:
-    """Расхождения по колонкам и строкам (без вывода; для тестов и отчёта)."""
+    """Расхождения по колонкам и строкам (без вывода; для тестов и отчёта).
+
+    Набор строк сравнивается с кратностью: повтор ключа (например, два одинаковых
+    замечания на листе `Ошибки`) виден как недостающая или лишняя строка. Значения
+    по колонкам сравниваются на ключах, которые встречаются по одному разу.
+    """
     result: dict[str, Any] = {"header_mismatch": False, "missing_rows": 0, "extra_rows": 0,
                               "columns": {}, "compared": 0}
     if header != py_header:
         result["header_mismatch"] = True
-    expected = {_key(header, row, names): row for row in rows}
-    actual = {_key(py_header, row, names): row for row in py_rows}
-    result["missing_rows"] = len(set(expected) - set(actual))
-    result["extra_rows"] = len(set(actual) - set(expected))
+    expected = Counter(_key(header, row, names) for row in rows)
+    actual = Counter(_key(py_header, row, names) for row in py_rows)
+    result["missing_rows"] = sum((expected - actual).values())
+    result["extra_rows"] = sum((actual - expected).values())
+    expected_first: dict[tuple, list[Any]] = {}
+    for row in rows:
+        expected_first.setdefault(_key(header, row, names), row)
+    actual_first: dict[tuple, list[Any]] = {}
+    for row in py_rows:
+        actual_first.setdefault(_key(py_header, row, names), row)
+    unique = [key for key in expected_first
+              if key in actual_first and expected[key] == 1 and actual[key] == 1]
     limit = min(len(header), len(py_header))
     for name in header[:limit]:
         column: list[str] = []
@@ -113,8 +133,8 @@ def compare(header: list[str], rows: list[list[Any]],
             result["columns"][name] = ["нет колонки в Python"]
             continue
         py_index = py_header.index(name)
-        for key in set(expected) & set(actual):
-            left, right = norm(expected[key][index]), norm(actual[key][py_index])
+        for key in unique:
+            left, right = norm(expected_first[key][index]), norm(actual_first[key][py_index])
             result["compared"] += 1
             if left != right and len(column) < examples:
                 column.append(f"{key}: PQ={left!r} Python={right!r}")
@@ -139,16 +159,16 @@ def _file_ids(connection: Any, filenames: list[str]) -> list[int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Сверка Python-таблицы с эталоном Power Query")
     parser.add_argument("--pq", required=True, help="выгрузка эталона (xlsx или UTF-16 TSV)")
-    parser.add_argument("--kind", required=True, choices=("vor", "so", "link"),
-                        help="какая таблица строится (link — связь «строка ВОР — строка СО»)")
+    parser.add_argument("--kind", required=True, choices=tuple(KEYS),
+                        help="какая таблица строится (link — связь «строка ВОР — строка СО», "
+                             "crossing/only_so/only_vor/errors — листы книги ВОР+СО)")
     parser.add_argument("--db", default=os.path.join(ROOT, "data", "app.db"))
+    parser.add_argument("--files", default="",
+                        help="документы комплекта через «;» — для выгрузок без колонки «ИмяФайла»")
     parser.add_argument("--examples", type=int, default=3)
     args = parser.parse_args()
 
     header, rows = read_reference(args.pq)
-    if "ИмяФайла" not in header:
-        print(f"в эталоне нет колонки «ИмяФайла»: {header}")
-        return 2
     if args.kind in ("vor", "so") and "ИдСтроки" in header:
         # `ВОР_Строки`/`СО_Строки` отбрасывают строки без `ИдСтроки` (пустая строка таблицы
         # шаблона, подпись «Итог», файл с ошибкой чтения) — выгрузка `ФайлBinary` их показывает.
@@ -163,9 +183,15 @@ def main() -> int:
     if any(name not in header for name in names):
         print(f"в эталоне нет колонок ключа строки {names}: {header}")
         return 2
-    filenames = list(dict.fromkeys(
-        str(row[header.index(name)] if header.index(name) < len(row) else "").strip()
-        for row in rows for name in names if name.endswith("ИмяФайла")))
+    if args.files:
+        filenames = [name.strip() for name in args.files.split(";") if name.strip()]
+    elif "ИмяФайла" in header:
+        filenames = list(dict.fromkeys(
+            str(row[header.index(name)] if header.index(name) < len(row) else "").strip()
+            for row in rows for name in names if name.endswith("ИмяФайла")))
+    else:
+        print(f"в эталоне нет колонки «ИмяФайла»: укажите документы ключом --files")
+        return 2
     connection = database.init_db(args.db)
     try:
         file_ids = _file_ids(connection, [name for name in filenames if name])

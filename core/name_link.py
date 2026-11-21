@@ -98,15 +98,24 @@ def name_match(vor_rows, so_rows, links):
     res = []
     for i, j in exact:
         v, s = vo[i], so[j]
-        res.append({"Статус": "по наименованию", "ИдСтроки": v["ИдСтроки"], "NПП": v["NПП"],
-                    "NППСО": s["NПП"], "КлючСО": s["КлючСО"], "СтрокСО": 1, "Номера": _t(s["NПП"])})
+        res.append(_record("по наименованию", v, s, 1, _t(s["NПП"])))
     for i, js in amb.items():
         js = sorted(js)
         v, s = vo[i], so[js[0]]
-        res.append({"Статус": "неоднозначно", "ИдСтроки": v["ИдСтроки"], "NПП": v["NПП"],
-                    "NППСО": s["NПП"], "КлючСО": s["КлючСО"], "СтрокСО": len(js),
-                    "Номера": ", ".join(_t(so[x]["NПП"]) for x in js[:5])})
+        res.append(_record("неоднозначно", v, s, len(js),
+                           ", ".join(_t(so[x]["NПП"]) for x in js[:5])))
     return res
+
+
+def _record(status, vor_row, so_row, count, numbers):
+    """Запись `СвязьПоИмени.pq`: поля ВОР и СО, статус, число подходящих пунктов СО и первые номера."""
+    return {"Статус": status, "ИдСтроки": vor_row.get("ИдСтроки"),
+            "ШифрПроекта": vor_row.get("ШифрПроекта"), "НомИзмПроекта": vor_row.get("НомИзмПроекта"),
+            "ДатаИзм": vor_row.get("ДатаИзм"), "NПП": vor_row.get("NПП"),
+            "НаименованиеВОР": _t(vor_row.get("НаименованиеРабот")),
+            "ДатаСО": so_row.get("ДатаИзм"), "NППСО": so_row.get("NПП"),
+            "НаименованиеСО": _t(so_row.get("НаименованиеИТехХар")), "КлючСО": so_row.get("КлючСО"),
+            "СтрокСО": count, "Номера": numbers}
 
 
 def shift_hints(link_rows, so_rows):
@@ -151,5 +160,7 @@ def shift_hints(link_rows, so_rows):
         if k == mv and k == ms and nv == 1 and ns == 1:
             v, s = vo[i], so[j]
             res.append({"ИдСтроки": v["ИдСтроки"], "NПП": _t(v["NПП"]), "КлючСО": s["КлючСО"], "NППСО": _t(s["NПП"]),
+                        "СО_ИмяФайла": s.get("ИмяФайла"), "СО_Таблица": s.get("Таблица"),
+                        "СО_Строка": s.get("Строка"),
                         "Ссылки": ", ".join(vor_refs[v["ИдСтроки"]])})
     return res

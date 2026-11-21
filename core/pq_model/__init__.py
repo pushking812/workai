@@ -5,18 +5,25 @@
 `ЛистыРД`/`NППРДСО` и условная колонка `Предупреждение`. В СО перенесено всё:
 шапка, идентификация строки, роли, `Раздел`, `РазделНПП`, `Комплект`, `Проверка`,
 сворачивание повторов `NПП` (`so_table.fold_repeats`) и `КлючСО`.
+Связь `Связь_ВОР_СО` и листы книги ВОР+СО (`Пересечение`, `Только_в_СО`,
+`Только_в_ВОР`, `Ошибки`) — в `link_table` и `sheets`.
 """
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, Callable
 
-from core.pq_model import link_table, so_table, vor_table
+from core.pq_model import link_table, sheets, so_table, vor_table
 
 BUILDERS: dict[str, Callable[..., tuple[list[str], list[list[Any]]]]] = {
     "vor": vor_table.build,
     "so": so_table.build,
     "link": link_table.build,
+    "crossing": partial(sheets.build, "crossing"),
+    "only_so": partial(sheets.build, "only_so"),
+    "only_vor": partial(sheets.build, "only_vor"),
+    "errors": partial(sheets.build, "errors"),
 }
 
 

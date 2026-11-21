@@ -44,7 +44,13 @@ ALLOWED_NUMBER_CHARS = "0123456789."
 
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
-    """Колонки эталона (34) и строки связи для указанных документов.
+    """Колонки эталона (34) и строки связи для указанных документов."""
+    vor_rows, so_rows = documents(connection, file_ids)
+    return list(COLUMNS), table(vor_rows, so_rows)
+
+
+def documents(connection: Any, file_ids: list[int]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Строки книг ВОР и СО словарями.
 
     Строки ВОР берутся из книги ВОР, строки СО — из книги СО, поэтому документы
     делятся по типу: в каждом запросе PQ видит только свою книгу.
@@ -53,19 +59,36 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
     so_ids = [file_id for file_id in file_ids if _doc_type(connection, file_id) == "СО"]
     vor_header, vor_rows = vor_table.build(connection, vor_ids)
     so_header, so_rows = so_table.build(connection, so_ids)
-    return list(COLUMNS), table([dict(zip(vor_header, row)) for row in vor_rows],
-                                [dict(zip(so_header, row)) for row in so_rows])
+    return ([dict(zip(vor_header, row)) for row in vor_rows],
+            [dict(zip(so_header, row)) for row in so_rows])
+
+
+def filtered(vor_rows: list[dict[str, Any]],
+             so_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Вход таблиц книги — строки как в `ВОР_Строки`/`СО_Строки`.
+
+    В ВОР не входят строки без `ИдСтроки` (пустая строка шаблона, подпись «Итог»,
+    файл с ошибкой чтения); в СО — строки без `ИдСтроки` и без `NПП`.
+    """
+    vor = [row for row in vor_rows if _text(row.get("ИдСтроки")) not in ("", "Итог")]
+    so = [row for row in so_rows if _text(row.get("ИдСтроки")) and _text(row.get("NПП"))]
+    return vor, so
 
 
 def table(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[list[Any]]:
-    """Строки `Связь_ВОР_СО` по связи `link_rows`.
+    """Строки `Связь_ВОР_СО` по связи `link_rows` (проекция `pair_rows` на 34 колонки)."""
+    return [[row.get(name, "") for name in COLUMNS] for row in pair_rows(vor_rows, so_rows)]
 
-    Вход фильтруется как `ВОР_Строки`/`СО_Строки` запросов: строки без `ИдСтроки`
-    (пустая строка шаблона, подпись «Итог», файл с ошибкой чтения) и строки СО без
-    `NПП` в связь не входят.
+
+def pair_rows(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Строки связи словарями: поля `COLUMNS`, счётчики группы и статусы пары.
+
+    Вход фильтруется как `ВОР_Строки`/`СО_Строки` запросов (`filtered`): строки без
+    `ИдСтроки` (пустая строка шаблона, подпись «Итог», файл с ошибкой чтения) и
+    строки СО без `NПП` в связь не входят. Используется `table` и листами книги
+    (`core/pq_model/sheets.py`).
     """
-    vor_rows = [row for row in vor_rows if _text(row.get("ИдСтроки")) not in ("", "Итог")]
-    so_rows = [row for row in so_rows if _text(row.get("ИдСтроки")) and _text(row.get("NПП"))]
+    vor_rows, so_rows = filtered(vor_rows, so_rows)
     vor_by_id: dict[str, dict[str, Any]] = {}
     for row in vor_rows:
         vor_by_id.setdefault(_text(row.get("ИдСтроки")), row)
@@ -94,12 +117,16 @@ def table(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list
         identifier = _text(row["ИдСтроки"])
         row["ВОР_УчтеноОдинРаз"] = 0 if identifier in seen else 1
         seen.add(identifier)
-    return [[row.get(name, "") for name in COLUMNS] for row in rows]
+    return rows
 
 
-def link_rows(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`ВОР_СвязьИтог`: связь по номеру плюс однозначные пары «по наименованию»."""
-    numbered = by_number(vor_rows, so_rows)
+def link_rows(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]],
+              numbered: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """`ВОР_СвязьИтог`: связь по номеру плюс однозначные пары «по наименованию».
+
+    `numbered` — уже посчитанный `by_number` (если вызывающий код считает его сам).
+    """
+    numbered = by_number(vor_rows, so_rows) if numbered is None else numbered
     links: list[dict[str, Any]] = [dict(row, СвязьПоИмени=0, NППВОР=None) for row in numbered]
     vor_by_id = {_text(row.get("ИдСтроки")): row for row in vor_rows}
     so_by_key = {_text(row.get("КлючСО")): row for row in so_rows}

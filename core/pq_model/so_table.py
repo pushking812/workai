@@ -2,13 +2,14 @@
 
 Перенесено: идентификация строки, роли документа, `NПП` без завершающей точки
 (`СО_База.pq:26–28`), `Комплект`, `Раздел`, `РазделНПП`, `Проверка`
-(`СО/ФайлBinary.pq:18–169`) и `КлючСО` (`ФайлBinary.pq:230–254`).
-Не перенесено: сворачивание повторов `NПП` (`Свернуть`, 174–228), см. `docs/pq_parity.md`.
+(`СО/ФайлBinary.pq:18–169`), сворачивание повторов `NПП` (`Свернуть`/`Свёрнутые`,
+174–228) и `КлючСО` (`ФайлBinary.pq:230–254`).
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 from typing import Any
 
 from core.pq_model import common
@@ -52,6 +53,22 @@ PREPOSITIONS = frozenset({
     "над", "под", "о", "об", "за", "у", "или",
 })
 
+# Сворачивание повторов `NПП` (`СлужебныеПоля` и `РазделНПП` шага `Свёрнутые`):
+# эти колонки в ключ группы не входят. `КлючСО` в PQ добавляется после сворачивания,
+# её значение и так определяется остальными ключами.
+FOLD_IGNORED = frozenset({
+    "ИдСтроки", "КолВо", "Примечание", "Масса1ЕдКг", "Строка", "РазделНПП", "КлючСО",
+})
+
+# Колонки, без которых шаг `Свёрнутые` не выполняется (`Table.HasColumns` в запросе).
+FOLD_REQUIRED = frozenset({"ИдСтроки", "NПП", "КолВо", "Примечание"})
+
+# Метки в примечании (`метки` запроса): наземная/подземная часть, зона, этаж, секция.
+NOTE_MARKERS = ("наземн", "подземн", "зона", "зоне", "этаж", "секци", "часть")
+
+# Знаков после запятой в сумме — формат `Number.ToText(сумма, "0.###############", "en-US")`.
+FOLD_DECIMALS = 15
+
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
     rows: list[dict[str, Any]] = []
@@ -74,7 +91,102 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             item[COLUMNS.index("РазделНПП")] = mark["РазделНПП"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
-    return list(COLUMNS), table
+    return list(COLUMNS), fold_repeats(list(COLUMNS), table)
+
+
+def fold_repeats(header: list[str], table: list[list[Any]]) -> list[list[Any]]:
+    """Сворачивание повторов `NПП` — шаги `Свёрнутые` и `Свернуть` (`ФайлBinary.pq:174–228`).
+
+    В одном файле номер пункта может встречаться несколько раз с разными объёмами
+    и примечаниями. Строки с совпадающими остальными полями (кроме `ИдСтроки`,
+    `КолВо`, `Примечание`, `Масса1ЕдКг`, `Строка` и `РазделНПП`) собираются в одну
+    на месте первой: объёмы складываются, примечания объединяются через `; `,
+    `Строка` — минимальная, `Масса1ЕдКг` очищается, а масса и объём каждой строки
+    дописываются в её примечание (`"примечание: масса: объём ед"`). Не сворачиваются
+    строки без `NПП` и группы, где объём не число; строки с разной меткой в примечании
+    (наземная/подземная часть, зона, этаж, секция) остаются отдельно.
+
+    Группы идут в порядке первого появления и даже без склейки собирают строки
+    с равным ключом в одно место — как `Table.Group` + `Table.Combine` в PQ.
+    """
+    if not table or not FOLD_REQUIRED <= set(header):
+        return table
+    note = header.index("Примечание")
+    keys = [index for index, name in enumerate(header) if name not in FOLD_IGNORED]
+    groups: dict[tuple, list[list[Any]]] = {}
+    for row in table:
+        key = tuple(row[index] for index in keys) + (_note_mark(_text(row, note)),)
+        groups.setdefault(key, []).append(row)
+    folded: list[list[Any]] = []
+    for rows in groups.values():
+        folded.extend(_fold_group(header, rows, header.index("NПП")))
+    return folded
+
+
+def _fold_group(header: list[str], rows: list[list[Any]], number: int) -> list[list[Any]]:
+    """`Свернуть`: одна строка вместо группы или группа без изменений."""
+    quantity = header.index("КолВо")
+    if not _can_fold(rows, number, quantity):
+        return rows
+    texts = [_text(row, quantity) for row in rows]
+    numbers = [_fold_number(text) for text in texts]
+    result = list(rows[0])
+    result[quantity] = _sum_text([value for value in numbers if value is not None], texts)
+    result[header.index("Примечание")] = "; ".join(
+        _note_parts(row, header, _text_field(rows[0], header, "ЕдИзм")) for row in rows)
+    if "Строка" in header:
+        line = header.index("Строка")
+        result[line] = min(row[line] for row in rows)
+    if "Масса1ЕдКг" in header:
+        result[header.index("Масса1ЕдКг")] = ""
+    return [result]
+
+
+def _can_fold(rows: list[list[Any]], number: int, quantity: int) -> bool:
+    """`можно`: в группе больше одной строки, `NПП` заполнен, все объёмы — числа."""
+    return (len(rows) > 1 and bool(_text(rows[0], number))
+            and all(_fold_number(_text(row, quantity)) is not None for row in rows))
+
+
+def _note_parts(row: list[Any], header: list[str], unit: str) -> str:
+    """`заметки`: примечание, масса 1 ед. и объём с единицей через `": "`."""
+    volume = _text_field(row, header, "КолВо")
+    parts = (_text_field(row, header, "Примечание"), _text_field(row, header, "Масса1ЕдКг"),
+             volume + " " + unit if volume and unit else volume)
+    return ": ".join(part for part in parts if part)
+
+
+def _note_mark(note: str) -> str:
+    """`меткаПрим`: примечание целиком, если в нём есть метка части, зоны, этажа или секции."""
+    text = note.strip().lower()
+    return text if text and any(marker in text for marker in NOTE_MARKERS) else ""
+
+
+def _fold_number(text: str) -> float | None:
+    """Объём строки числом: пробелы убираются, запятая — десятичная (`числа` в PQ)."""
+    if not text:
+        return None
+    try:
+        value = float(text.replace(" ", "").replace(",", "."))
+    except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _sum_text(numbers: list[float], texts: list[str]) -> str:
+    """Сумма объёмов текстом: до 15 знаков, запятая — если она была в исходных значениях."""
+    text = f"{sum(numbers):.{FOLD_DECIMALS}f}".rstrip("0").rstrip(".")
+    return text.replace(".", ",") if any("," in item for item in texts) else text
+
+
+def _text(row: list[Any], index: int) -> str:
+    """Значение ячейки текстом без крайних пробелов (`пусто` и `Text.Trim` в PQ)."""
+    return common.text(row[index]) if index < len(row) else ""
+
+
+def _text_field(row: list[Any], header: list[str], name: str) -> str:
+    """Значение колонки `name` — пустая строка, если колонки в шапке нет."""
+    return _text(row, header.index(name)) if name in header else ""
 
 
 def key_so(row: dict[str, Any], number: str | None = None) -> str:

@@ -526,3 +526,118 @@ def test_so_key_is_project_revision_date_number():
     assert so_table.key_so({"_canonical": {}}) == "|||"
 
 
+SO_HEADERS = ["Поз.", "Наименование и техническая характеристика", "Тип, марка, обозначение",
+              "Ед. изм.", "Кол-во", "Примечание", "Масса 1 ед., кг"]
+SO_ROLES = ["NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение", "ЕдИзм", "КолВо",
+            "Примечание", "Масса1ЕдКг"]
+
+
+def _so_document(tmp_path, rows, db_name="fold.db"):
+    """Документ СО в БД: строки — кортежи значений в порядке `SO_ROLES`."""
+    connection = database.init_db(str(tmp_path / db_name))
+    file_id = database.add_file(
+        connection, "9" * 64, r"C:\РД\ЕСТ-ПМ-80825-Р-1-КСОБ\ИЗМ1\СО.doc", "СО.doc",
+        {"doc_code": "ЕСТ-ПМ-80825-Р-1-КСОБ.СО", "doc_type": "СО", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
+                       (str(tmp_path / "99999999_table_1.csv"), file_id))
+    connection.commit()
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": SO_HEADERS,
+        "canonical_headers": SO_ROLES,
+        "rows": [{"row_index": index, "cells": list(values),
+                  "canonical": {role: value for role, value in zip(SO_ROLES, values) if value}}
+                 for index, values in enumerate(rows, start=1)],
+    }])
+    return connection, file_id
+
+
+def _build_so(connection, file_id):
+    header, rows = so_table.build(connection, [file_id])
+    return [dict(zip(header, row)) for row in rows]
+
+
+def test_so_repeated_numbers_are_folded(tmp_path):
+    """Повторы `NПП` склеиваются: объёмы суммируются, примечания — через `; ` (`Свернуть`)."""
+    connection, file_id = _so_document(tmp_path, [
+        ("1.1", "Прибор", "ЦПИУ", "шт.", "2", "", ""),
+        ("1.1", "Прибор", "ЦПИУ", "шт.", "0,5", "", ""),
+        ("1.2", "Кабель", "", "м", "5", "", ""),
+    ])
+    try:
+        rows = _build_so(connection, file_id)
+    finally:
+        connection.close()
+    assert len(rows) == 2  # два повтора свёрнуты в строку на месте первой
+    first, second = rows
+    assert (first["NПП"], first["КолВо"], first["Примечание"]) == ("1.1", "2,5", "2 шт.; 0,5 шт.")
+    assert (first["Строка"], first["Масса1ЕдКг"]) == (1, "")  # Строка — минимальная, масса очищена
+    assert first["КлючСО"] == "ЕСТ-ПМ-80825-Р-1-КСОБ|1|2026-05-20|1.1"
+    assert (second["NПП"], second["КолВо"], second["Строка"]) == ("1.2", "5", 3)
+
+
+def test_so_folded_note_keeps_mass_and_volume(tmp_path):
+    """В примечание склеенной строки идут примечание, масса 1 ед. и объём с единицей."""
+    connection, file_id = _so_document(tmp_path, [
+        ("2.1", "Прибор", "", "шт.", "1", "Основной", "1,5"),
+        ("2.1", "Прибор", "", "шт.", "3", "", ""),
+    ])
+    try:
+        rows = _build_so(connection, file_id)
+    finally:
+        connection.close()
+    assert len(rows) == 1
+    assert rows[0]["Примечание"] == "Основной: 1,5: 1 шт.; 3 шт."
+    assert rows[0]["КолВо"] == "4" and rows[0]["Масса1ЕдКг"] == ""
+
+
+def test_so_repeats_with_non_numeric_volume_stay_apart(tmp_path):
+    """Группа с нечисловым объёмом не сворачивается (`можно` в `Свернуть` ложно)."""
+    connection, file_id = _so_document(tmp_path, [
+        ("3.1", "Прибор", "", "шт.", "1", "первая", ""),
+        ("3.1", "Прибор", "", "шт.", "не число", "вторая", ""),
+    ])
+    try:
+        rows = _build_so(connection, file_id)
+    finally:
+        connection.close()
+    assert [(row["NПП"], row["КолВо"], row["Примечание"]) for row in rows] == [
+        ("3.1", "1", "первая"), ("3.1", "не число", "вторая")]
+
+
+def test_so_repeats_with_different_note_labels_stay_apart(tmp_path):
+    """Метка в примечании (часть, зона, этаж, секция) входит в ключ: такие повторы не склеиваются."""
+    connection, file_id = _so_document(tmp_path, [
+        ("4.1", "Труба", "", "м", "5", "Наземная часть", ""),
+        ("4.1", "Труба", "", "м", "7", "Подземная часть", ""),
+    ])
+    try:
+        rows = _build_so(connection, file_id)
+    finally:
+        connection.close()
+    assert [(row["NПП"], row["КолВо"]) for row in rows] == [("4.1", "5"), ("4.1", "7")]
+
+
+def test_so_fold_key_ignores_row_fields():
+    """В ключ склейки не входят `ИдСтроки`, `КолВо`, `Примечание`, `Масса1ЕдКг`, `Строка`, `РазделНПП`."""
+    header = list(so_table.COLUMNS)
+
+    def row(**values):
+        item = dict.fromkeys(header, "")
+        item.update({"NПП": "5.1", "ЕдИзм": "шт.", "КолВо": "1", "Строка": 1})
+        item.update(values)
+        return [item[name] for name in header]
+
+    folded = so_table.fold_repeats(header, [
+        row(),
+        row(ИдСтроки="b_table_1.csv|2", Строка=2, КолВо="2", РазделНПП="7"),
+    ])
+    assert len(folded) == 1
+    assert (folded[0][header.index("Строка")], folded[0][header.index("КолВо")]) == (1, "3")
+    assert folded[0][header.index("ИдСтроки")] == ""  # поля первой строки группы
+
+
+

@@ -114,6 +114,24 @@
 - `find_spec_in_name.py` — позиции СО в наименовании ВОР.
 - `show_errors_sheet.py <книга ВОР+СО>`, `show_only_lists.py <книга>`, `show_vor_refs.py <ФайлBinary.txt>` — печать листов «Ошибки», «Только_в_ВОР/СО» и ссылок ВОР.
 
+## Эталоны и переработка
+
+Для golden-сверки при переработке (ТЗ на переработку, этап 0 плана `docs/rework_plan.md`).
+
+### golden_collect.py
+Собирает готовые книги из `data/queries` в `РД/_golden/<метка>/` (папка в `.gitignore`).
+
+    python scripts/golden_collect.py            # последний полный комплект
+    python scripts/golden_collect.py --list     # какие комплекты есть
+    python scripts/golden_collect.py 20261115_040034
+
+### golden_compare.py
+Сравнивает две книги по значениям и порядку строк, стили и форматирование не учитываются (пустые строки в конце листа обрезаются, числа сравниваются с точностью 1e-9).
+
+    python scripts/golden_compare.py <книга A> <книга B> [--sheets Лист1,Лист2]
+
+Код возврата 0 — совпало, 1 — есть отличия (печатаются первые 20 с адресами R<строка>C<колонка>). Функции модуля (`compare_books`, `compare_sheets`, `describe`) используются тестом `tests/test_golden_compare.py`.
+
 ## Диагностика (только чтение)
 
 Отчёты по умолчанию лежат в `data/exports/probes/` (`dump_table_head.py` — в `data/exports/dumps/`).

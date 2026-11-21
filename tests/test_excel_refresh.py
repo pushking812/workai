@@ -54,3 +54,11 @@ def test_by_type_mode_does_not_refresh(tmp_path, monkeypatch):
     opened = []
     Controller(str(tmp_path / "db.sqlite")).build_queries([1], opener=opened.append, refresher=refresher)
     assert len(opened) == 3
+
+
+def test_make_reconcile_report_requires_books(tmp_path):
+    """Скрипт сверки остаётся dev-утилитой: кнопки в окне больше нет."""
+    from core import excel_refresh
+
+    result = excel_refresh.make_reconcile_report(str(tmp_path))
+    assert result["status"] == "error" and "комплекта" in result["message"]

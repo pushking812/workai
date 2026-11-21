@@ -15,8 +15,8 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import (database, documents_store, excel_refresh, exports, header_dictionary, kits,
-                  query_builder, reference_exchange, reference_store)
+from core import (database, doc_types, documents_store, excel_refresh, exports, header_dictionary,
+                  kits, query_builder, reference_exchange, reference_store)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -94,6 +94,8 @@ class Controller:
                     "SELECT file_id, COUNT(*) AS count FROM document_tables GROUP BY file_id"
                 )
             }
+            kits_list = documents_store.list_kits(connection)
+            reports = documents_store.list_reports(connection)
         finally:
             connection.close()
         found = self.registrar.get_items()
@@ -109,7 +111,12 @@ class Controller:
         for item in found:
             item.update(_file_stat(item.get("path")))
             item["filename"] = os.path.basename(item.get("path") or "")
-        return {"files": rows, "found": found}
+        return {
+            "files": rows,
+            "found": found,
+            "kits": kits_list,
+            "reports": reports,
+        }
 
     def add_files(self, paths: Iterable[str]) -> dict[str, Any]:
         """Ручное добавление: те же правила версий, что и у поиска."""
@@ -192,11 +199,17 @@ class Controller:
             connection.close()
         return {"status": "ok", **counts}
 
-    def build_queries(self, file_ids: list[int], opener=None, mode: str = query_builder.MODE_BY_TYPE,
+    def build_queries(self, file_ids: list[int], opener=None, mode: str | None = None,
                       refresher=None) -> dict[str, Any]:
-        """«Сформировать запросы»: копия шаблона по типу (`by_type`) или общая книга ВОР+СО (`vor_so`)."""
+        """«Сформировать запросы»: режим выбирается по типам выбранных документов.
+
+        Есть и ВОР, и СО — общая книга ВОР+СО; иначе книга на каждый тип.
+        `mode` можно передать явно (тесты, будущее окно выбора).
+        """
         if not file_ids:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
+        if mode is None:
+            mode = self._auto_mode(file_ids)
         try:
             result = query_builder.build_queries(file_ids, self.db_path, mode=mode)
         except query_builder.QueryBuildError as exc:
@@ -223,16 +236,71 @@ class Controller:
             out["refresh"] = refresh
         return out
 
-    def reconcile_report(self, opener=None, runner=None, folder: str | None = None) -> dict[str, Any]:
-        """«Отчёт ВОР+СО»: сверка итогов последнего комплекта книг и открытие файла."""
-        runner = runner or excel_refresh.make_reconcile_report
-        result = runner(folder or query_builder.QUERIES_DIR)
-        if result.get("status") == "ok":
+    def _auto_mode(self, file_ids: list[int]) -> str:
+        """`vor_so`, если среди выбранных есть и ВОР, и СО; иначе `by_type`."""
+        connection = database.init_db(self.db_path)
+        try:
+            types = {
+                (row or {}).get("doc_type")
+                for row in (database.get_file_by_id(connection, int(i)) for i in file_ids)
+                if row
+            }
+        finally:
+            connection.close()
+        if {doc_types.VOR, doc_types.SPEC} <= types:
+            return query_builder.MODE_VOR_SO
+        return query_builder.MODE_BY_TYPE
+
+    def open_report(self, report_id: int, opener=None) -> dict[str, Any]:
+        """Двойной клик по строке отчёта в дереве."""
+        connection = database.init_db(self.db_path)
+        try:
+            report = documents_store.get_report(connection, int(report_id))
+        finally:
+            connection.close()
+        if report is None:
+            return {"status": "error", "message": "отчёт не найден"}
+        path = report.get("file_path") or ""
+        if not path or not os.path.isfile(path):
+            return {"status": "error", "message": "файл отчёта не найден: " + (path or "путь не записан")}
+        try:
+            (opener or _open_in_system)(os.path.abspath(path))
+        except OSError:
+            pass
+        return {"status": "ok", "path": path}
+
+    def delete_report(self, report_id: int, with_processing_data: bool = False) -> dict[str, Any]:
+        """Крестик удаления отчёта (ТЗ п. 6.12).
+
+        `with_processing_data=False` — удаляется только запись и файл отчёта;
+        `True` — плюс данные обработки документов-источников, документы
+        возвращаются в статус «Сохранён».
+        """
+        connection = database.init_db(self.db_path)
+        try:
+            report = documents_store.get_report(connection, int(report_id))
+            if report is None:
+                return {"status": "error", "message": "отчёт не найден"}
+            path = report.get("file_path") or ""
+            documents_store.delete_report(connection, int(report_id))
+            reverted: list[int] = []
+            if with_processing_data:
+                for file_id in report.get("source_document_ids") or []:
+                    documents_store.delete_document_data(connection, int(file_id))
+                    database.update_file_status(
+                        connection, int(file_id), FileStatus.SAVED.value, error_message=None
+                    )
+                    reverted.append(int(file_id))
+        finally:
+            connection.close()
+        file_removed = False
+        if path and os.path.isfile(path):
             try:
-                (opener or _open_in_system)(result["path"])
+                os.remove(path)
+                file_removed = True
             except OSError:
-                pass  # отчёт создан; путь есть в ответе
-        return result
+                pass
+        return {"status": "ok", "file_removed": file_removed, "reverted": reverted}
 
     def check_headers(self, file_ids: list[int]) -> dict[str, Any]:
         """Перед «Сформировать запросы»: заголовки CSV без канонической роли."""
@@ -584,12 +652,16 @@ def delete_document_data(file_id) -> dict[str, Any]:
     return get_controller().delete_document_data(file_id)
 
 
-def build_queries(file_ids: list[int], mode: str = query_builder.MODE_BY_TYPE) -> dict[str, Any]:
+def build_queries(file_ids: list[int], mode: str | None = None) -> dict[str, Any]:
     return get_controller().build_queries(file_ids, mode=mode)
 
 
-def reconcile_report() -> dict[str, Any]:
-    return get_controller().reconcile_report()
+def open_report(report_id) -> dict[str, Any]:
+    return get_controller().open_report(report_id)
+
+
+def delete_report(report_id, with_processing_data=False) -> dict[str, Any]:
+    return get_controller().delete_report(report_id, with_processing_data)
 
 
 def check_headers(file_ids: list[int]) -> dict[str, Any]:

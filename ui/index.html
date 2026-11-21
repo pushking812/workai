@@ -30,11 +30,11 @@
       <button id="btn-save" class="icon accent" title="Сохранить выделенные файлы" disabled>
         <svg viewBox="0 0 24 24"><path d="M5 3h11l3 3v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3M7 21v-7h10v7"/></svg>
       </button>
-      <button id="btn-queries" class="icon primary" title="Сформировать запросы: копия шаблона Power Query со списком CSV выделенных файлов" disabled>
+      <button id="btn-queries" class="icon primary" title="Сформировать запросы: книга Power Query по выбранным документам (режим выбирается по типам)" disabled>
         <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8 13h8M8 17h8"/></svg>
       </button>
-      <button id="btn-report" class="icon" title="Отчет ВОР+СО: сверка итогов по последнему сформированному комплекту (книги должны быть обновлены)">
-        <svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M8 17v-3M12 17v-6M16 17v-4"/></svg>
+      <button id="btn-kit" class="icon primary" title="Сформировать комплект: сохранить документы комплекта и сформировать по ним запросы" disabled>
+        <svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4-9 4-9-4z"/><path d="M3 12l9 4 9-4M3 17l9 4 9-4"/></svg>
       </button>
       <button id="btn-exit" class="icon danger" title="Выход">
         <svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
@@ -306,16 +306,14 @@
     </div>
   </div>
 
-  <div id="queries-mode-popup" class="popup" hidden>
+  <div id="report-delete-popup" class="popup" hidden>
     <div class="popup-body small">
-      <div class="popup-title">Сформировать запросы</div>
-      <div class="confirm-text">Выберите вариант:
-• По типам документов — отдельная книга на каждый тип.
-• ВОР+СО — три книги в одной папке: ВОР, СО и общая со сверкой, которая читает две другие (нужны файлы обоих типов).</div>
+      <div class="popup-title">Удалить отчёт</div>
+      <div class="confirm-text">Удалить также данные обработки связанных документов? «Только отчёт» — удаляется запись и файл отчёта, документы остаются «Обработан». «Отчёт + данные» — удаляются данные обработки, документы возвращаются в «Сохранён».</div>
       <div class="popup-actions">
-        <button id="queries-mode-cancel">Отмена</button>
-        <button id="queries-mode-by-type" class="primary">По типам документов</button>
-        <button id="queries-mode-vor-so" class="primary">ВОР+СО</button>
+        <button id="report-delete-cancel">Отмена</button>
+        <button id="report-delete-only">Только отчёт</button>
+        <button id="report-delete-with-data" class="primary">Отчёт + данные</button>
       </div>
     </div>
   </div>

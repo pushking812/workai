@@ -34,6 +34,8 @@ const state = {
   interval: 60,
   bgTimer: null,
   expanded: new Set(),
+  reports: [],
+  kitAfterSave: null,
 };
 
 // Папки поиска = выбранные комплекты внутри корневой папки.
@@ -48,7 +50,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   body: $("grid-body"), empty: $("empty"), status: $("status-text"), progress: $("progress"),
   search: $("btn-search"), stop: $("btn-stop"), add: $("btn-add"), save: $("btn-save"),
-  queries: $("btn-queries"),
+  queries: $("btn-queries"), kit: $("btn-kit"),
   hide: $("btn-hide"), showHidden: $("btn-show-hidden"), exit: $("btn-exit"),
   settings: $("btn-settings"), filter: $("input-filter"),
   selectAll: $("btn-select-all"), chkAll: $("chk-all"), count: $("selected-count"),
@@ -129,6 +131,7 @@ function mergeRows(data) {
 async function refresh() {
   const data = await api().get_files();
   state.rows = mergeRows(data);
+  state.reports = data.reports || [];
   const ids = new Set(state.rows.map((r) => r.id));
   for (const id of [...state.selected]) if (!ids.has(id)) state.selected.delete(id);
   if (state.hiddenMode && !state.rows.some((r) => r.db_status === "HIDDEN")) leaveHiddenMode();
@@ -218,19 +221,27 @@ function buildKitTree(rows) {
     const revs = codes.get(code);
     if (!revs.has(rev)) revs.set(rev, new Map());
     const dates = revs.get(rev);
-    if (!dates.has(date)) dates.set(date, []);
-    dates.get(date).push(row);
+    if (!dates.has(date)) dates.set(date, { kitId: row.kit_id ?? null, files: [] });
+    const kit = dates.get(date);
+    if (kit.kitId == null) kit.kitId = row.kit_id ?? null;
+    kit.files.push(row);
   }
   const byName = (x, y) => String(x[0]).localeCompare(String(y[0]), "ru", { numeric: true });
   return [...codes].sort(byName).map(([code, revs]) => ({
     name: code, key: "kit:c:" + code,
     revisions: [...revs].sort(byName).map(([rev, dates]) => ({
       name: `Изм.${rev}`, key: `kit:r:${code}|${rev}`,
-      dates: [...dates].sort(byName).map(([date, files]) => ({
-        name: `от ${shortDate(date)}`, key: `kit:d:${code}|${rev}|${date}`, files,
+      dates: [...dates].sort(byName).map(([date, kit]) => ({
+        name: `Комплект ${date ? "от " + shortDate(date) : "без даты"}`,
+        key: `kit:d:${code}|${rev}|${date}`,
+        files: kit.files, kitId: kit.kitId,
       })),
     })),
   }));
+}
+
+function reportsForKit(kitId) {
+  return state.reports.filter((r) => (r.kit_id ?? null) === (kitId ?? null));
 }
 
 function renderKitTree(rows) {
@@ -243,14 +254,113 @@ function renderKitTree(rows) {
       const revHead = groupRow(rev.name, rev.key, 2, rev.dates.flatMap((d) => d.files));
       el.body.appendChild(revHead.tr);
       if (!revHead.open) continue;
-      for (const date of rev.dates) {
-        const dateHead = groupRow(date.name, date.key, 3, date.files);
-        el.body.appendChild(dateHead.tr);
-        if (!dateHead.open) continue;
-        for (const row of date.files) el.body.appendChild(fileRow(row));
+      for (const kit of rev.dates) {
+        const kitHead = groupRow(kit.name, kit.key, 3, kit.files);
+        el.body.appendChild(kitHead.tr);
+        if (!kitHead.open) continue;
+        const docsKey = "kit:docs:" + kit.key;
+        const docsOpen = state.filter.trim() !== "" || state.expanded.has(docsKey);
+        el.body.appendChild(subGroupRow("Документы", docsKey, docsOpen, kit.files.length));
+        if (docsOpen) {
+          for (const row of kit.files) {
+            el.body.appendChild(fileRow(row));
+            if (row.has_data) el.body.appendChild(savedDataRow(row));
+          }
+        }
+        const reports = reportsForKit(kit.kitId);
+        const reportsKey = "kit:reports:" + kit.key;
+        const reportsOpen = state.filter.trim() !== "" || state.expanded.has(reportsKey);
+        el.body.appendChild(subGroupRow("Отчеты", reportsKey, reportsOpen, reports.length));
+        if (reportsOpen) {
+          for (const report of reports) el.body.appendChild(reportRow(report));
+        }
       }
     }
   }
+}
+
+function subGroupRow(label, key, open, count) {
+  const tr = document.createElement("tr");
+  tr.className = "group level-4";
+  const empty = document.createElement("td");
+  empty.className = "col-check";
+  tr.appendChild(empty);
+  const td = document.createElement("td");
+  td.colSpan = 8;
+  td.textContent = `${open ? "▼" : "▶"} ${label}  (${count})`;
+  td.title = td.textContent;
+  tr.appendChild(td);
+  tr.addEventListener("click", () => {
+    if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
+    saveUi();
+    render();
+  });
+  return tr;
+}
+
+function savedDataRow(row) {
+  const tr = document.createElement("tr");
+  tr.className = "file-child";
+  const empty = document.createElement("td");
+  empty.className = "col-check";
+  tr.appendChild(empty);
+  const td = document.createElement("td");
+  td.colSpan = 7;
+  td.textContent = "Сохранённые данные";
+  td.title = "Двойной щелчок — книга с листами Метаданные, Данные, Ошибки";
+  tr.appendChild(td);
+  tr.appendChild(document.createElement("td"));
+  tr.addEventListener("dblclick", () => openCsv(row));
+  tr.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    showContextMenu(event.clientX, event.clientY, [
+      { label: "Открыть сохранённые данные", action: () => openCsv(row) },
+      { label: "Удалить сохранённые данные", action: () => onDeleteDocumentData(row) },
+    ]);
+  });
+  return tr;
+}
+
+function reportTitle(report) {
+  const type = report.report_type || "Отчет";
+  const merged = report.kit_id == null && (report.source_document_ids || []).length > 1;
+  return `Отчет ${type}` + (merged ? " (объединенный)" : "");
+}
+
+function reportRow(report) {
+  const tr = document.createElement("tr");
+  tr.className = "report-row";
+  const empty = document.createElement("td");
+  empty.className = "col-check";
+  tr.appendChild(empty);
+  const td = document.createElement("td");
+  td.colSpan = 7;
+  const sources = (report.source_document_ids || []).length;
+  td.textContent = `${reportTitle(report)} — ${shortDate(report.created_at) || "без даты"}`
+    + ` — источников ${sources}` + (report.file_path ? "" : " (файл не записан)");
+  td.title = report.file_path || "";
+  tr.appendChild(td);
+  const actions = document.createElement("td");
+  actions.className = "actions-cell";
+  const cross = document.createElement("button");
+  cross.className = "icon-btn";
+  cross.textContent = "✕";
+  cross.title = "Удалить отчёт";
+  cross.addEventListener("click", (event) => {
+    event.stopPropagation();
+    onDeleteReport(report);
+  });
+  actions.appendChild(cross);
+  tr.appendChild(actions);
+  tr.addEventListener("dblclick", () => onOpenReport(report));
+  tr.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    showContextMenu(event.clientX, event.clientY, [
+      { label: "Открыть", action: () => onOpenReport(report) },
+      { label: "Удалить отчёт", action: () => onDeleteReport(report) },
+    ]);
+  });
+  return tr;
 }
 
 function groupRow(label, key, level, files) {
@@ -395,6 +505,14 @@ function fileRow(row) {
   // Двойной щелчок по статусу: книга отчёта по документу (Метаданные, Данные, Ошибки).
   // Только по ячейке статуса: двойной щелчок по тексту выделяет слово, а не открывает файл.
   status.addEventListener("dblclick", () => openCsv(row));
+  tr.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    showContextMenu(event.clientX, event.clientY, [
+      { label: "Открыть документ", action: () => api().open_document(row.path) },
+      { label: "Открыть сохранённые данные", action: () => openCsv(row) },
+      { label: "Удалить сохранённые данные", action: () => onDeleteDocumentData(row) },
+    ]);
+  });
   return tr;
 }
 
@@ -417,6 +535,7 @@ function updateControls() {
     ? "Вернуть в список файлы со снятой галочкой"
     : "Сохранить выделенные файлы";
   el.queries.disabled = state.hiddenMode || state.selected.size === 0 || state.tasksRunning;
+  el.kit.disabled = el.queries.disabled;
   el.showHidden.classList.toggle("active", state.hiddenMode);
   el.showHidden.title = state.hiddenMode ? "Вернуться к списку файлов" : "Показать скрытые файлы";
   el.search.disabled = state.searching;
@@ -452,24 +571,6 @@ function confirmDialog(text) {
 }
 
 // Выбор варианта «Сформировать запросы»: "by_type", "vor_so" или null (отмена).
-function queriesModeDialog() {
-  return new Promise((resolve) => {
-    const popup = $("queries-mode-popup");
-    const buttons = ["queries-mode-by-type", "queries-mode-vor-so", "queries-mode-cancel"];
-    const done = (answer) => {
-      popup.hidden = true;
-      buttons.forEach((id) => { $(id).onclick = null; });
-      resolve(answer);
-    };
-    $("queries-mode-by-type").onclick = () => done("by_type");
-    $("queries-mode-vor-so").onclick = () => done("vor_so");
-    $("queries-mode-cancel").onclick = () => done(null);
-    popup.hidden = false;
-  });
-}
-
-// ---------- Выделение ----------
-
 function toggle(id, on) {
   if (on) state.selected.add(id); else state.selected.delete(id);
   render();
@@ -512,6 +613,12 @@ async function poll() {
     el.progress.removeAttribute("value");
   }
   await refresh();
+
+  if (!search.running && !tasks.running && state.kitAfterSave) {
+    const ids = state.kitAfterSave;
+    state.kitAfterSave = null;
+    onBuildQueriesFor(ids);
+  }
 
   if (!search.running && !tasks.running) {
     stopPolling();
@@ -709,26 +816,34 @@ function headersDialog(data) {
   });
 }
 
-// Отчёт ВОР+СО: последний комплект выбирается автоматически, выделение файлов не нужно.
-async function onReconcileReport() {
-  if (state.tasksRunning) return;
-  setStatus("Формирование отчёта ВОР+СО...", null);
-  const report = await api().reconcile_report();
-  if (report.status !== "ok") {
-    setStatus("Отчёт не сформирован", null);
-    showError(report.message || "Не удалось сформировать отчёт");
-    return;
-  }
-  setStatus("Отчёт сформирован: " + report.path, null);
-  if ((report.warnings || []).length) showError(report.warnings.join("\n"));
-}
-
-async function onBuildQueries() {
+// «Сформировать комплект»: сохранить документы комплекта и сразу сформировать запросы.
+async function onBuildKit() {
   if (state.tasksRunning) return;
   const ids = [...state.selected];
   if (!ids.length) return;
-  const mode = await queriesModeDialog();
-  if (mode === null) return;
+  const chosen = state.rows.filter((r) => state.selected.has(r.id));
+  const kitIds = new Set(chosen.map((r) => r.kit_id ?? null));
+  if (kitIds.size > 1) {
+    showError("Выбраны документы из разных комплектов. Для «Сформировать комплект» выделите документы одного комплекта.");
+    return;
+  }
+  setStatus("Формирование комплекта: сохранение документов...", null);
+  const result = await api().process_selected(ids);
+  if (result.status !== "started") {
+    showError(result.message || "Не удалось поставить документы в очередь");
+    return;
+  }
+  state.kitAfterSave = ids;
+  startPolling();
+}
+
+async function onBuildQueries() {
+  return onBuildQueriesFor([...state.selected]);
+}
+
+async function onBuildQueriesFor(ids) {
+  if (state.tasksRunning) return;
+  if (!ids.length) return;
   setStatus("Проверка заголовков...", null);
   const check = await api().check_headers(ids);
   if (check.status === "ok" && check.unresolved.length) {
@@ -740,8 +855,8 @@ async function onBuildQueries() {
     const applied = await api().apply_header_decisions(decisions);
     if (applied.status !== "ok") showError("Не все решения применены:\n" + applied.errors.join("\n"));
   }
-  setStatus(mode === "vor_so" ? "Формирование запросов и обновление данных в Excel (до нескольких минут)..." : "Формирование запросов...", null);
-  const result = await api().build_queries(ids, mode);
+  setStatus("Формирование запросов (для ВОР+СО книги обновляются в Excel, до нескольких минут)...", null);
+  const result = await api().build_queries(ids);
   if (result.status !== "ok") {
     setStatus("Запросы не сформированы", null);
     showError(result.message || "Не удалось сформировать запросы");
@@ -1488,6 +1603,87 @@ async function onRefImport() {
     "Справочник загружен");
 }
 
+// ---------- Контекстное меню и отчёты ----------
+
+let contextMenu = null;
+
+function showContextMenu(x, y, items) {
+  hideContextMenu();
+  const menu = document.createElement("div");
+  menu.className = "context-menu";
+  for (const item of items) {
+    const button = document.createElement("button");
+    button.textContent = item.label;
+    button.addEventListener("click", () => {
+      hideContextMenu();
+      item.action();
+    });
+    menu.appendChild(button);
+  }
+  document.body.appendChild(menu);
+  menu.style.left = Math.min(x, window.innerWidth - menu.offsetWidth - 8) + "px";
+  menu.style.top = Math.min(y, window.innerHeight - menu.offsetHeight - 8) + "px";
+  contextMenu = menu;
+}
+
+function hideContextMenu() {
+  if (!contextMenu) return;
+  contextMenu.remove();
+  contextMenu = null;
+}
+
+document.addEventListener("click", hideContextMenu);
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") hideContextMenu();
+});
+
+function deleteReportDialog() {
+  return new Promise((resolve) => {
+    const popup = $("report-delete-popup");
+    const done = (answer) => {
+      popup.hidden = true;
+      $("report-delete-cancel").onclick = null;
+      $("report-delete-only").onclick = null;
+      $("report-delete-with-data").onclick = null;
+      resolve(answer);
+    };
+    $("report-delete-cancel").onclick = () => done(null);
+    $("report-delete-only").onclick = () => done(false);
+    $("report-delete-with-data").onclick = () => done(true);
+    popup.hidden = false;
+  });
+}
+
+async function onOpenReport(report) {
+  const result = await api().open_report(report.id);
+  if (result.status !== "ok") showError(result.message || "Не удалось открыть отчёт");
+}
+
+async function onDeleteReport(report) {
+  const withData = await deleteReportDialog();
+  if (withData === null) return;
+  const result = await api().delete_report(report.id, withData);
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось удалить отчёт");
+    return;
+  }
+  setStatus(withData ? "Отчёт и данные обработки удалены" : "Отчёт удалён", null);
+  await refresh();
+}
+
+async function onDeleteDocumentData(row) {
+  const ok = await confirmDialog(
+    `Удалить сохранённые данные документа «${row.filename}»?\nДокумент вернётся в статус «Новый».`);
+  if (!ok) return;
+  const result = await api().delete_document_data(row.id);
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось удалить сохранённые данные");
+    return;
+  }
+  setStatus(`Данные документа удалены: таблиц ${result.tables}, строк ${result.rows}`, null);
+  await refresh();
+}
+
 // ---------- Запуск ----------
 
 function bind() {
@@ -1496,7 +1692,7 @@ function bind() {
   el.add.addEventListener("click", onAdd);
   el.save.addEventListener("click", onSave);
   el.queries.addEventListener("click", onBuildQueries);
-  $("btn-report").addEventListener("click", onReconcileReport);
+  $("btn-kit").addEventListener("click", onBuildKit);
   el.hide.addEventListener("click", onHide);
   el.showHidden.addEventListener("click", onToggleHidden);
   el.exit.addEventListener("click", onExit);

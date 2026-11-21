@@ -76,8 +76,12 @@ class Api:
     def build_queries(self, file_ids, mode="by_type") -> dict[str, Any]:
         return controller.build_queries(file_ids, mode=mode)
 
-    def reconcile_report(self) -> dict[str, Any]:
-        return controller.reconcile_report()
+    def open_report(self, report_id) -> dict[str, Any]:
+        """Двойной клик по отчёту в дереве."""
+        return controller.open_report(report_id)
+
+    def delete_report(self, report_id, with_processing_data=False) -> dict[str, Any]:
+        return controller.delete_report(report_id, with_processing_data)
 
     def check_headers(self, file_ids) -> dict[str, Any]:
         return controller.check_headers(file_ids)

@@ -95,7 +95,9 @@ def test_clear_database_removes_records_and_csv(tmp_path):
     assert result["records"] == 1
     assert result["csv_deleted"] == 1
     assert not csv.exists()
-    assert ctl.get_files() == {"files": [], "found": []}
+    data = ctl.get_files()
+    assert data["files"] == [] and data["found"] == []
+    assert data["kits"] == [] and data["reports"] == []
 
 
 def test_open_csv_opens_saved_csv_files(tmp_path):

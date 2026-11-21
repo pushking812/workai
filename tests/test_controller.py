@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import time
 
+import os
+
+from api import controller
 from api.controller import Controller
-from core import database
+from core import database, documents_store, query_builder
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
 from core.search.tasks import TaskManager
@@ -86,6 +89,97 @@ def test_get_files_links_documents_to_kits(tmp_path):
     finally:
         connection.close()
     assert kits == 1 and linked == 1
+
+
+def test_get_files_returns_kits_and_reports(tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "a.docx").write_bytes(b"a")
+    ctl, db = _make(tmp_path)
+    ctl.start_search(str(folder), background_mode=False)
+    data = ctl.get_files()
+    assert "kits" in data and "reports" in data
+    assert data["kits"] and data["kits"][0]["files_count"] == 1
+    assert data["reports"] == []
+
+
+def test_open_and_delete_report(tmp_path):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "c" * 64, "/x/a.docx", "a.docx", {"doc_type": "ВОР"})
+        book = tmp_path / "report.xlsx"
+        book.write_bytes(b"book")
+        report_id = documents_store.add_report(connection, "ВОР", [file_id], file_path=str(book))
+    finally:
+        connection.close()
+    opened = []
+    assert ctl.open_report(report_id, opener=opened.append)["status"] == "ok"
+    assert opened == [str(book)]
+
+    result = ctl.delete_report(report_id)
+    assert result == {"status": "ok", "file_removed": True, "reverted": []}
+    assert not book.exists()
+    connection = database.init_db(db)
+    try:
+        assert documents_store.get_report(connection, report_id) is None
+    finally:
+        connection.close()
+
+
+def test_delete_report_with_processing_data_reverts_documents(tmp_path):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "d" * 64, "/x/b.docx", "b.docx", {"doc_type": "ВОР"})
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1, "headers": ["№ п/п"], "canonical_headers": ["NПП"],
+            "rows": [{"row_index": 1, "row_no_original": "1", "cells": ["1"], "canonical": {"NПП": "1"}}],
+        }])
+        report_id = documents_store.add_report(connection, "ВОР", [file_id], file_path=None)
+    finally:
+        connection.close()
+
+    result = ctl.delete_report(report_id, with_processing_data=True)
+    assert result["status"] == "ok" and result["reverted"] == [file_id]
+    connection = database.init_db(db)
+    try:
+        assert documents_store.load_tables(connection, file_id) == []
+        assert database.get_file_by_id(connection, file_id)["status"] == "SAVED"
+    finally:
+        connection.close()
+
+
+def test_open_report_without_file_returns_error(tmp_path):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "e" * 64, "/x/c.docx", "c.docx", {"doc_type": "ВОР"})
+        report_id = documents_store.add_report(connection, "ВОР", [file_id], file_path=str(tmp_path / "none.xlsx"))
+    finally:
+        connection.close()
+    assert ctl.open_report(report_id, opener=lambda path: None)["status"] == "error"
+
+
+def test_queries_mode_is_chosen_by_document_types(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        vor = database.add_file(connection, "f" * 64, "/x/v.docx", "v.docx", {"doc_type": "ВОР"})
+        spec = database.add_file(connection, "g" * 64, "/x/s.docx", "s.docx", {"doc_type": "СО"})
+        only_vor = database.add_file(connection, "h" * 64, "/x/v2.docx", "v2.docx", {"doc_type": "ВОР"})
+    finally:
+        connection.close()
+    seen = []
+
+    def fake_build(ids, db_path, mode=None, **kwargs):
+        seen.append(mode)
+        return {"books": [{"path": "x.xlsx", "rows": 1}], "skipped": []}
+
+    monkeypatch.setattr(controller.query_builder, "build_queries", fake_build)
+    assert ctl.build_queries([vor, spec], opener=lambda path: None)["status"] == "ok"
+    assert ctl.build_queries([only_vor], opener=lambda path: None)["status"] == "ok"
+    assert seen == [query_builder.MODE_VOR_SO, query_builder.MODE_BY_TYPE]
 
 
 def test_stop_long_search_keeps_partial_result(tmp_path):

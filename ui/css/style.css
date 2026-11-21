@@ -90,12 +90,17 @@ tbody tr.group.level-3 td:nth-child(2) { padding-left: 52px; }
 tbody tr.group.level-4 { background: #fbfcfd; font-weight: 500; }
 tbody tr.group.level-4 td:nth-child(2) { padding-left: 76px; }
 tbody tr.report-row:hover { background: #eef6ff; }
-td.filename .file-link { color: #1b6ac9; text-decoration: none; cursor: pointer; }
-td.filename .file-link:hover { text-decoration: underline; }
-td.filename .data-badge { margin-left: 6px; padding: 0 5px; border: 1px solid #c3cdd9;
-  border-radius: 4px; background: #f4f7fa; color: #1b6ac9; cursor: pointer; font-size: 12px;
-  line-height: 18px; }
-td.filename .data-badge:hover { background: #e3edf9; border-color: #8fb2dd; }
+td.filename { overflow: hidden; }
+.filename-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.filename-cell .file-link { flex: 1 1 auto; min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; color: #1b6ac9; text-decoration: none;
+  cursor: pointer; }
+.filename-cell .file-link:hover { text-decoration: underline; }
+/* Иконка не сжимается: при сужении окна усекается имя, а не кнопка. */
+.filename-cell .data-badge { flex: 0 0 auto; margin-left: 0; padding: 0 5px;
+  border: 1px solid #c3cdd9; border-radius: 4px; background: #f4f7fa; color: #1b6ac9;
+  cursor: pointer; font-size: 12px; line-height: 18px; }
+.filename-cell .data-badge:hover { background: #e3edf9; border-color: #8fb2dd; }
 tbody tr.hint-row { color: #7b8794; font-style: italic; }
 tbody tr.hint-row td:nth-child(2) { padding-left: 96px; }
 tbody tr.report-row { cursor: pointer; }

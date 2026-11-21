@@ -317,17 +317,19 @@ function hintRow(text) {
 function fileNameCell(row) {
   const td = document.createElement("td");
   td.className = "filename";
+  const wrap = document.createElement("div");
+  wrap.className = "filename-cell";
   const link = document.createElement("a");
   link.className = "file-link";
   link.href = "#";
   link.textContent = row.filename;
-  link.title = "Открыть оригинальный документ в Word";
+  link.title = row.filename + " — открыть оригинал в Word";
   link.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
     openDocument(row);
   });
-  td.appendChild(link);
+  wrap.appendChild(link);
   if (row.has_data) {
     const badge = document.createElement("button");
     badge.type = "button";
@@ -339,8 +341,9 @@ function fileNameCell(row) {
       event.stopPropagation();
       openCsv(row);
     });
-    td.appendChild(badge);
+    wrap.appendChild(badge);
   }
+  td.appendChild(wrap);
   return td;
 }
 

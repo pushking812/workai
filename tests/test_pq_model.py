@@ -1,0 +1,97 @@
+"""Python-модель таблиц PQ: шапка эталона, идентификация строк, роли, стенд сверки."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+from core import database, documents_store
+from core.pq_model import so_table, vor_table
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_harness():
+    spec = importlib.util.spec_from_file_location("pq_vs_python", ROOT / "scripts" / "pq_vs_python.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["pq_vs_python"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+KIT_PATH = r"C:\РД\ЕСТ-ПМ-80825-Р-1-АПС\ИЗМ1\ВОР.docx"
+
+
+def _document(tmp_path):
+    connection = database.init_db(str(tmp_path / "t.db"))
+    file_id = database.add_file(
+        connection, "a" * 64, KIT_PATH, "ВОР.docx",
+        {"doc_code": "ЕСТ-ПМ-80825-Р-1-АПС.ВОР", "doc_type": "ВОР", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    csv_path = str(tmp_path / "31b3910abb811d07_table_1.csv")
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (csv_path, file_id))
+    connection.commit()
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
+        "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"],
+        "rows": [
+            {"row_index": 2, "cells": ["1", "Работа", "шт.", "1"],
+             "canonical": {"NПП": "1", "НаименованиеРабот": "Работа", "ЕдИзм": "шт.",
+                           "КолВо": "1", "NЛСР": "7", "ФормулаРасчета": "2*3=6"}},
+            {"row_index": 3, "cells": [], "canonical": {}, "is_empty": True},
+        ],
+    }])
+    return connection, file_id
+
+
+def test_vor_header_is_the_template_header():
+    """Шапка — эталон `PQ/ВОР/шаблон ВОР.xlsx` → `ФайлBinary`, 18 колонок с порядком."""
+    assert vor_table.COLUMNS == (
+        "ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка",
+        "NПП", "NВЛСР", "НаименованиеРабот", "ЕдИзм", "КолВо", "ДопКолВО", "ЛистыРД", "NППРДСО",
+        "ФормулаРасРасОбъРабИРасМат", "Раздел", "Проверка",
+    )
+    assert so_table.COLUMNS[0] == "ИдСтроки" and so_table.COLUMNS[-1] == "КлючСО"
+    assert len(so_table.COLUMNS) == 21
+
+
+def test_vor_identity_and_roles_from_db(tmp_path):
+    connection, file_id = _document(tmp_path)
+    try:
+        header, rows = vor_table.build(connection, [file_id])
+    finally:
+        connection.close()
+    assert header == list(vor_table.COLUMNS)
+    assert len(rows) == 2  # пустая строка сохраняется, как в PQ
+    first = dict(zip(header, rows[0]))
+    assert first["ИдСтроки"] == "31b3910abb811d07_table_1.csv|2"
+    assert first["ШифрПроекта"] == "ЕСТ-ПМ-80825-Р-1-АПС"
+    assert first["НомИзмПроекта"] == 1
+    assert first["ДатаИзм"] == 46162  # 2026-05-20 серийным номером Excel
+    assert first["Таблица"] == 1 and first["Строка"] == 2
+    assert first["NВЛСР"] == "7"  # каноническое NЛСР в книге называется NВЛСР
+    assert first["ФормулаРасРасОбъРабИРасМат"] == "2*3=6"
+    assert first["Раздел"] == ""  # вычисляемое поле PQ, ещё не перенесено
+
+
+def test_compare_reports_column_diffs_and_missing_rows():
+    harness = _load_harness()
+    header = ["ИмяФайла", "Таблица", "Строка", "КолВо"]
+    rows = [["a.docx", 1, 2, "1"], ["a.docx", 1, 3, "2"]]
+    same = harness.compare(header, rows, list(header), [list(r) for r in rows])
+    assert same["header_mismatch"] is False and same["columns"] == {}
+    assert same["missing_rows"] == 0 and same["extra_rows"] == 0
+
+    broken = harness.compare(header, rows, list(header), [["a.docx", 1, 2, "5"]])
+    assert broken["columns"]["КолВо"] and broken["missing_rows"] == 1
+    assert harness.norm("1 234,5") == 1234.5
+
+
+def test_compare_detects_header_order_mismatch():
+    harness = _load_harness()
+    result = harness.compare(["ИмяФайла", "Таблица", "Строка"], [], ["ИмяФайла", "Строка", "Таблица"], [])
+    assert result["header_mismatch"] is True

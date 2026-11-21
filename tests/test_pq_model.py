@@ -573,10 +573,10 @@ def test_so_repeated_numbers_are_folded(tmp_path):
         connection.close()
     assert len(rows) == 2  # два повтора свёрнуты в строку на месте первой
     first, second = rows
-    assert (first["NПП"], first["КолВо"], first["Примечание"]) == ("1.1", "2,5", "2 шт.; 0,5 шт.")
+    assert (first["NПП"], first["КолВо"], first["Примечание"]) == ("1.1", 2.5, "2 шт.; 0,5 шт.")
     assert (first["Строка"], first["Масса1ЕдКг"]) == (1, "")  # Строка — минимальная, масса очищена
     assert first["КлючСО"] == "ЕСТ-ПМ-80825-Р-1-КСОБ|1|2026-05-20|1.1"
-    assert (second["NПП"], second["КолВо"], second["Строка"]) == ("1.2", "5", 3)
+    assert (second["NПП"], second["КолВо"], second["Строка"]) == ("1.2", 5, 3)
 
 
 def test_so_folded_note_keeps_mass_and_volume(tmp_path):
@@ -591,7 +591,7 @@ def test_so_folded_note_keeps_mass_and_volume(tmp_path):
         connection.close()
     assert len(rows) == 1
     assert rows[0]["Примечание"] == "Основной: 1,5: 1 шт.; 3 шт."
-    assert rows[0]["КолВо"] == "4" and rows[0]["Масса1ЕдКг"] == ""
+    assert rows[0]["КолВо"] == 4 and rows[0]["Масса1ЕдКг"] == ""
 
 
 def test_so_repeats_with_non_numeric_volume_stay_apart(tmp_path):
@@ -605,7 +605,7 @@ def test_so_repeats_with_non_numeric_volume_stay_apart(tmp_path):
     finally:
         connection.close()
     assert [(row["NПП"], row["КолВо"], row["Примечание"]) for row in rows] == [
-        ("3.1", "1", "первая"), ("3.1", "не число", "вторая")]
+        ("3.1", 1, "первая"), ("3.1", None, "вторая")]
 
 
 def test_so_repeats_with_different_note_labels_stay_apart(tmp_path):
@@ -618,7 +618,7 @@ def test_so_repeats_with_different_note_labels_stay_apart(tmp_path):
         rows = _build_so(connection, file_id)
     finally:
         connection.close()
-    assert [(row["NПП"], row["КолВо"]) for row in rows] == [("4.1", "5"), ("4.1", "7")]
+    assert [(row["NПП"], row["КолВо"]) for row in rows] == [("4.1", 5), ("4.1", 7)]
 
 
 def test_so_fold_key_ignores_row_fields():
@@ -639,5 +639,14 @@ def test_so_fold_key_ignores_row_fields():
     assert (folded[0][header.index("Строка")], folded[0][header.index("КолВо")]) == (1, "3")
     assert folded[0][header.index("ИдСтроки")] == ""  # поля первой строки группы
 
+
+def test_so_quantity_becomes_number_like_pq():
+    """`ВЧисло`: объём числом, запятая и разряды разбираются, нечисло — пусто (`ФайлBinary.pq:238–244`)."""
+    header = ["NПП", "КолВо"]
+    table = [["1.1", value] for value in ("2", "2,5", "1 000,5", "1\xa0200", "-", "не число", "", None)]
+    converted = so_table.to_number(header, table)
+    assert [row[1] for row in converted] == [2, 2.5, 1000.5, 1200, None, None, None, None]
+    assert table[0][1] == "2"  # исходная таблица не меняется
+    assert so_table.to_number(["NПП"], [["1.1"]]) == [["1.1"]]  # без колонки `КолВо` шаг не выполняется
 
 

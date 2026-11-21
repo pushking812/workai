@@ -3,7 +3,8 @@
 Перенесено: идентификация строки, роли документа, `NПП` без завершающей точки
 (`СО_База.pq:26–28`), `Комплект`, `Раздел`, `РазделНПП`, `Проверка`
 (`СО/ФайлBinary.pq:18–169`), сворачивание повторов `NПП` (`Свернуть`/`Свёрнутые`,
-174–228) и `КлючСО` (`ФайлBinary.pq:230–254`).
+174–228), `КлючСО` (`ФайлBinary.pq:230–254`) и `ВЧисло` (238–244):
+`КолВо` отдаётся числом, нечисловое значение — пусто.
 """
 
 from __future__ import annotations
@@ -91,7 +92,7 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             item[COLUMNS.index("РазделНПП")] = mark["РазделНПП"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
-    return list(COLUMNS), fold_repeats(list(COLUMNS), table)
+    return list(COLUMNS), to_number(list(COLUMNS), fold_repeats(list(COLUMNS), table))
 
 
 def fold_repeats(header: list[str], table: list[list[Any]]) -> list[list[Any]]:
@@ -121,6 +122,26 @@ def fold_repeats(header: list[str], table: list[list[Any]]) -> list[list[Any]]:
     for rows in groups.values():
         folded.extend(_fold_group(header, rows, header.index("NПП")))
     return folded
+
+
+def to_number(header: list[str], table: list[list[Any]]) -> list[list[Any]]:
+    """`КолВо` числом — шаг `ВЧисло` (`ФайлBinary.pq:238–244`).
+
+    В PQ объём после сворачивания повторов переводится в число: пустое значение
+    остаётся пустым, пробелы и неразрывный пробел (`#(00A0)`) убираются, запятая
+    считается десятичной, а нечисловое значение (`-`, «не число») становится
+    пустым, чтобы в книге колонка была типа «число». Ячейка уже числового типа
+    приводится к целому, если дробной части нет (как в ВОР).
+    """
+    if not table or "КолВо" not in header:
+        return table
+    index = header.index("КолВо")
+    converted: list[list[Any]] = []
+    for row in table:
+        item = list(row)
+        item[index] = _quantity_number(row[index])
+        converted.append(item)
+    return converted
 
 
 def _fold_group(header: list[str], rows: list[list[Any]], number: int) -> list[list[Any]]:
@@ -171,6 +192,31 @@ def _fold_number(text: str) -> float | None:
     except ValueError:
         return None
     return value if math.isfinite(value) else None
+
+
+def _quantity_number(value: Any) -> Any:
+    """Объём числом для `ВЧисло`: пусто и нечисло — `None`, целое — `int`."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return _finite(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    if "_" in text:  # float("1_0") в Python — число, Number.FromText в PQ — нет
+        return None
+    try:
+        number = float(text.replace(" ", "").replace("\xa0", "").replace(",", "."))
+    except ValueError:
+        return None
+    return _finite(number)
+
+
+def _finite(number: float) -> int | None:
+    """Проверка «это число» после разбора: `inf`/`nan` числом не считаются."""
+    if not math.isfinite(number):
+        return None
+    return int(number) if float(number).is_integer() else number
 
 
 def _sum_text(numbers: list[float], texts: list[str]) -> str:

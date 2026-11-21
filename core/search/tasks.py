@@ -31,14 +31,21 @@ Saver = Callable[[dict[str, Any], Any, str], dict[str, Any]]
 
 def default_saver(document: dict[str, Any], connection: Any, exports_dir: str) -> dict[str, Any]:
     """Разбор документа: данные в БД, плюс временный CSV для книги запросов."""
-    from core.documents_import import store_document
+    from core.doc_converter import read_doc_stamp_source
+    from core.documents_import import CONVERTED_DIR, store_document
     from scripts.process_folder import export_tables
 
     summary = store_document(document, connection)
     if summary.get("rows"):
         # TODO этап 4: убрать, когда query_builder начнёт читать данные из БД.
+        source = document.get("path") or ""
+        try:
+            # `.doc` конвертируется тем же кэшем, что и разбор, иначе CSV не собрать.
+            source = read_doc_stamp_source(source, CONVERTED_DIR)
+        except OSError:
+            pass
         summary["csv_path"] = export_tables(
-            document.get("path") or "", document.get("hash") or "", exports_dir, connection
+            source, document.get("hash") or "", exports_dir, connection
         )
     return summary
 

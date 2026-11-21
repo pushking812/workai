@@ -272,7 +272,11 @@ function renderKitTree(rows) {
         const reportsOpen = state.filter.trim() !== "" || state.expanded.has(reportsKey);
         el.body.appendChild(subGroupRow("Отчеты", reportsKey, reportsOpen, reports.length));
         if (reportsOpen) {
-          for (const report of reports) el.body.appendChild(reportRow(report));
+          if (reports.length) {
+            for (const report of reports) el.body.appendChild(reportRow(report));
+          } else {
+            el.body.appendChild(hintRow("Отчетов нет — сформируйте их кнопкой «Сформировать запросы»"));
+          }
         }
       }
     }
@@ -295,6 +299,19 @@ function subGroupRow(label, key, open, count) {
     saveUi();
     render();
   });
+  return tr;
+}
+
+function hintRow(text) {
+  const tr = document.createElement("tr");
+  tr.className = "hint-row";
+  const empty = document.createElement("td");
+  empty.className = "col-check";
+  tr.appendChild(empty);
+  const td = document.createElement("td");
+  td.colSpan = 8;
+  td.textContent = text;
+  tr.appendChild(td);
   return tr;
 }
 
@@ -502,9 +519,12 @@ function fileRow(row) {
   tr.appendChild(status);
   tr.appendChild(cell(formatSize(row.size), "size"));
   tr.appendChild(cell(formatTime(row.file_mtime), "file_mtime"));
-  // Двойной щелчок по статусу: книга отчёта по документу (Метаданные, Данные, Ошибки).
-  // Только по ячейке статуса: двойной щелчок по тексту выделяет слово, а не открывает файл.
-  status.addEventListener("dblclick", () => openCsv(row));
+  // Двойной щелчок по строке документа открывает сам документ в Word;
+  // отчёт со листами Метаданные/Данные/Ошибки — по строке «Сохранённые данные».
+  tr.addEventListener("dblclick", (event) => {
+    if (event.target.closest("td.col-check")) return;
+    openDocument(row);
+  });
   tr.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     showContextMenu(event.clientX, event.clientY, [
@@ -891,6 +911,15 @@ async function onBuildQueriesFor(ids) {
         a.files.map((f) => f.filename).join("\n  ")).join("\n"));
   }
   if (notes.length) showError(notes.join("\n\n"));
+}
+
+async function openDocument(row) {
+  if (!row.path) {
+    setStatus("У файла нет пути", null);
+    return;
+  }
+  const result = await api().open_document(row.path);
+  if (result.status !== "ok") showError(result.message || "Не удалось открыть документ");
 }
 
 async function openCsv(row) {

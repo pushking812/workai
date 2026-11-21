@@ -536,9 +536,9 @@ def build_queries(
             if row.get("doc_type") not in templates:
                 reason = "нет шаблона для типа «%s»" % (row.get("doc_type") or "не определён")
             elif not _csv_list(row.get("csv_path")):
-                reason = "у файла нет CSV (сначала «Сохранить»)"
+                reason = "у файла нет сохранённых данных (сначала «Сохранить»)"
             elif not all(os.path.isfile(p) for p in _csv_list(row.get("csv_path"))):
-                reason = "CSV не найден на диске"
+                reason = "файл данных не найден на диске"
             if reason:
                 skipped.append({"id": file_id, "filename": row.get("filename"), "reason": reason})
                 continue

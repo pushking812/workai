@@ -118,7 +118,7 @@ def test_build_skips_other_types_and_missing_csv(tmp_path, monkeypatch):
     result = ctl.build_queries([ok, svor, no_csv], opener=lambda p: None)
     assert result["status"] == "ok" and result["books"][0]["files"] == 1
     reasons = {s["id"]: s["reason"] for s in result["skipped"]}
-    assert "СВОР" in reasons[svor] and "CSV не найден" in reasons[no_csv]
+    assert "СВОР" in reasons[svor] and "не найден на диске" in reasons[no_csv]
 
 
 def test_build_errors_when_nothing_suitable(tmp_path, monkeypatch):

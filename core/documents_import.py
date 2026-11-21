@@ -98,6 +98,39 @@ def table_payload(
     return payload, unresolved
 
 
+def ensure_csv(document: dict[str, Any], connection: Any, exports_dir: str) -> str:
+    """CSV для книги запросов; если файлов нет, они собираются из данных БД.
+
+    Переходное решение до этапа 4 (книга будет читать БД напрямую). Формат
+    совпадает с `save_table_to_csv`: utf-8-sig, разделитель `;`, шапка первой
+    строкой (у таблицы-продолжения без шапки шапка не пишется).
+    """
+    from core.parsers.docx_parser import save_table_to_csv
+
+    current = str(document.get("csv_path") or "")
+    existing = [path.strip() for path in current.split(";") if path.strip()]
+    if existing and all(os.path.isfile(path) for path in existing):
+        return current
+    tables = documents_store.load_tables(connection, int(document["id"]))
+    if not tables:
+        return current
+    file_hash = (document.get("hash") or "nohash")[:16]
+    paths: list[str] = []
+    for table in tables:
+        rows = documents_store.load_rows(connection, table["id"])
+        target = os.path.join(exports_dir, "%s_table_%d.csv" % (file_hash, table["table_no"]))
+        values = [
+            [str(cell if cell is not None else "") for cell in row["cells"]]
+            for row in rows
+        ]
+        save_table_to_csv(values, target, headers=list(table["headers"]) or None)
+        paths.append(target)
+    joined = ";".join(paths)
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (joined, int(document["id"])))
+    connection.commit()
+    return joined
+
+
 def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     """Разбирает документ и пишет его таблицы в БД.
 

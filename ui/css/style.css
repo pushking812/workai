@@ -92,6 +92,10 @@ tbody tr.group.level-4 td:nth-child(2) { padding-left: 76px; }
 tbody tr.file-child { color: #52606d; font-style: italic; }
 tbody tr.file-child td:nth-child(2) { padding-left: 96px; }
 tbody tr.file-child:hover, tbody tr.report-row:hover { background: #eef6ff; }
+tbody tr.hint-row { color: #7b8794; font-style: italic; }
+tbody tr.hint-row td:nth-child(2) { padding-left: 96px; }
+tbody tr.file-child td:nth-child(2) { padding-left: 96px; }
+tbody tr.file-child:hover, tbody tr.report-row:hover { background: #eef6ff; }
 tbody tr.report-row { cursor: pointer; }
 tbody tr.report-row td:nth-child(2) { padding-left: 96px; }
 tbody td.actions-cell { text-align: center; padding: 2px 4px; }

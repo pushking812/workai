@@ -15,8 +15,8 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import (database, doc_types, documents_store, excel_refresh, exports, header_dictionary,
-                  kits, query_builder, reference_exchange, reference_store)
+from core import (database, doc_types, documents_import, documents_store, excel_refresh, exports,
+                  header_dictionary, kits, query_builder, reference_exchange, reference_store)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -210,6 +210,7 @@ class Controller:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
         if mode is None:
             mode = self._auto_mode(file_ids)
+        self._ensure_csv(file_ids)
         try:
             result = query_builder.build_queries(file_ids, self.db_path, mode=mode)
         except query_builder.QueryBuildError as exc:
@@ -235,6 +236,22 @@ class Controller:
         if refresh is not None:
             out["refresh"] = refresh
         return out
+
+    def _ensure_csv(self, file_ids: list[int]) -> None:
+        """CSV для книги запросов: если его нет, собирается из данных БД.
+
+        Переходное решение до этапа 4: книга тогда будет читать БД напрямую.
+        """
+        exports_dir = exports.exports_dir_for(self.db_path or database.DB_PATH, exports.EXPORTS_ROOT)
+        os.makedirs(exports_dir, exist_ok=True)
+        connection = database.init_db(self.db_path)
+        try:
+            for file_id in dict.fromkeys(int(i) for i in file_ids):
+                document = database.get_file_by_id(connection, file_id)
+                if document is not None:
+                    documents_import.ensure_csv(document, connection, exports_dir)
+        finally:
+            connection.close()
 
     def _auto_mode(self, file_ids: list[int]) -> str:
         """`vor_so`, если среди выбранных есть и ВОР, и СО; иначе `by_type`."""

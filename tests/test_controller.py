@@ -182,6 +182,26 @@ def test_queries_mode_is_chosen_by_document_types(tmp_path, monkeypatch):
     assert seen == [query_builder.MODE_VOR_SO, query_builder.MODE_BY_TYPE]
 
 
+def test_build_queries_recreates_missing_csv(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "i" * 64, "/x/d.docx", "d.docx", {"doc_type": "ВОР"})
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1, "headers": ["№ п/п"], "canonical_headers": ["NПП"],
+            "rows": [{"row_index": 1, "row_no_original": "1", "cells": ["1"], "canonical": {"NПП": "1"}}],
+        }])
+    finally:
+        connection.close()
+    csv_dir = tmp_path / "csv"
+    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *args, **kwargs: str(csv_dir))
+    monkeypatch.setattr(controller.query_builder, "build_queries",
+                        lambda *args, **kwargs: {"books": [], "skipped": []})
+    ctl.build_queries([file_id], opener=lambda path: None)
+    created = list(csv_dir.glob("*.csv"))
+    assert created, "CSV должен собираться из данных БД, иначе книга запросов пропустит файл"
+
+
 def test_stop_long_search_keeps_partial_result(tmp_path):
     folder = tmp_path / "big"
     folder.mkdir()

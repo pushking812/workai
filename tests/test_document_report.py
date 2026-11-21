@@ -1,28 +1,41 @@
-"""Книга отчёта по документу: листы `Метаданные`, `Данные`, `Ошибки` (этап 2)."""
+"""Книга отчёта по документу: листы `Метаданные`, `Данные`, `Ошибки` (этап 2).
+
+Структура листа `Данные` проверяется не по константам реализации, а по шапке
+документа: набор и порядок колонок должны совпадать с исходным документом,
+единственная служебная колонка — `Строка`.
+"""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from core import database, document_report, documents_store
+import pytest
 
+from core import database, documents_import, document_report, documents_store
+
+ROOT = Path(__file__).resolve().parents[1]
 KIT_PATH = r"C:\РД\ЕСТ-ПМ-80825-Р-1-СДС\ВОР.docx"
 
 
-def _tables():
+
+def _tables(headers=None, canonical=None, rows=None):
+    headers = headers or ["№ п/п", "Наименование работ"]
+    canonical = canonical or ["NПП", "НаименованиеРабот"]
+    rows = rows if rows is not None else [
+        {"row_index": 1, "row_no_original": "1", "cells": ["1", "Работа"],
+         "canonical": {"NПП": "1", "НаименованиеРабот": "Работа"}},
+        {"row_index": 2, "cells": [], "canonical": {}, "is_empty": True},
+    ]
     return [{
         "table_no": 1,
-        "headers": ["№ п/п", "Наименование работ"],
-        "canonical_headers": ["NПП", "НаименованиеРабот"],
-        "rows": [
-            {"row_index": 1, "row_no_original": "1", "cells": ["1", "Работа"],
-             "canonical": {"NПП": "1", "НаименованиеРабот": "Работа"}},
-            {"row_index": 2, "cells": [], "canonical": {}, "is_empty": True},
-        ],
+        "headers": headers,
+        "canonical_headers": canonical,
+        "rows": rows,
     }]
 
 
-def _setup(tmp_path, with_data=True):
+def _setup(tmp_path, with_data=True, headers=None, canonical=None, rows=None):
     con = database.init_db(str(tmp_path / "t.db"))
     file_id = database.add_file(con, "b" * 64, KIT_PATH, "ВОР.docx", {
         "doc_code": "ЕСТ-ПМ-80825-Р-1-СДС.ВОР", "revision": "0", "doc_type": "ВОР",
@@ -30,12 +43,23 @@ def _setup(tmp_path, with_data=True):
     })
     documents_store.link_file_to_kit(con, file_id)
     if with_data:
-        documents_store.save_document_tables(con, file_id, _tables())
+        documents_store.save_document_tables(con, file_id, _tables(headers, canonical, rows))
         database.update_file_meta(con, "b" * 64, {"mapping_unresolved": ["Хвост"]})
         database.update_file_status(
             con, file_id, "SAVED", error_message="не сопоставлены заголовки: Хвост"
         )
     return con, file_id
+
+
+def _sheet_rows(report_path, sheet="Данные"):
+    import openpyxl
+
+    workbook = openpyxl.load_workbook(report_path, read_only=True)
+    try:
+        return [tuple(row) for row in workbook[sheet].iter_rows(values_only=True)]
+    finally:
+        workbook.close()
+
 
 
 def test_report_sheets_rows_and_path(tmp_path):
@@ -80,6 +104,99 @@ def test_report_requires_saved_data(tmp_path):
     result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
     assert result["status"] == "error"
     assert "нет сохранённых данных" in result["message"]
+
+
+def test_columns_equal_document_headers(tmp_path):
+    """Инвариант: колонки отчёта = одна служебная «Строка» + шапка документа, без добавок."""
+    con, file_id = _setup(tmp_path)
+    table = documents_store.load_tables(con, file_id)[0]
+    result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
+    rows = _sheet_rows(result["path"])
+
+    assert list(rows[0]) == ["Строка"] + list(table["headers"])
+    assert len(rows[0]) == len(table["headers"]) + 1
+    assert list(rows[1])[1:] == list(table["canonical_headers"])
+    assert len(rows[1]) == len(table["canonical_headers"]) + 1
+
+
+def test_no_service_number_column_when_document_has_poz(tmp_path):
+    """Регресс: «Поз.» уже номер пункта — колонки «№ п/п» в отчёте быть не должно."""
+    headers = ["Поз.", "Наименование и техническая характеристика"]
+    canonical = ["NПП", "НаименованиеИТехХар"]
+    con, file_id = _setup(tmp_path, headers=headers, canonical=canonical, rows=[
+        {"row_index": 1, "row_no_original": "1", "cells": ["1", "Щит"],
+         "canonical": {"NПП": "1", "НаименованиеИТехХар": "Щит"}},
+    ])
+    result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
+    rows = _sheet_rows(result["path"])
+
+    assert rows[0] == ("Строка", "Поз.", "Наименование и техническая характеристика")
+    assert "№ п/п" not in rows[0]
+    assert list(rows[1]).count("NПП") == 1
+    assert rows[2] == (1, "1", "Щит")
+
+
+def test_row_values_keep_document_order_and_empty_rows(tmp_path):
+    """Значения строк идут в порядке документа, пустые строки сохраняются."""
+    headers = ["Поз.", "Наименование"]
+    canonical = ["NПП", "НаименованиеРабот"]
+    cells = [["1", "Первая"], [], ["3", "Третья"]]
+    rows_in = [
+        {"row_index": index, "cells": row, "canonical": {},
+         "is_empty": not any(row)}
+        for index, row in enumerate(cells, start=1)
+    ]
+    con, file_id = _setup(tmp_path, headers=headers, canonical=canonical, rows=rows_in)
+    result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
+    rows = _sheet_rows(result["path"])
+
+    assert [row[0] for row in rows[2:]] == [1, 2, 3]
+    for sheet_row, values in zip(rows[2:], cells):
+        padded = (values + ["", ""])[:2]
+        assert list(sheet_row[1:]) == [value or None for value in padded]
+
+
+def test_real_document_report_columns_match_parser(tmp_path):
+    """Колонки отчёта по реальному документу совпадают с шапкой, которую вернул парсер."""
+    from core.documents_import import table_payload
+    from core.parsers.docx_parser import extract_tables_from_docx
+    from core.parsers.header_profiles import parse_table
+    from core.parsers.numbering_fix import numbering_fixed
+
+    documents = sorted((ROOT / "РД").rglob("*.docx"))
+    if not documents:
+        pytest.skip("в РД/ нет документов")
+
+    parsed = None
+    for path in documents[:40]:
+        try:
+            with numbering_fixed(str(path)) as readable:
+                tables = extract_tables_from_docx(readable)
+        except Exception:  # noqa: BLE001 — битые файлы пропускаем
+            continue
+        for table in tables:
+            if not table:
+                continue
+            candidate = parse_table(table)
+            if any(header.strip() for header in candidate.headers) and candidate.rows:
+                parsed = candidate
+                break
+        if parsed is not None:
+            break
+    if parsed is None:
+        pytest.skip("не найден документ с таблицей и шапкой")
+
+    con = database.init_db(str(tmp_path / "real.db"))
+    file_id = database.add_file(con, "k" * 64, str(documents[0]), "doc.docx", {"doc_type": "ВОР"})
+    payload, _ = table_payload(con, parsed, 1)
+    documents_store.save_document_tables(con, file_id, [payload])
+
+    result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
+    assert result["status"] == "ok"
+    rows = _sheet_rows(result["path"])
+    assert list(rows[0]) == ["Строка"] + list(payload["headers"])
+    assert [value or "" for value in list(rows[1])[1:]] == list(payload["canonical_headers"])
+    assert len(rows) == 2 + len(payload["rows"])
 
 
 def test_report_without_errors_says_no_issues(tmp_path):

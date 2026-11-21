@@ -88,10 +88,18 @@ class Controller:
                 # привязка проставляется при первом чтении списка.
                 documents_store.sync_kits(connection)
                 rows = database.list_files(connection)
-            data_rows = {
+            table_counts = {
                 int(row["file_id"]): int(row["count"])
                 for row in connection.execute(
                     "SELECT file_id, COUNT(*) AS count FROM document_tables GROUP BY file_id"
+                )
+            }
+            row_counts = {
+                int(row["file_id"]): int(row["count"])
+                for row in connection.execute(
+                    "SELECT t.file_id AS file_id, COUNT(r.id) AS count"
+                    " FROM document_tables t JOIN document_rows r ON r.table_id = t.id"
+                    " GROUP BY t.file_id"
                 )
             }
             kits_list = documents_store.list_kits(connection)
@@ -101,7 +109,10 @@ class Controller:
         found = self.registrar.get_items()
         for item in rows:
             item.update(_file_stat(item.get("path")))
-            item["has_data"] = data_rows.get(int(item["id"]), 0) > 0
+            tables_count = table_counts.get(int(item["id"]), 0)
+            item["has_data"] = tables_count > 0
+            item["data_tables"] = tables_count
+            item["data_rows"] = row_counts.get(int(item["id"]), 0)
             try:
                 meta = json.loads(item.get("meta_json") or "{}")
             except ValueError:

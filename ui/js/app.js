@@ -264,7 +264,6 @@ function renderKitTree(rows) {
         if (docsOpen) {
           for (const row of kit.files) {
             el.body.appendChild(fileRow(row));
-            if (row.has_data) el.body.appendChild(savedDataRow(row));
           }
         }
         const reports = reportsForKit(kit.kitId);
@@ -315,27 +314,45 @@ function hintRow(text) {
   return tr;
 }
 
-function savedDataRow(row) {
-  const tr = document.createElement("tr");
-  tr.className = "file-child";
-  const empty = document.createElement("td");
-  empty.className = "col-check";
-  tr.appendChild(empty);
+function fileNameCell(row) {
   const td = document.createElement("td");
-  td.colSpan = 7;
-  td.textContent = "Сохранённые данные";
-  td.title = "Двойной щелчок — книга с листами Метаданные, Данные, Ошибки";
-  tr.appendChild(td);
-  tr.appendChild(document.createElement("td"));
-  tr.addEventListener("dblclick", () => openCsv(row));
-  tr.addEventListener("contextmenu", (event) => {
+  td.className = "filename";
+  const link = document.createElement("a");
+  link.className = "file-link";
+  link.href = "#";
+  link.textContent = row.filename;
+  link.title = "Открыть оригинальный документ в Word";
+  link.addEventListener("click", (event) => {
     event.preventDefault();
-    showContextMenu(event.clientX, event.clientY, [
-      { label: "Открыть сохранённые данные", action: () => openCsv(row) },
-      { label: "Удалить сохранённые данные", action: () => onDeleteDocumentData(row) },
-    ]);
+    event.stopPropagation();
+    openDocument(row);
   });
-  return tr;
+  td.appendChild(link);
+  if (row.has_data) {
+    const badge = document.createElement("button");
+    badge.type = "button";
+    badge.className = "data-badge";
+    badge.textContent = "▦";
+    badge.title = dataTitle(row);
+    badge.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openCsv(row);
+    });
+    td.appendChild(badge);
+  }
+  return td;
+}
+
+function dataTitle(row) {
+  const parts = [];
+  const kind = [row.doc_type, row.doc_code].filter(Boolean).join(" ");
+  if (kind) parts.push(kind);
+  parts.push(`изм. ${row.revision ?? "—"}`);
+  if (row.revision_date) parts.push(`от ${shortDate(row.revision_date)}`);
+  if (row.data_rows) parts.push(`строк ${row.data_rows}`);
+  return "Обработанные данные: " + parts.join(", ")
+    + ". Открыть книгу (Метаданные, Данные, Ошибки)";
 }
 
 function reportTitle(report) {
@@ -512,18 +529,18 @@ function fileRow(row) {
     dateCell.title = "Даты нет ни в штампе, ни в имени: взята дата изменения файла";
   }
   tr.appendChild(dateCell);
-  tr.appendChild(cell(row.filename, "filename"));
+  tr.appendChild(fileNameCell(row));
   tr.appendChild(cell(row.dir, "path"));
   const status = document.createElement("td");
   status.appendChild(badge(row));
   tr.appendChild(status);
   tr.appendChild(cell(formatSize(row.size), "size"));
   tr.appendChild(cell(formatTime(row.file_mtime), "file_mtime"));
-  // Двойной щелчок по строке документа открывает сам документ в Word;
-  // отчёт со листами Метаданные/Данные/Ошибки — по строке «Сохранённые данные».
+  // Щелчок по имени открывает оригинал, иконка рядом — обработанные данные.
+  // Двойной щелчок по остальной строке: обработанные данные, если они есть.
   tr.addEventListener("dblclick", (event) => {
-    if (event.target.closest("td.col-check")) return;
-    openDocument(row);
+    if (event.target.closest("td.col-check, .file-link, .data-badge")) return;
+    if (row.has_data) openCsv(row); else openDocument(row);
   });
   tr.addEventListener("contextmenu", (event) => {
     event.preventDefault();

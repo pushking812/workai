@@ -202,6 +202,22 @@ def test_build_queries_recreates_missing_csv(tmp_path, monkeypatch):
     assert created, "CSV должен собираться из данных БД, иначе книга запросов пропустит файл"
 
 
+def test_get_files_reports_data_counts(tmp_path):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "j" * 64, "/x/e.docx", "e.docx", {"doc_type": "ВОР"})
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1, "headers": ["№ п/п"], "canonical_headers": ["NПП"],
+            "rows": [{"row_index": index, "cells": [str(index)], "canonical": {}} for index in (1, 2, 3)],
+        }])
+    finally:
+        connection.close()
+    item = next(row for row in ctl.get_files()["files"] if row["id"] == file_id)
+    assert item["has_data"] is True
+    assert item["data_tables"] == 1 and item["data_rows"] == 3
+
+
 def test_stop_long_search_keeps_partial_result(tmp_path):
     folder = tmp_path / "big"
     folder.mkdir()

@@ -130,7 +130,7 @@ def _meta(connection: Any, document: dict[str, Any], kit: dict[str, Any] | None,
 
     add("Лист «Данные»", "Строка 1 шапки", "как в документе (оригинальные заголовки)")
     add("Лист «Данные»", "Строка 2 шапки", "канонические роли, по ним строятся связи")
-    add("Лист «Данные»", "Колонки A–C", "Строка, № п/п (как в документе), Пусто")
+    add("Лист «Данные»", "Колонка A", "номер строки в документе, включая пустые строки")
     return rows
 
 
@@ -197,20 +197,18 @@ def build_document_report(
     rows = documents_store.load_rows(connection, table["id"])
     headers = list(table["headers"])
     canonical = list(table["canonical_headers"])
-    data_sheet.append(["Строка", "№ п/п", "Пусто"] + headers)
-    data_sheet.append(["", "", ""] + canonical)
+    # Колонка A — только номер строки в документе (нужен для пустых строк).
+    # Дальше — колонки строго как в документе: служебных «№ п/п»/«Пусто» нет,
+    # иначе номер пункта дублировался (в шапке уже есть «Поз.» или «№ п/п»).
+    data_sheet.append(["Строка"] + headers)
+    data_sheet.append([""] + canonical)
     for row in rows:
         cells = list(row["cells"]) + [""] * max(0, len(headers) - len(row["cells"]))
-        data_sheet.append([
-            row["row_index"],
-            row.get("row_no_original") or "",
-            "да" if row.get("is_empty") else "",
-        ] + cells[:len(headers)])
-    data_sheet.freeze_panes = "D3"
+        data_sheet.append([row["row_index"]] + cells[:len(headers)])
+    data_sheet.freeze_panes = "B3"
     data_sheet.column_dimensions["A"].width = 8
-    data_sheet.column_dimensions["B"].width = 10
-    data_sheet.column_dimensions["C"].width = 7
-    data_sheet.row_dimensions[2].font = openpyxl.styles.Font(italic=True)
+    for cell in data_sheet[2]:
+        cell.font = openpyxl.styles.Font(italic=True)
 
     errors_sheet = workbook.create_sheet(SHEET_ERRORS)
     for line in _errors(document, tables, rows):

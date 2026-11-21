@@ -64,11 +64,11 @@ def test_report_sheets_rows_and_path(tmp_path):
     assert any(section == "Лист «Данные»" for section, _ in meta)
 
     data_rows = list(workbook["Данные"].iter_rows(values_only=True))
-    assert data_rows[0][:3] == ("Строка", "№ п/п", "Пусто")
-    assert data_rows[0][3:5] == ("№ п/п", "Наименование работ")
-    assert data_rows[1][3:5] == ("NПП", "НаименованиеРабот")
-    assert data_rows[2][0] == 1 and data_rows[2][4] == "Работа"
-    assert data_rows[3][2] == "да"  # пустая строка сохранена
+    assert data_rows[0] == ("Строка", "№ п/п", "Наименование работ")
+    assert data_rows[1][1:] == ("NПП", "НаименованиеРабот")
+    assert data_rows[1][0] in ("", None)
+    assert data_rows[2] == (1, "1", "Работа")
+    assert data_rows[3][0] == 2 and all(value in ("", None) for value in data_rows[3][1:])
 
     errors = list(workbook["Ошибки"].iter_rows(values_only=True))
     assert any("Хвост" in (row[2] or "") for row in errors)

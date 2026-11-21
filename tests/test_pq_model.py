@@ -39,10 +39,14 @@ def _document(tmp_path):
         "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
         "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"],
         "rows": [
+            {"row_index": 1, "cells": ["", "Оборудование", "", ""],
+             "canonical": {"НаименованиеРабот": "Оборудование"}},
             {"row_index": 2, "cells": ["1", "Работа", "шт.", "1"],
              "canonical": {"NПП": "1", "НаименованиеРабот": "Работа", "ЕдИзм": "шт.",
                            "КолВо": "1", "NЛСР": "7", "ФормулаРасчета": "2*3=6"}},
             {"row_index": 3, "cells": [], "canonical": {}, "is_empty": True},
+            {"row_index": 4, "cells": ["2", "Работа 2", "шт.", "2"],
+             "canonical": {"NПП": "2", "НаименованиеРабот": "Работа 2", "ЕдИзм": "шт.", "КолВо": "2"}},
         ],
     }])
     return connection, file_id
@@ -60,13 +64,15 @@ def test_vor_header_is_the_template_header():
 
 
 def test_vor_identity_and_roles_from_db(tmp_path):
+    """Идентификация, роли, раздел и нумерация строк как в PQ."""
     connection, file_id = _document(tmp_path)
     try:
         header, rows = vor_table.build(connection, [file_id])
     finally:
         connection.close()
     assert header == list(vor_table.COLUMNS)
-    assert len(rows) == 2  # пустая строка сохраняется, как в PQ
+    # заголовок раздела удалён, пустая строка не занимает номер: остались две строки данных
+    assert len(rows) == 2
     first = dict(zip(header, rows[0]))
     assert first["ИдСтроки"] == "31b3910abb811d07_table_1.csv|2"
     assert first["ШифрПроекта"] == "ЕСТ-ПМ-80825-Р-1-АПС"
@@ -75,7 +81,13 @@ def test_vor_identity_and_roles_from_db(tmp_path):
     assert first["Таблица"] == 1 and first["Строка"] == 2
     assert first["NВЛСР"] == "7"  # каноническое NЛСР в книге называется NВЛСР
     assert first["ФормулаРасРасОбъРабИРасМат"] == "2*3=6"
-    assert first["Раздел"] == ""  # вычисляемое поле PQ, ещё не перенесено
+    assert first["Раздел"] == "Оборудование"  # строка 1 — заголовок раздела
+    assert first["Проверка"] == ""
+    second = dict(zip(header, rows[1]))
+    assert (second["NПП"], second["Строка"]) == ("2", 3)  # пустая строка номер не занимает
+    assert second["ИдСтроки"] == "31b3910abb811d07_table_1.csv|3"
+    assert second["Раздел"] == "Оборудование"
+
 
 
 def test_compare_reports_column_diffs_and_missing_rows():
@@ -95,3 +107,49 @@ def test_compare_detects_header_order_mismatch():
     harness = _load_harness()
     result = harness.compare(["ИмяФайла", "Таблица", "Строка"], [], ["ИмяФайла", "Строка", "Таблица"], [])
     assert result["header_mismatch"] is True
+
+
+def _mark_row(npp="", name="", columns=None):
+    """Строка модели для разметки разделов: канонические роли и «прочие» колонки."""
+    return {
+        "ИмяФайла": "a.docx", "Таблица": 1,
+        "_canonical": {key: value for key, value in (("NПП", npp), ("НаименованиеРабот", name)) if value},
+        "_cells": [name, npp, *(columns or [])],
+        "_headers": ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"],
+    }
+
+
+def test_mark_sections_paths_and_checks():
+    """Путь разделов, замена уровней, заголовок ЗАГЛАВНЫМИ и пометки `Проверка`."""
+    rows = [
+        _mark_row(name="МОНТАЖНЫЕ РАБОТЫ"),
+        _mark_row(name="Оборудование"),
+        _mark_row("1", "Работа", ["шт.", "1"]),
+        _mark_row(name="Кабельная продукция"),
+        _mark_row("2", "Кабель", ["м", "5"]),
+        _mark_row("3", "Пункт с составом"),
+        _mark_row("3.1", "Состав", ["шт.", "1"]),
+        _mark_row("4а", "Плохой номер", ["шт.", "1"]),
+        _mark_row("5", "Пункт без состава"),
+    ]
+    marks = vor_table.mark_sections(rows)
+    assert [mark["Удалить"] for mark in marks] == [
+        True, True, False, True, False, False, False, False, False]
+    assert marks[2]["Раздел"] == "МОНТАЖНЫЕ РАБОТЫ | Оборудование"
+    assert marks[4]["Раздел"] == "МОНТАЖНЫЕ РАБОТЫ | Кабельная продукция"
+    assert marks[5]["Проверка"] == ""  # у пункта есть подчинённый 3.1
+    assert marks[7]["Проверка"] == "NПП не номер: 4а"
+    assert marks[8]["Проверка"] == vor_table.MARK_WITHOUT_SUBORDINATES
+    assert [mark["Раздел"] for mark in marks if mark["Удалить"]] == ["", "", ""]
+
+
+def test_stretched_section_header_is_recognised():
+    """Заголовок из объединённой ячейки растянут по всем колонкам — всё равно заголовок."""
+    row = {
+        "ИмяФайла": "a.docx", "Таблица": 1,
+        "_canonical": {"НаименованиеРабот": "Раздел"},
+        "_cells": ["Раздел", "", "Раздел", "Раздел"],
+        "_headers": ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"],
+    }
+    assert vor_table.mark_sections([row])[0]["Удалить"] is True
+

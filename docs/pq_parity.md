@@ -19,6 +19,13 @@
 
 Сравнивает состав и порядок колонок, набор строк (ключ: файл, таблица, строка) и значения по колонкам. Код возврата 1 — есть расхождения. Модель — `core/pq_model/` (`vor_table.py`, `so_table.py`), эталонная шапка берётся из шаблонов.
 
+Базовая команда для ВОР (АПС Изм.1; занимает ~25 с, Excel пользователя должен быть закрыт):
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pq_eval.ps1 -Workbook "data\queries\ЕСТ-ПМ-80825-Р-1-АПС_Изм1_2026-05-20\ВОР_*.xlsx" -FormulaFile data\_pq_work\eval_vor.m -OutFile data\exports\_pq_check\vor_eval.xlsx -TimeoutSec 25
+    python -X utf8 scripts\pq_vs_python.py --pq data\exports\_pq_check\vor_eval.xlsx --kind vor
+
+`data\_pq_work\eval_vor.m` — файл с одной строкой `ФайлBinary` (формула запроса для `pq_eval.ps1`).
+
 ## Состояние (2026-11-21)
 
 - `ФайлBinary` ВОР (18 колонок), `ФайлBinary` СО (21): реализованы шапка, идентификация строки и роли; вычисляемые поля пустые.

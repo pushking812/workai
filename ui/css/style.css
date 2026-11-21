@@ -135,9 +135,8 @@ tbody tr.group:hover { background: #cfdbe8; }
 .badge.VARIANTS { background: #f2994a; }
 .badge.SAVED { background: #56ccf2; }
 .badge.SAVED_CSV { background: #2d9cdb; }
+.badge.PROCESSED { background: #27ae60; }
 .badge.PROCESSING { background: #f2994a; }
-.badge.NEEDS_MAPPING { background: #9b51e0; }
-.badge.READY { background: #27ae60; }
 .badge.ERROR { background: #eb5757; cursor: pointer; }
 .badge.HIDDEN { background: #9aa5b1; }
 .badge.PROCESSING::before {

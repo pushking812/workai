@@ -46,9 +46,25 @@ def test_every_static_id_exists_in_index():
 
 
 def test_no_removed_buttons_left():
-    """Кнопка «Отчет ВОР+СО», «Сформировать запросы» и диалог режимов удалены."""
+    """Кнопки «Отчет ВОР+СО», «Сформировать запросы» и «Сформировать комплект» удалены."""
     index = INDEX.read_text(encoding="utf-8")
     app = APP_JS.read_text(encoding="utf-8")
     assert 'id="btn-report"' not in index and 'id="btn-queries"' not in index
+    assert 'id="btn-kit"' not in index
     assert "queriesModeDialog" not in app and "onBuildQueries" not in app
+    assert "onBuildKit" not in app and "waitTasks" not in app
     assert "reconcile_report" not in app
+
+
+def test_every_badge_status_has_color():
+    """Каждому статусу, который рисуется бейджем, нужен фон (регресс «Обработан»)."""
+    app = APP_JS.read_text(encoding="utf-8")
+    block = re.search(r"const STATUS_LABELS = \{(.*?)\};", app, re.DOTALL)
+    assert block, "в app.js нет STATUS_LABELS"
+    statuses = re.findall(r"(\w+):", block.group(1))
+    css = (ROOT / "ui" / "css" / "style.css").read_text(encoding="utf-8")
+    missing = [name for name in statuses if f".badge.{name}" not in css]
+    assert not missing, f"нет цвета для бейджей: {missing}"
+    assert "PROCESSED" in statuses and ".badge.PROCESSED" in css
+    # Статусы READY/NEEDS_MAPPING удалены из БД — правила для них не должны возвращаться.
+    assert ".badge.READY" not in css and ".badge.NEEDS_MAPPING" not in css

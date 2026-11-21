@@ -473,3 +473,28 @@ def delete_report(connection: Any, report_id: int) -> dict[str, Any] | None:
     connection.commit()
     return report
 
+
+def list_reports_for_file(connection: Any, file_id: int) -> list[dict[str, Any]]:
+    """Отчёты, в которых документ — источник (через `report_sources`)."""
+    ids = [
+        int(row["report_id"])
+        for row in connection.execute(
+            "SELECT DISTINCT report_id FROM report_sources WHERE file_id = ? ORDER BY report_id",
+            (int(file_id),),
+        )
+    ]
+    return [report for report in (get_report(connection, report_id) for report_id in ids) if report]
+
+
+def delete_reports_for_file(connection: Any, file_id: int) -> list[dict[str, Any]]:
+    """Удаляет отчёты, где документ — источник; возвращает удалённые записи.
+
+    Используется в тяжёлом force-режиме: после перечитывания документа его
+    отчёты устарели и не должны оставаться в БД без источников (ТЗ п. 3.4).
+    Файлы книг на диске удаляет вызывающий код.
+    """
+    reports = list_reports_for_file(connection, file_id)
+    for report in reports:
+        delete_report(connection, int(report["id"]))
+    return reports
+

@@ -37,6 +37,7 @@ const state = {
   reports: [],
   selectedReports: new Set(),
   reportsAfterSave: null,
+  forceUpdate: false,
 };
 
 // Папки поиска = выбранные комплекты внутри корневой папки.
@@ -51,7 +52,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   body: $("grid-body"), empty: $("empty"), status: $("status-text"), progress: $("progress"),
   search: $("btn-search"), stop: $("btn-stop"), add: $("btn-add"), save: $("btn-save"),
-  reports: $("btn-reports"), merge: $("btn-merge"),
+  reports: $("btn-reports"), merge: $("btn-merge"), kit: $("btn-kit"),
   hide: $("btn-hide"), showHidden: $("btn-show-hidden"), exit: $("btn-exit"),
   settings: $("btn-settings"), filter: $("input-filter"),
   selectAll: $("btn-select-all"), chkAll: $("chk-all"), count: $("selected-count"),
@@ -605,6 +606,10 @@ function updateControls() {
     ? "Вернуть в список файлы со снятой галочкой"
     : "Сохранить выделенные файлы";
   el.reports.disabled = state.hiddenMode || state.selected.size === 0 || state.tasksRunning;
+  el.kit.disabled = state.hiddenMode || state.selected.size === 0 || state.tasksRunning;
+  el.kit.title = state.forceUpdate
+    ? "Сформировать комплект: Форсирование включено — документы будут перечитаны, отчёты пересобраны"
+    : "Сформировать комплект: сохранить все документы комплекта и собрать отчёты";
   el.merge.disabled = state.selectedReports.size === 0 || state.tasksRunning;
   el.merge.title = state.selectedReports.size
     ? `Объединить отчёты: выделено ${state.selectedReports.size}`
@@ -785,6 +790,13 @@ async function onSave() {
   }
   const ids = [...state.selected];
   if (!ids.length) return;
+  // Форсирование (этап 5): данные и связанные отчёты удаляются — спрашиваем подтверждение.
+  const force = state.forceUpdate;
+  if (force && !(await confirmDialog(
+    "Форсировать обновление данных?\nСохранённые данные выбранных документов и связанные с ними отчёты будут удалены, документы прочитаны заново."))) {
+    setStatus("Сохранение отменено", null);
+    return;
+  }
   // Проверка комплекта: документ не из своего комплекта — «Отмена» или «Принять всё равно».
   const kit = await api().check_kits(ids);
   const conflicts = (kit && kit.conflicts) || [];
@@ -800,7 +812,7 @@ async function onSave() {
       return;
     }
   }
-  const queued = await api().process_selected(ids, conflicts.map((c) => c.id));
+  const queued = await api().process_selected(ids, conflicts.map((c) => c.id), force);
   if (queued && queued.queued === 0) {
     setStatus("Выбранные файлы уже сохранены и не изменились", null);
     return;
@@ -895,7 +907,13 @@ async function onBuildReports() {
   if (state.tasksRunning) return;
   const ids = [...state.selected];
   if (!ids.length) return;
+  if (state.forceUpdate && !(await confirmDialog(
+    "Форсировать обновление данных?\nГотовые отчёты по выделенным документам будут пересобраны из данных БД, книги перезаписаны."))) {
+    setStatus("Формирование отчётов отменено", null);
+    return;
+  }
   setStatus("Формирование отчётов: сохранение документов...", null);
+  // Тяжёлое перечитывание — только у «Сохранить»; здесь сначала сохраняется несохранённое.
   const result = await api().process_selected(ids);
   if (result.status !== "started") {
     showError(result.message || "Не удалось поставить документы в очередь");
@@ -918,8 +936,10 @@ async function onBuildReportsFor(ids) {
     const applied = await api().apply_header_decisions(decisions);
     if (applied.status !== "ok") showError("Не все решения применены:\n" + applied.errors.join("\n"));
   }
-  setStatus("Формирование отчётов (книги по комплектам, обновление в Excel — до нескольких минут)...", null);
-  const result = await api().build_reports(ids);
+  setStatus(state.forceUpdate
+    ? "Пересборка отчётов (книги по комплектам, обновление в Excel — до нескольких минут)..."
+    : "Формирование отчётов (книги по комплектам, обновление в Excel — до нескольких минут)...", null);
+  const result = await api().build_reports(ids, state.forceUpdate);
   if (result.status !== "ok") {
     setStatus("Отчёты не сформированы", null);
     showError(result.message || "Не удалось сформировать отчёты");
@@ -950,6 +970,73 @@ async function onBuildReportsFor(ids) {
   }
   if (notes.length) showError(notes.join("\n\n"));
   await refresh();
+}
+
+// Ожидание конца очереди «Сохранить» без общего опроса: прогресс пишет вызывающий.
+function waitTasks() {
+  return new Promise((resolve) => {
+    const tick = async () => {
+      let status = null;
+      try { status = await api().get_status(); } catch (e) { status = null; }
+      const tasks = (status && status.tasks) || { running: false };
+      state.tasksRunning = !!tasks.running;
+      if (tasks.running) {
+        setStatus(`Обработка... в очереди: ${tasks.pending}, готово: ${tasks.processed}`, null);
+        setTimeout(tick, POLL_MS);
+        return;
+      }
+      resolve(tasks);
+    };
+    setTimeout(tick, 300);
+  });
+}
+
+// «Сформировать комплект»: по каждому комплекту выделенных документов — «Сохранить»
+// всех его документов, затем «Сформировать отчеты» (ТЗ §2.4, этап 5).
+async function onBuildKit() {
+  if (state.tasksRunning) return;
+  const ids = [...state.selected];
+  if (!ids.length) return;
+  const kitIds = [...new Set(state.rows
+    .filter((r) => state.selected.has(r.id) && r.kit_id != null)
+    .map((r) => r.kit_id))];
+  if (!kitIds.length) {
+    setStatus("У выделенных документов нет комплекта", null);
+    return;
+  }
+  const force = state.forceUpdate;
+  if (force && !(await confirmDialog(
+    "Форсировать обновление данных?\nДокументы комплектов будут перечитаны, отчёты пересобраны."))) {
+    setStatus("Формирование комплектов отменено", null);
+    return;
+  }
+  const notes = [];
+  let done = 0;
+  for (const kitId of kitIds) {
+    const members = state.rows
+      .filter((r) => r.kit_id === kitId && r.db_status !== "HIDDEN")
+      .map((r) => r.id);
+    if (!members.length) continue;
+    const prefix = `Комплект ${done + 1} из ${kitIds.length}`;
+    setStatus(`${prefix}: сохранение документов...`, null);
+    const queued = await api().process_selected(members, [], force);
+    if (queued && queued.status === "started") {
+      state.tasksRunning = true;
+      updateControls();
+      await waitTasks();
+    }
+    setStatus(`${prefix}: формирование отчётов...`, null);
+    const result = await api().build_reports(members, force);
+    if (result.status !== "ok") notes.push(`${prefix}: ${result.message || "отчёты не сформированы"}`);
+    done += 1;
+    await refresh();
+  }
+  state.tasksRunning = false;
+  updateControls();
+  setStatus(done
+    ? `Комплекты обработаны: ${done}` + (force ? " (данные перечитаны)" : "")
+    : "Нечего обрабатывать", null);
+  if (notes.length) showError(notes.join("\n"));
 }
 
 // «Объединить отчеты»: выделенные отчёты разных комплектов и типов; алгоритм сам
@@ -1027,6 +1114,8 @@ async function loadSettings() {
   if (typeof settings.background_mode === "boolean") el.background.checked = settings.background_mode;
   state.interval = Number(settings.interval_minutes) || 60;
   $("input-interval").value = state.interval;
+  state.forceUpdate = settings.force_update === true;
+  $("chk-force").checked = state.forceUpdate;
   $("chk-use-ai").checked = settings.use_ai === true;
   showAiKeyState(settings);
   applyUi(settings.ui);
@@ -1066,10 +1155,17 @@ async function persistSettings() {
       folder_filters: state.folderFilters || [],
       background_mode: el.background.checked,
       interval_minutes: minutes,
+      force_update: $("chk-force").checked,
     });
   } catch (e) {
     showError(`Не удалось сохранить настройки: ${e}`);
   }
+}
+
+async function onForceUpdateChange() {
+  state.forceUpdate = $("chk-force").checked;
+  updateControls();
+  await persistSettings();
 }
 
 async function loadSubfolders() {
@@ -1779,6 +1875,7 @@ function bind() {
   el.add.addEventListener("click", onAdd);
   el.save.addEventListener("click", onSave);
   $("btn-reports").addEventListener("click", onBuildReports);
+  $("btn-kit").addEventListener("click", onBuildKit);
   $("btn-merge").addEventListener("click", onMergeReports);
   el.hide.addEventListener("click", onHide);
   el.showHidden.addEventListener("click", onToggleHidden);
@@ -1800,6 +1897,7 @@ function bind() {
   $("chk-search-by-type").addEventListener("change", onSearchByType);
   $("types-close").addEventListener("click", () => { $("types-popup").hidden = true; });
   $("chk-hide-unknown").addEventListener("change", onHideUnknown);
+  $("chk-force").addEventListener("change", onForceUpdateChange);
   $("btn-clear-db").addEventListener("click", onClearDb);
   $("btn-dictionary").addEventListener("click", openDictionary);
   $("dict-canon-add").addEventListener("click", onCanonAdd);

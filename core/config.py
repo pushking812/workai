@@ -21,6 +21,9 @@ DEFAULTS: dict[str, Any] = {
     "folder_filters": ["Изм", "Ред. формат"],
     "background_mode": True,
     "interval_minutes": 60,
+    # «Форсировать обновление данных» (переработка, этап 5): «Сохранить» перечитывает
+    # документы, «Сформировать отчеты» пересобирает готовые отчёты.
+    "force_update": False,
     "ui": {},
     # AI-модель (docs/Ask API docs.txt): по умолчанию выключено; ключ можно не хранить,
     # а задать переменной окружения ASK_API_KEY (она главнее).
@@ -118,6 +121,8 @@ def _normalize(raw: Any) -> dict[str, Any]:
         data["folder_filters"] = _str_list(raw["folder_filters"])
     if isinstance(raw.get("background_mode"), bool):
         data["background_mode"] = raw["background_mode"]
+    if isinstance(raw.get("force_update"), bool):
+        data["force_update"] = raw["force_update"]
     try:
         minutes = int(raw.get("interval_minutes", DEFAULTS["interval_minutes"]))
     except (TypeError, ValueError):

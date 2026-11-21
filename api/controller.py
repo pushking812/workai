@@ -156,22 +156,53 @@ class Controller:
         return {"status": "ok", "conflicts": kits.check_kits(rows)}
 
     def process_selected(
-        self, file_ids: list[int], force_ids: Iterable[int] | None = None
+        self, file_ids: list[int], force_ids: Iterable[int] | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
         """«Сохранить»: фоновый разбор выбранных файлов.
 
         `force_ids` — документы, которые пользователь принял в комплект вручную:
         они получают `meta_json.kit_forced` и помечаются в списке.
+
+        `force` — тяжёлый force-режим (ТЗ п. 3.4): у документов удаляются
+        связанные отчёты и сохранённые данные, файл читается заново. Статус
+        сбрасывается в «Сохранён» и снова ставится в очередь обработки.
         """
-        force = {int(i) for i in force_ids or []}
-        if force:
+        ids = [int(i) for i in dict.fromkeys(file_ids or [])]
+        accepted = {int(i) for i in force_ids or []}
+        if accepted or force:
             connection = database.init_db(self.db_path)
             try:
-                for file_id in force:
+                for file_id in accepted:
                     database.update_file_meta_by_id(connection, file_id, {"kit_forced": True})
+                if force:
+                    self._drop_document_processing(connection, ids)
             finally:
                 connection.close()
-        return {"status": "started", "queued": self.tasks.save_files(file_ids)}
+        return {"status": "started", "queued": self.tasks.save_files(ids, force=force)}
+
+    def _drop_document_processing(self, connection, file_ids: list[int]) -> list[str]:
+        """Тяжёлый force-режим: убирает отчёты и данные документов.
+
+        Сначала удаляются отчёты, где документ — источник (иначе в `reports`
+        останутся записи без данных), затем таблицы и строки документа.
+        Возвращает пути удалённых книг отчётов.
+        """
+        paths: list[str] = []
+        for file_id in file_ids:
+            for report in documents_store.delete_reports_for_file(connection, int(file_id)):
+                if report.get("file_path"):
+                    paths.append(str(report["file_path"]))
+            documents_store.delete_document_data(connection, int(file_id))
+            database.update_file_status(
+                connection, int(file_id), FileStatus.SAVED.value, error_message=None
+            )
+        for path in dict.fromkeys(paths):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return list(dict.fromkeys(paths))
 
     def open_document_data(self, file_id: int, opener=None, applier=None) -> dict[str, Any]:
         """Двойной щелчок по сохранённым данным: книга отчёта по документу.
@@ -257,6 +288,9 @@ class Controller:
         собираются книги на тип и общая `ВОР+СО`, отчёты регистрируются в БД.
         Уже сформированные отчёты пропускаются (если не `force`), книги не
         открываются — открытие по ссылке в дереве (ТЗ п. 1.4).
+
+        `force` — лёгкий force-режим: отчёты пересобираются из данных БД,
+        устаревшие записи по этим документам удаляются.
         """
         if not file_ids:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
@@ -271,6 +305,8 @@ class Controller:
                     "message": "Нет данных для отчётов: сначала «Сохранить»"}
 
         plans = [self._kit_report_plan(group) for group in groups]
+        if force:
+            self._drop_stale_reports(groups, plans)
         pending: list[dict[str, Any]] = []
         skipped_existing = 0
         for group, plan in zip(groups, plans):
@@ -329,6 +365,45 @@ class Controller:
             return True
         finally:
             connection.close()
+
+    def _drop_stale_reports(self, groups: list[dict[str, Any]],
+                            plans: list[list[dict[str, Any]]]) -> int:
+        """Force-режим: удаляет отчёты, которые новый план уже не пересоберёт.
+
+        Трогаем только отчёты, все источники которых входят в обрабатываемые
+        документы комплекта: отчёт по невыделенному документу остаётся.
+        Возвращает число удалённых записей.
+        """
+        removed: list[str] = []
+        count = 0
+        connection = database.init_db(self.db_path)
+        try:
+            for group, plan in zip(groups, plans):
+                keep = {
+                    (item["report_type"],
+                     tuple(sorted(int(i) for i in item["source_document_ids"])))
+                    for item in plan
+                }
+                sources = {int(i) for i in group["file_ids"]}
+                for report in documents_store.list_reports(connection, kit_id=group.get("kit_id")):
+                    key = (report["report_type"],
+                           tuple(sorted(int(i) for i in report["source_document_ids"])))
+                    if key in keep:
+                        continue
+                    if not set(int(i) for i in report["source_document_ids"]) <= sources:
+                        continue
+                    if report.get("file_path"):
+                        removed.append(str(report["file_path"]))
+                    documents_store.delete_report(connection, int(report["id"]))
+                    count += 1
+        finally:
+            connection.close()
+        for path in dict.fromkeys(removed):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return count
 
     def _refresh_kit_books(self, groups: list[dict[str, Any]], books: list[dict[str, Any]],
                            refresher=None) -> dict[str, Any] | None:

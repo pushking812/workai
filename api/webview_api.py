@@ -61,10 +61,9 @@ class Api:
     def check_kits(self, file_ids) -> dict[str, Any]:
         return controller.check_kits(file_ids)
 
-    def process_selected(self, file_ids, force_ids=None) -> dict[str, Any]:
-        if force_ids:
-            return controller.process_selected(file_ids, force_ids)
-        return controller.process_selected(file_ids)
+    def process_selected(self, file_ids, force_ids=None, force=False) -> dict[str, Any]:
+        """«Сохранить»; `force` — тяжёлый режим: перечитать документы заново."""
+        return controller.process_selected(file_ids, force_ids, force)
 
     def open_document_data(self, file_id) -> dict[str, Any]:
         """Книга отчёта по документу: `Метаданные`, `Данные`, `Ошибки`."""

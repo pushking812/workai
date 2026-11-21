@@ -87,22 +87,28 @@ class TaskManager:
 
     # --- постановка задач -------------------------------------------------
 
-    def save_files(self, file_ids: list[int]) -> int:
+    def save_files(self, file_ids: list[int], force: bool = False) -> int:
         """Ставит файлы в очередь «Сохранить». Возвращает число принятых.
 
         Документы, у которых данные уже в БД, пропускаются: изменённый файл при
         повторном поиске получает новую запись (другой хэш) без данных и
         сохраняется. `ERROR` сохраняется повторно.
+
+        `force` — тяжёлый force-режим: документ читается заново, даже если его
+        данные уже в БД (вызывающий код предварительно удаляет старые данные).
         """
-        connection = database.init_db(self.db_path)
-        try:
-            ids = [
-                int(i)
-                for i in dict.fromkeys(file_ids)
-                if not _already_saved(connection, database.get_file_by_id(connection, int(i)))
-            ]
-        finally:
-            connection.close()
+        if force:
+            ids = [int(i) for i in dict.fromkeys(file_ids)]
+        else:
+            connection = database.init_db(self.db_path)
+            try:
+                ids = [
+                    int(i)
+                    for i in dict.fromkeys(file_ids)
+                    if not _already_saved(connection, database.get_file_by_id(connection, int(i)))
+                ]
+            finally:
+                connection.close()
         return self._enqueue(KIND_SAVE, ids)
 
     def _enqueue(self, kind: str, file_ids: list[int]) -> int:

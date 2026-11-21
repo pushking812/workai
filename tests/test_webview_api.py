@@ -31,13 +31,17 @@ def test_api_delegates_to_controller(monkeypatch):
     monkeypatch.setattr(controller, "get_status", lambda: calls.append("status") or {"ok": 1})
     monkeypatch.setattr(controller, "stop_search", lambda: calls.append("stop") or {"s": 1})
     monkeypatch.setattr(controller, "add_files", lambda paths: calls.append(("add", paths)) or {"added": 2})
-    monkeypatch.setattr(controller, "process_selected", lambda ids: calls.append(("save", ids)) or {})
+    monkeypatch.setattr(controller, "process_selected",
+                        lambda ids, force_ids=None, force=False:
+                        calls.append(("save", ids, force_ids, force)) or {})
     api = Api()
     assert api.get_status() == {"ok": 1}
     assert api.stop_search() == {"s": 1}
     assert api.process_manual_add(["a", "b"]) == {"added": 2}
     api.process_selected([1, 2])
-    assert calls == ["status", "stop", ("add", ["a", "b"]), ("save", [1, 2])]
+    api.process_selected([3], [7], True)
+    assert calls == ["status", "stop", ("add", ["a", "b"]), ("save", [1, 2], None, False),
+                     ("save", [3], [7], True)]
 
 
 def test_dialogs_without_window(monkeypatch):

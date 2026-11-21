@@ -14,7 +14,9 @@ from typing import Any, Iterable
 
 # Путь от корня проекта, а не от папки запуска: иначе из другой папки открывается чужая (пустая) БД.
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "app.db")
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
+# Версия, добавившая данные документов и отчёты в БД (ТЗ на переработку workai).
+SCHEMA_V9_VERSION = 9
 # Версия, добавившая блок «Маркировка кабелей» (V7_KZH_NAMES).
 SYNONYMS_V7_VERSION = 7
 # Версия, добавившая блок «Проход через» (V6_KZH_NAMES).
@@ -72,6 +74,113 @@ CREATE TABLE IF NOT EXISTS header_synonyms (
     confidence_score    REAL NOT NULL DEFAULT 1.0
 )
 """
+
+# --- Схема v9: данные документов и отчёты живут в БД (ТЗ на переработку) -----
+
+CREATE_KITS_TABLE = """
+CREATE TABLE IF NOT EXISTS kits (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    code        TEXT    NOT NULL,
+    revision    INTEGER NOT NULL DEFAULT 0,
+    kit_date    TEXT    NOT NULL DEFAULT '',
+    folder      TEXT,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(code, revision, kit_date)
+)
+"""
+
+CREATE_DOCUMENT_TABLES_TABLE = """
+CREATE TABLE IF NOT EXISTS document_tables (
+    id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id                INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    table_no               INTEGER NOT NULL,
+    headers_json           TEXT    NOT NULL DEFAULT '[]',
+    canonical_headers_json TEXT    NOT NULL DEFAULT '[]',
+    stage_codes_json       TEXT,
+    created_at             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(file_id, table_no)
+)
+"""
+
+CREATE_DOCUMENT_ROWS_TABLE = """
+CREATE TABLE IF NOT EXISTS document_rows (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    table_id        INTEGER NOT NULL REFERENCES document_tables(id) ON DELETE CASCADE,
+    row_index       INTEGER NOT NULL,
+    row_no_original TEXT,
+    cells_json      TEXT    NOT NULL DEFAULT '[]',
+    canonical_json  TEXT    NOT NULL DEFAULT '{}',
+    is_empty        INTEGER NOT NULL DEFAULT 0,
+    number_issue    TEXT,
+    UNIQUE(table_id, row_index)
+)
+"""
+
+CREATE_REPORTS_TABLE = """
+CREATE TABLE IF NOT EXISTS reports (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    kit_id              INTEGER REFERENCES kits(id) ON DELETE SET NULL,
+    report_type         TEXT    NOT NULL,
+    source_document_ids TEXT    NOT NULL DEFAULT '[]',
+    source_hashes       TEXT    NOT NULL DEFAULT '[]',
+    file_path           TEXT,
+    algorithm_version   TEXT,
+    template_version    TEXT,
+    created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(kit_id, report_type, source_document_ids)
+)
+"""
+
+CREATE_REPORT_SOURCES_TABLE = """
+CREATE TABLE IF NOT EXISTS report_sources (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    report_id INTEGER NOT NULL REFERENCES reports(id) ON DELETE CASCADE,
+    file_id   INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    role      TEXT,
+    UNIQUE(report_id, file_id)
+)
+"""
+
+CREATE_LINKS_TABLE = """
+CREATE TABLE IF NOT EXISTS links (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    source_doc_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    target_doc_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    link_type     TEXT    NOT NULL,
+    key_data      TEXT,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+CREATE_RESOLUTIONS_TABLE = """
+CREATE TABLE IF NOT EXISTS resolutions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    file_id    INTEGER REFERENCES files(id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL,
+    payload    TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+)
+"""
+
+CREATE_V9_TABLES = (
+    CREATE_KITS_TABLE,
+    CREATE_DOCUMENT_TABLES_TABLE,
+    CREATE_DOCUMENT_ROWS_TABLE,
+    CREATE_REPORTS_TABLE,
+    CREATE_REPORT_SOURCES_TABLE,
+    CREATE_LINKS_TABLE,
+    CREATE_RESOLUTIONS_TABLE,
+)
+
+CREATE_V9_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_files_kit ON files(kit_id)",
+    "CREATE INDEX IF NOT EXISTS idx_document_tables_file ON document_tables(file_id)",
+    "CREATE INDEX IF NOT EXISTS idx_document_rows_table ON document_rows(table_id, row_index)",
+    "CREATE INDEX IF NOT EXISTS idx_reports_kit ON reports(kit_id, report_type)",
+    "CREATE INDEX IF NOT EXISTS idx_report_sources_report ON report_sources(report_id)",
+    "CREATE INDEX IF NOT EXISTS idx_links_source ON links(source_doc_id)",
+    "CREATE INDEX IF NOT EXISTS idx_links_target ON links(target_doc_id)",
+)
 
 # Базовый справочник (ТЗ Этапа 2, п. 2.2): каноническое имя -> синонимы в
 # «человеческом» виде. При записи они приводятся к `normalize_header(...).casefold()`,
@@ -219,6 +328,7 @@ FILES_COLUMNS = (
     "is_current",
     "schema_hash",
     "csv_path",
+    "kit_id",
     "meta_json",
     "created_at",
 )
@@ -255,17 +365,26 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     connection.execute(CREATE_FILES_TABLE)
     connection.execute(CREATE_SCHEMAS_TABLE)
     connection.execute(CREATE_SYNONYMS_TABLE)
+    for statement in CREATE_V9_TABLES:
+        connection.execute(statement)
     # БД, созданные до Этапа 2, могут не иметь колонки schema_hash.
     existing = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
     if "schema_hash" not in existing:
         connection.execute("ALTER TABLE files ADD COLUMN schema_hash TEXT")
     if "meta_json" not in existing:
         connection.execute("ALTER TABLE files ADD COLUMN meta_json TEXT")
+    if "kit_id" not in existing:
+        # Версия 9: документ привязан к комплекту (шифр + изм. + дата).
+        connection.execute("ALTER TABLE files ADD COLUMN kit_id INTEGER")
     for statement in CREATE_INDEXES:
+        connection.execute(statement)
+    for statement in CREATE_V9_INDEXES:
         connection.execute(statement)
     previous_version = connection.execute("PRAGMA user_version").fetchone()[0]
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     connection.commit()
+    if previous_version < SCHEMA_V9_VERSION:
+        migrate_v9(connection)
     # Базовый справочник заполняется один раз — при миграции на версию 3,
     # чтобы удалённые пользователем синонимы не возвращались.
     if previous_version < SYNONYMS_SEED_VERSION:
@@ -282,6 +401,19 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         if previous_version < SYNONYMS_V8_VERSION:
             migrate_synonyms_v8(connection)
     return connection
+
+
+def migrate_v9(connection: sqlite3.Connection) -> None:
+    """БД версии 8 -> 9: таблицы данных документа, отчётов, связей и решений.
+
+    Таблицы создаются заново (idempotent), существующие записи `files` не
+    меняются: `kit_id` заполняется при сохранении документа.
+    """
+    for statement in CREATE_V9_TABLES:
+        connection.execute(statement)
+    for statement in CREATE_V9_INDEXES:
+        connection.execute(statement)
+    connection.commit()
 
 
 def migrate_synonyms_v8(connection: sqlite3.Connection) -> None:

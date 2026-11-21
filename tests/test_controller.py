@@ -68,6 +68,24 @@ def test_process_selected_saves_files(tmp_path):
     assert ctl.get_status()["tasks"]["processed"] == 1
 
 
+def test_get_files_links_documents_to_kits(tmp_path):
+    folder = tmp_path / "docs"
+    folder.mkdir()
+    (folder / "a.docx").write_bytes(b"a")
+    ctl, db = _make(tmp_path)
+    ctl.start_search(str(folder), background_mode=False)
+    rows = ctl.get_files()["files"]
+    assert rows and rows[0]["kit_id"]
+    ctl.get_files()  # повторное чтение не должно создавать дубли комплектов
+    connection = database.init_db(db)
+    try:
+        kits = connection.execute("SELECT COUNT(*) FROM kits").fetchone()[0]
+        linked = connection.execute("SELECT COUNT(*) FROM files WHERE kit_id IS NOT NULL").fetchone()[0]
+    finally:
+        connection.close()
+    assert kits == 1 and linked == 1
+
+
 def test_stop_long_search_keeps_partial_result(tmp_path):
     folder = tmp_path / "big"
     folder.mkdir()

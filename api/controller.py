@@ -14,7 +14,8 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import database, excel_refresh, exports, header_dictionary, kits, query_builder, reference_exchange, reference_store
+from core import (database, documents_store, excel_refresh, exports, header_dictionary, kits,
+                  query_builder, reference_exchange, reference_store)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -81,6 +82,11 @@ class Controller:
         connection = database.init_db(self.db_path)
         try:
             rows = database.list_files(connection)
+            if any(row.get("kit_id") is None for row in rows):
+                # Схема v9: комплект живёт в БД. Для записей, сохранённых раньше,
+                # привязка проставляется при первом чтении списка.
+                documents_store.sync_kits(connection)
+                rows = database.list_files(connection)
         finally:
             connection.close()
         found = self.registrar.get_items()

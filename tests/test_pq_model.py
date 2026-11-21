@@ -385,3 +385,131 @@ def test_vor_warning_column_only_when_needed(tmp_path):
     assert second["Предупреждение"] == "NППРДСО: ОШИБКА_УРОВНЕЙ(2.1-3.4)"
     assert third["Предупреждение"] == "ЛистыРД: 2-8. | NППРДСО: ОШИБКА_УРОВНЕЙ(2.1-3.4)"
 
+def _so_row(npp="", name="", **values):
+    """Строка модели СО: канонические роли и «прочие» колонки для разметки разделов."""
+    headers = ["NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение", "ЕдИзм", "КолВо", "Примечание"]
+    cells = [npp, name] + [values.get(role, "") for role in headers[2:]]
+    canonical = {role: value for role, value in zip(headers, cells) if value}
+    return {"ИмяФайла": "a.doc", "Таблица": 1, "_canonical": canonical,
+            "_cells": cells, "_headers": headers}
+
+
+def test_so_sections_and_sets():
+    """`Раздел` — путь заголовков, `Комплект` — ближайший объемлющий комплект (`ФайлBinary.pq`)."""
+    rows = [
+        _so_row(name="Оборудование"),
+        _so_row("1.1", "Прибор", ЕдИзм="шт.", КолВо="1"),
+        _so_row("1.2", "ПО", ТипМаркаОбозначение="-", ЕдИзм="шт.", КолВо="1"),
+        _so_row(name="Материалы"),
+        _so_row("2.1", "Кабель", ЕдИзм="м", КолВо="5"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert [mark["Удалить"] for mark in marks] == [True, False, False, True, False]
+    assert marks[1]["Раздел"] == "Оборудование" and marks[1]["РазделНПП"] == ""
+    assert marks[2]["Раздел"] == "Оборудование"
+    assert marks[4]["Раздел"] == "Материалы"  # новый безномерный заголовок начинает путь заново
+    assert [mark["Комплект"] for mark in marks] == ["", "", "", "", ""]
+    assert [mark["Проверка"] for mark in marks if not mark["Удалить"]] == ["", "", ""]
+
+
+def test_so_header_glued_to_previous():
+    """Соседний безномерный заголовок со строчной буквы склеивается с предыдущим."""
+    rows = [
+        _so_row(name="Оборудование,"),
+        _so_row(name="поставляемое по проекту"),
+        _so_row("1.1", "Прибор", ЕдИзм="шт.", КолВо="1"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert [mark["Удалить"] for mark in marks] == [True, True, False]
+    assert marks[2]["Раздел"] == "Оборудование, поставляемое по проекту"
+
+
+def test_so_set_without_composition_marks_check():
+    """Комплект, определённый по «компл» или слову, получает `Проверку` и номер комплекта."""
+    by_unit = [_so_row("3.1", "Шкаф", ЕдИзм="компл", КолВо="1"),
+               _so_row("3.1.1", "Клемма", ЕдИзм="шт.", КолВо="2")]
+    marks = so_table.mark_sections(by_unit)
+    assert marks[0]["Комплект"] == "3.1" and marks[1]["Комплект"] == "3.1"
+    assert marks[0]["Проверка"] == so_table.MARK_COMPLETE_BY_UNIT.format(number="3.1")
+    assert marks[0]["Удалить"] is False  # строка с данными остаётся, решает пользователь
+
+    by_word = [_so_row("4", "Комплекс оборудования"),
+               _so_row("4.1.1", "Прибор", ЕдИзм="шт.", КолВо="1")]
+    marks = so_table.mark_sections(by_word)
+    assert marks[0]["Комплект"] == "4"
+    assert marks[0]["Проверка"] == so_table.MARK_COMPLETE_BY_WORD.format(number="4")
+    assert marks[0]["Удалить"] is False  # строка с номером и наименованием остаётся в данных
+
+
+def test_so_numbered_header_without_first_subordinate():
+    """Заголовок `N` с подчинёнными `N.k` без `N.1` остаётся данными с пометкой."""
+    rows = [
+        _so_row("2.16", "ОКЛ «Спецкаблайн»"),
+        _so_row("2.16.2", "Состав", ЕдИзм="шт.", КолВо="1"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert marks[0]["Удалить"] is False
+    assert marks[0]["Проверка"] == so_table.MARK_SECTION_SUBORDINATES.format(number="2.16")
+    assert marks[0]["Раздел"] == ""  # уровень не открылся
+
+    ordered = [_so_row("2.16", "ОКЛ «Спецкаблайн»"),
+               _so_row("2.16.1", "Состав", ЕдИзм="шт.", КолВо="1")]
+    marks = so_table.mark_sections(ordered)
+    assert marks[0]["Удалить"] is True  # есть N.1 — это раздел
+    assert marks[1]["Раздел"] == "ОКЛ «Спецкаблайн»" and marks[1]["РазделНПП"] == "2.16"
+
+
+def test_so_header_with_volume_stays_data():
+    """Строка «наименование + ЕдИзм + КолВо» — возможный раздел с объёмом, но остаётся данными."""
+    rows = [
+        _so_row(name="Прочие работы", ЕдИзм="компл", КолВо="1"),
+        _so_row("1.1", "Прибор", ЕдИзм="шт.", КолВо="1"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert marks[0]["Удалить"] is False
+    assert marks[0]["Проверка"] == so_table.MARK_SECTION_WITH_QUANTITY
+
+def test_so_build_skips_section_rows(tmp_path):
+    """Сборка из БД: строки-разделы не попадают в данные, `Раздел` и `NПП` заполнены."""
+    connection = database.init_db(str(tmp_path / "so.db"))
+    file_id = database.add_file(
+        connection, "f" * 64, r"C:\РД\ЕСТ-ПМ-80825-Р-1-КСОБ\ИЗМ1\СО.doc", "СО.doc",
+        {"doc_code": "ЕСТ-ПМ-80825-Р-1-КСОБ.СО", "doc_type": "СО", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
+                       (str(tmp_path / "f_table_1.csv"), file_id))
+    connection.commit()
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["Поз.", "Наименование и техническая характеристика",
+                    "Тип, марка, обозначение", "Ед. изм.", "Кол-во"],
+        "canonical_headers": ["NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение", "ЕдИзм", "КолВо"],
+        "rows": [
+            {"row_index": 1, "cells": ["", "Оборудование", "", "", ""],
+             "canonical": {"НаименованиеИТехХар": "Оборудование"}},
+            {"row_index": 2, "cells": ["1.1", "Прибор", "ЦПИУ", "шт.", "1"],
+             "canonical": {"NПП": "1.1", "НаименованиеИТехХар": "Прибор",
+                           "ТипМаркаОбозначение": "ЦПИУ", "ЕдИзм": "шт.", "КолВо": "1"}},
+            {"row_index": 3, "cells": ["", "Материалы", "", "", ""],
+             "canonical": {"НаименованиеИТехХар": "Материалы"}},
+            {"row_index": 4, "cells": ["2.1.", "Кабель", "", "м", "5"],
+             "canonical": {"NПП": "2.1.", "НаименованиеИТехХар": "Кабель", "ЕдИзм": "м",
+                           "КолВо": "5"}},
+        ],
+    }])
+    try:
+        header, rows = so_table.build(connection, [file_id])
+    finally:
+        connection.close()
+    assert header == list(so_table.COLUMNS)
+    assert len(rows) == 2  # заголовки разделов удалены
+    first, second = (dict(zip(header, row)) for row in rows)
+    assert (first["Строка"], first["Раздел"], first["NПП"]) == (2, "Оборудование", "1.1")
+    assert second["Строка"] == 4 and second["Раздел"] == "Материалы"
+    assert second["NПП"] == "2.1"  # завершающая точка убрана, как в `СО_База`
+    assert first["Проверка"] == "" and second["Проверка"] == ""
+    assert first["Комплект"] == "" and first["КлючСО"] == ""
+
+

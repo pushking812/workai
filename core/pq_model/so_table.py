@@ -1,12 +1,14 @@
 """Таблица `ФайлBinary` СО (21 колонка) — эталон `PQ/СО/шаблон СО.xlsx`.
 
-Заполняются идентификация строки и роли документа. Вычисляемые PQ поля
-(`Раздел`, `РазделНПП`, `Комплект`, `Проверка`, `КлючСО`) пока пустые —
-переносятся шагами `СО/ФайлBinary.pq`, см. `docs/pq_parity.md`.
+Перенесено: идентификация строки, роли документа, `NПП` без завершающей точки
+(`СО_База.pq:26–28`), `Комплект`, `Раздел`, `РазделНПП` и `Проверка`
+(`СО/ФайлBinary.pq:18–169`). Не перенесено: `КлючСО` (`ФайлBinary.pq:224–252`)
+и сворачивание повторов `NПП` (`Свернуть`, 174–228), см. `docs/pq_parity.md`.
 """
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 from core.pq_model import common
@@ -31,8 +33,27 @@ ROLES = {
     "Примечание": "Примечание",
 }
 
+# Служебные колонки разметки комплектов и разделов (`СлужебныеКолонкиРаздела`):
+# их значения не считаются данными строки. Остальные колонки таблицы — «прочие».
+SERVICE = frozenset({
+    "ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица",
+    "NПП", "НаименованиеИТехХар",
+})
+
+# Пометки строки в `Проверка` — сообщения шага `ОбработатьТаблицу` (`ФайлBinary.pq:138–151`).
+MARK_COMPLETE_BY_UNIT = "комплект без «в составе:» (определён по ЕдИзм «компл» и подчинённым {number}.1)"
+MARK_COMPLETE_BY_WORD = "комплект без «в составе:» (определён по слову «Комплекс/Комплект» и подчинённым {number}.1)"
+MARK_SECTION_WITH_QUANTITY = "возможный раздел: заголовок без номера, но с объёмом (ЕдИзм и КолВо); проверьте файл"
+MARK_SECTION_SUBORDINATES = "возможный раздел: есть подчинённые {number}.k без {number}.1"
+
+# Предлоги и союзы для склейки соседних безномерных заголовков (`Предлоги`).
+PREPOSITIONS = frozenset({
+    "в", "во", "на", "и", "для", "с", "со", "по", "к", "от", "из", "при", "до",
+    "над", "под", "о", "об", "за", "у", "или",
+})
+
 # Поля, которые PQ вычисляет запросом, а Python пока не переносил.
-PENDING = ("Раздел", "РазделНПП", "Комплект", "Проверка", "КлючСО")
+PENDING = ("КлючСО",)
 
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
@@ -41,9 +62,247 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         rows.extend(common.document_rows(connection, int(file_id)))
     rows.sort(key=common.sort_key)
     table: list[list[Any]] = []
-    for row in rows:
-        item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
-        for name, canonical in ROLES.items():
-            item[COLUMNS.index(name)] = common.role_value(row, canonical)
-        table.append(item)
+    for group in _groups(rows):
+        for row, mark in zip(group, mark_sections(group)):
+            if mark["Удалить"]:
+                continue
+            item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
+            for name, canonical in ROLES.items():
+                item[COLUMNS.index(name)] = common.role_value(row, canonical)
+            item[COLUMNS.index("NПП")] = _number(row)
+            item[COLUMNS.index("Комплект")] = mark["Комплект"]
+            item[COLUMNS.index("Раздел")] = mark["Раздел"]
+            item[COLUMNS.index("РазделНПП")] = mark["РазделНПП"]
+            item[COLUMNS.index("Проверка")] = mark["Проверка"]
+            table.append(item)
     return list(COLUMNS), table
+
+
+def _groups(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Строки по файлам и таблицам: разметка не перетекает между ними."""
+    key = lambda row: (row.get("ИмяФайла") or "", int(row.get("Таблица") or 0))  # noqa: E731
+    return [list(group) for _, group in itertools.groupby(rows, key=key)]
+
+
+def mark_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Разметка комплектов и разделов — шаг `ОбработатьТаблицу` (`ФайлBinary.pq:18–169`).
+
+    `Комплект` — `NПП` ближайшего объемлющего комплекта (3.1.1 → 3.1, у комплекта
+    верхнего уровня — свой номер). `Раздел` — путь заголовков через ` | `, номер
+    уровня пишется отдельно в `РазделНПП`. Строки-заголовки, пустые строки и
+    склеенные заголовки помечаются `Удалить`, спорные строки получают пометку
+    в `Проверка` (решает пользователь).
+    """
+    infos = _infos(rows)
+    комплект = _sets(infos)
+    return _sections(infos, комплект)
+
+
+def _infos(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Признаки строки (`инфо0` и `инфо` запроса) без проходов по стеку."""
+    infos: list[dict[str, Any]] = []
+    for row in rows:
+        name = common.role_text(row, "НаименованиеИТехХар")
+        number = _number(row)
+        tail = _tail(number)
+        data = _has_data(row)
+        lower = name.lower()
+        infos.append({
+            "наим": name,
+            "н": tail,
+            "данные": data,
+            "пусто": not name and not number and not data,
+            "толькоНаим": bool(name) and not data and (not number or bool(tail)),
+            "родитель": _is_parent(name),
+            "счётчик": _is_counter(name),
+            "словоКомплекта": bool(tail) and bool(name) and not data
+                              and lower.startswith(("комплекс", "комплект")),
+            "единицаКомплект": bool(tail) and data
+                               and common.role_text(row, "ЕдИзм").lower().startswith("компл"),
+            "разделСОбъёмом": not number and bool(name)
+                              and bool(common.role_text(row, "ЕдИзм"))
+                              and bool(common.role_text(row, "КолВо"))
+                              and _others_blank(row),
+        })
+    for index, info in enumerate(infos):
+        following = infos[index + 1:]
+        without_composition = ((info["словоКомплекта"] or info["единицаКомплект"])
+                               and not info["родитель"]
+                               and any(_subordinate(item["н"], info["н"]) for item in following))
+        info["безСостава"] = without_composition
+        info["родитель"] = info["родитель"] or without_composition
+    return infos
+
+
+def _sets(infos: list[dict[str, Any]]) -> list[str]:
+    """`Комплект` строки — проход по стеку открытых комплектов (`ФайлBinary.pq:93–111`)."""
+    stack: list[str] = []
+    values: list[str] = []
+    for index, info in enumerate(infos):
+        following = next((item for item in infos[index + 1:] if not item["пусто"]), None)
+        matched = stack if not info["н"] else [
+            level for level in stack if info["н"].startswith(level + ".")]
+        top = matched[-1] if matched else ""
+        if info["пусто"]:
+            stack = [] if following is None else [
+                level for level in stack if following["н"].startswith(level + ".")]
+            value = ""
+        elif info["родитель"]:
+            if info["н"]:
+                stack = matched + [info["н"]]
+                value = info["н"] if not top else top
+            else:
+                stack = []
+                value = ""
+        elif info["н"]:
+            stack = matched
+            value = top
+        elif stack and (info["данные"] or info["счётчик"]):
+            value = stack[-1]
+        else:
+            stack = []
+            value = ""
+        values.append(value)
+    return values
+
+def _sections(infos: list[dict[str, Any]], комплект: list[str]) -> list[dict[str, Any]]:
+    """Разделы и удаление строк — проход по стеку уровней (`ФайлBinary.pq:130–169`).
+
+    Строка «только наименование» становится уровнем `Раздел`, если ниже есть
+    данные (`без номера`) или подчинённый `N.1` (`с номером`). Соседние
+    безномерные заголовки склеиваются, если второй начинается со строчной буквы,
+    а первый оканчивается на запятую или предлог. Заголовок с номером `N`, у
+    которого есть `N.k` без `N.1`, остаётся строкой данных с пометкой.
+    """
+    stack: list[dict[str, Any]] = []
+    last = -5
+    marks: list[dict[str, Any]] = []
+    for index, info in enumerate(infos):
+        path = " | ".join(level["имя"] for level in stack)
+        numbers = " | ".join(level["н"] for level in stack if level["н"])
+        mark = {"Комплект": комплект[index], "Раздел": path, "РазделНПП": numbers,
+                "Удалить": False, "Проверка": _check(info)}
+        candidate = not комплект[index] and info["толькоНаим"] and not info["родитель"]
+        if info["пусто"]:
+            marks.append(_deleted(комплект[index]))
+        elif not candidate:
+            marks.append(mark)
+        elif not _allowed(infos, index):
+            if _softly(infos, index):
+                mark["Проверка"] = MARK_SECTION_SUBORDINATES.format(number=info["н"])
+            marks.append(mark)
+        elif (stack and last == index - 1 and not info["н"]
+              and _joins(stack[-1]["имя"], info["наим"])):
+            stack = stack[:-1] + [dict(stack[-1], имя=stack[-1]["имя"] + " " + info["наим"])]
+            last = index
+            marks.append(_deleted(комплект[index]))
+        else:
+            depth = 0 if not info["н"] else len(info["н"].split("."))
+            stack = [level for level in stack if level["гл"] < depth] + [
+                {"гл": depth, "н": info["н"], "имя": info["наим"]}]
+            last = index
+            marks.append(_deleted(комплект[index]))
+    return marks
+
+
+def _deleted(комплект: str) -> dict[str, Any]:
+    """Строка, которую PQ убирает из данных (заголовок, пустая, склеенная)."""
+    return {"Комплект": комплект, "Раздел": "", "РазделНПП": "", "Удалить": True, "Проверка": ""}
+
+
+def _check(info: dict[str, Any]) -> str:
+    """Пометки строки данных в `Проверка` (`данныеСтроки`, `ФайлBinary.pq:138–142`)."""
+    if info["безСостава"] and info["единицаКомплект"]:
+        return MARK_COMPLETE_BY_UNIT.format(number=info["н"])
+    if info["безСостава"]:
+        return MARK_COMPLETE_BY_WORD.format(number=info["н"])
+    if info["разделСОбъёмом"]:
+        return MARK_SECTION_WITH_QUANTITY
+    return ""
+
+
+def _allowed(infos: list[dict[str, Any]], index: int) -> bool:
+    """`допустим`: у заголовка ниже есть данные (без номера) или пункт `N.1` (с номером)."""
+    info = infos[index]
+    following = infos[index + 1:]
+    if not info["н"]:
+        return any(item["данные"] for item in following)
+    return any(_subordinate(item["н"], info["н"]) for item in following)
+
+
+def _softly(infos: list[dict[str, Any]], index: int) -> bool:
+    """`смягчённо`: у заголовка есть подчинённые `N.k`, но нет `N.1`."""
+    info = infos[index]
+    return bool(info["н"]) and any(
+        item["н"].startswith(info["н"] + ".") for item in infos[index + 1:])
+
+
+def _joins(previous: str, following: str) -> bool:
+    """`склеить`: второй заголовок продолжает первый (строчная буква, запятая, предлог)."""
+    first = (following + " ")[0]
+    words = previous.lower().split(" ")
+    return first != first.upper() or previous.endswith(",") or words[-1] in PREPOSITIONS
+
+
+def _subordinate(number: str, parent: str) -> bool:
+    """Строка `number` — подчинённый пункт `parent` (`parent.1` или `parent.1.k`)."""
+    return number == parent + ".1" or number.startswith(parent + ".1.")
+
+def _number(row: dict[str, Any]) -> str:
+    """`NПП` строки без завершающей точки (`СО_База.pq:26–28`): «12.» → «12»."""
+    return common.role_text(row, "NПП").rstrip(".")
+
+
+def _tail(number: str) -> str:
+    """`хвост`: последняя группа цифр с точками («УПСД ЭЭ (ЕДЦМ) 1.» → «1», «2.1» → «2.1»)."""
+    trimmed = number.rstrip(".")
+    positions = [index for index, char in enumerate(trimmed) if char not in "0123456789."]
+    start = 0 if not positions else positions[-1] + 1
+    return trimmed[start:].lstrip(".")
+
+
+def _is_parent(name: str) -> bool:
+    """`этоРодитель`: наименование оканчивается на «в составе» (допускаются «:», точка, пробел)."""
+    return name.lower().rstrip(": .").endswith("в составе")
+
+
+def _is_counter(name: str) -> bool:
+    """`этоСчётчик`: наименование начинается со счётчика («1», «2», «3…»), а не с номера."""
+    word = _before_space(name + " ").rstrip(".")
+    return bool(word) and not any(char not in "0123456789" for char in word)
+
+
+def _before_space(value: str) -> str:
+    """`доРазд`: текст до первого пробела (пробела нет — весь текст)."""
+    index = value.find(" ")
+    return value if index < 0 else value[:index]
+
+
+def _has_data(row: dict[str, Any]) -> bool:
+    """`данные`: есть непустое значение в «прочих» колонках строки."""
+    return any(common.text(value) for value in _others(row))
+
+
+def _others_blank(row: dict[str, Any]) -> bool:
+    """«Прочие» колонки без `ЕдИзм`/`КолВо` пусты — возможный заголовок с объёмом."""
+    headers = row.get("_headers") or []
+    for index, cell in enumerate(row.get("_cells") or []):
+        role = headers[index] if index < len(headers) else ""
+        if role in SERVICE or role in ("ЕдИзм", "КолВо"):
+            continue
+        if common.text(cell):
+            return False
+    return True
+
+
+def _others(row: dict[str, Any]) -> list[Any]:
+    """Значения «прочих» колонок строки (`колонки` запроса: все, кроме служебных)."""
+    headers = row.get("_headers") or []
+    values: list[Any] = []
+    for index, cell in enumerate(row.get("_cells") or []):
+        role = headers[index] if index < len(headers) else ""
+        if role in SERVICE:
+            continue
+        values.append(cell)
+    return values
+

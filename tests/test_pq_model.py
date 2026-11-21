@@ -65,6 +65,14 @@ def test_vor_header_is_the_template_header():
     assert len(so_table.COLUMNS) == 21
 
 
+def test_vor_number_has_no_trailing_dots():
+    """`NПП` без завершающих точек и пробелов — шаг `НомераНормализованы` (`ВОР_База.pq:111`)."""
+    assert vor_table.trim_number(" 3.2. ") == "3.2"
+    assert vor_table.trim_number("12.") == "12"
+    assert vor_table.trim_number(None) == ""
+    assert vor_table.trim_number("...") == ""
+
+
 def test_vor_identity_and_roles_from_db(tmp_path):
     """Идентификация, роли, раздел и нумерация строк как в PQ."""
     connection, file_id = _document(tmp_path)

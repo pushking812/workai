@@ -58,15 +58,28 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
 
 
 def table(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[list[Any]]:
-    """Строки `Связь_ВОР_СО` по связи `link_rows`."""
-    vor_by_id = {_text(row.get("ИдСтроки")): row for row in vor_rows}
-    so_by_key = {_text(row.get("КлючСО")): row for row in so_rows}
+    """Строки `Связь_ВОР_СО` по связи `link_rows`.
+
+    Вход фильтруется как `ВОР_Строки`/`СО_Строки` запросов: строки без `ИдСтроки`
+    (пустая строка шаблона, подпись «Итог», файл с ошибкой чтения) и строки СО без
+    `NПП` в связь не входят.
+    """
+    vor_rows = [row for row in vor_rows if _text(row.get("ИдСтроки")) not in ("", "Итог")]
+    so_rows = [row for row in so_rows if _text(row.get("ИдСтроки")) and _text(row.get("NПП"))]
+    vor_by_id: dict[str, dict[str, Any]] = {}
+    for row in vor_rows:
+        vor_by_id.setdefault(_text(row.get("ИдСтроки")), row)
+    # `КлючСО` не уникален (повторы `NПП` в СО): `NestedJoin` даёт пару с каждой строкой ключа.
+    so_by_key: dict[str, list[dict[str, Any]]] = {}
+    for row in so_rows:
+        so_by_key.setdefault(_text(row.get("КлючСО")), []).append(row)
     pairs: list[dict[str, Any]] = []
     for link in link_rows(vor_rows, so_rows):
-        vor, so = vor_by_id.get(_text(link["ИдСтроки"])), so_by_key.get(_text(link["КлючСО"]))
-        if vor is None or so is None:
-            continue  # `JoinKind.Inner` запроса: без строки ВОР или строки СО пары нет
-        pairs.append(_pair(vor, so, link))
+        vor = vor_by_id.get(_text(link["ИдСтроки"]))
+        if vor is None:
+            continue  # `JoinKind.Inner` запроса: без строки ВОР пары нет
+        for so in so_by_key.get(_text(link["КлючСО"]), []):
+            pairs.append(_pair(vor, so, link))
     pairs.sort(key=_order)
     groups: dict[str, list[dict[str, Any]]] = {}
     for pair in pairs:

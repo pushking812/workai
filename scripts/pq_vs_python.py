@@ -50,7 +50,10 @@ def read_reference(path: str) -> tuple[list[str], list[list[Any]]]:
             rows = [list(row) for row in csv.reader(handle, delimiter="\t")]
     if not rows:
         raise SystemExit(f"пустой эталон: {path}")
-    return [str(name or "").strip() for name in rows[0]], rows[1:]
+    header = [str(name or "").strip() for name in rows[0]]
+    # Хвостовая пустая строка в выгрузке (Excel иногда пишет её последней) — не данные.
+    body = [row for row in rows[1:] if any(str(cell or "").strip() for cell in row)]
+    return header, body
 
 
 def _number(value: Any) -> float | None:
@@ -146,12 +149,22 @@ def main() -> int:
     if "ИмяФайла" not in header:
         print(f"в эталоне нет колонки «ИмяФайла»: {header}")
         return 2
+    if args.kind in ("vor", "so") and "ИдСтроки" in header:
+        # `ВОР_Строки`/`СО_Строки` отбрасывают строки без `ИдСтроки` (пустая строка таблицы
+        # шаблона, подпись «Итог», файл с ошибкой чтения) — выгрузка `ФайлBinary` их показывает.
+        index = header.index("ИдСтроки")
+        rows = [row for row in rows if index < len(row) and str(row[index] or "").strip()
+                and str(row[index]).strip() != "Итог"]
+        if "Строка" in header:
+            # Строка без номера — обрывок таблицы шаблона, а не данные.
+            number = header.index("Строка")
+            rows = [row for row in rows if number < len(row) and str(row[number] or "").strip()]
     names = KEYS[args.kind]
     if any(name not in header for name in names):
         print(f"в эталоне нет колонок ключа строки {names}: {header}")
         return 2
     filenames = list(dict.fromkeys(
-        str(row[header.index(name)] or "").strip()
+        str(row[header.index(name)] if header.index(name) < len(row) else "").strip()
         for row in rows for name in names if name.endswith("ИмяФайла")))
     connection = database.init_db(args.db)
     try:

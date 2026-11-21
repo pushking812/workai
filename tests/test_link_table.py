@@ -66,6 +66,14 @@ def test_name_pair_is_added_to_the_link():
         ("v1", "K11", 1, "1.8")]
 
 
+def test_rows_without_number_are_not_linked():
+    """Строка СО без `NПП` и строка ВОР без `ИдСтроки` в связь не входят (`СО_Строки`/`ВОР_Строки`)."""
+    key = link_table._key("Ш", "1", 100, "4")
+    v = [vor("v1", "1.1", "Работа", refs="4"), vor("", "1.2", "Работа", refs="4")]
+    s = [so("4", "Работа", key=key), so("", "Работа", key="K9", row=9)]
+    assert len(link_table.table(v, s)) == 1
+
+
 def test_table_row_counts_shares_and_flags():
     """Одна строка ВОР на одну строку СО: вся доля одной паре, флаги как в запросе."""
     key = link_table._key("Ш", "1", 100, "4")

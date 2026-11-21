@@ -65,6 +65,7 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
             for name, canonical in ROLES.items():
                 item[COLUMNS.index(name)] = common.role_value(row, canonical)
+            item[COLUMNS.index("NПП")] = trim_number(common.role_value(row, "NПП"))
             item[COLUMNS.index("ЕдИзм")] = parsed["ЕдИзм"]
             item[COLUMNS.index("КолВо")] = parsed["КолВо"]
             item[COLUMNS.index("ДопКолВО")] = parsed["ДопКолВО"]
@@ -80,6 +81,11 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         columns.append(WARNING)
         table = [item + [message] for item, message in zip(table, warnings)]
     return columns, table
+
+
+def trim_number(value: Any) -> str:
+    """`НомераНормализованы` (`ВОР_База.pq:111`): `Text.TrimEnd(Text.Trim(NПП), ".")`."""
+    return common.text(value).rstrip(".")
 
 
 def warning(sheets: dict[str, str]) -> str:

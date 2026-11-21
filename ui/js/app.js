@@ -35,7 +35,8 @@ const state = {
   bgTimer: null,
   expanded: new Set(),
   reports: [],
-  kitAfterSave: null,
+  selectedReports: new Set(),
+  reportsAfterSave: null,
 };
 
 // Папки поиска = выбранные комплекты внутри корневой папки.
@@ -50,7 +51,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   body: $("grid-body"), empty: $("empty"), status: $("status-text"), progress: $("progress"),
   search: $("btn-search"), stop: $("btn-stop"), add: $("btn-add"), save: $("btn-save"),
-  queries: $("btn-queries"), kit: $("btn-kit"),
+  reports: $("btn-reports"), merge: $("btn-merge"),
   hide: $("btn-hide"), showHidden: $("btn-show-hidden"), exit: $("btn-exit"),
   settings: $("btn-settings"), filter: $("input-filter"),
   selectAll: $("btn-select-all"), chkAll: $("chk-all"), count: $("selected-count"),
@@ -132,6 +133,10 @@ async function refresh() {
   const data = await api().get_files();
   state.rows = mergeRows(data);
   state.reports = data.reports || [];
+  const reportIds = new Set(state.reports.map((r) => r.id));
+  for (const id of [...state.selectedReports]) {
+    if (!reportIds.has(id)) state.selectedReports.delete(id);
+  }
   const ids = new Set(state.rows.map((r) => r.id));
   for (const id of [...state.selected]) if (!ids.has(id)) state.selected.delete(id);
   if (state.hiddenMode && !state.rows.some((r) => r.db_status === "HIDDEN")) leaveHiddenMode();
@@ -367,16 +372,42 @@ function reportTitle(report) {
 function reportRow(report) {
   const tr = document.createElement("tr");
   tr.className = "report-row";
-  const empty = document.createElement("td");
-  empty.className = "col-check";
-  tr.appendChild(empty);
+  const checkCell = document.createElement("td");
+  checkCell.className = "col-check";
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.checked = state.selectedReports.has(report.id);
+  box.title = "Выбрать отчёт для объединения";
+  box.addEventListener("click", (event) => event.stopPropagation());
+  box.addEventListener("change", () => {
+    if (box.checked) state.selectedReports.add(report.id);
+    else state.selectedReports.delete(report.id);
+    updateControls();
+  });
+  checkCell.appendChild(box);
+  tr.appendChild(checkCell);
+
   const td = document.createElement("td");
   td.colSpan = 7;
   const sources = (report.source_document_ids || []).length;
-  td.textContent = `${reportTitle(report)} — ${shortDate(report.created_at) || "без даты"}`
-    + ` — источников ${sources}` + (report.file_path ? "" : " (файл не записан)");
-  td.title = report.file_path || "";
+  const link = document.createElement("a");
+  link.className = "file-link";
+  link.href = "#";
+  link.textContent = reportTitle(report);
+  link.title = (report.file_path || "файл не записан") + ` — источников ${sources}`;
+  link.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onOpenReport(report);
+  });
+  td.appendChild(link);
+  const info = document.createElement("span");
+  info.className = "report-info";
+  info.textContent = ` — ${shortDate(report.created_at) || "без даты"} — источников ${sources}`
+    + (report.file_path ? "" : " (файл не записан)");
+  td.appendChild(info);
   tr.appendChild(td);
+
   const actions = document.createElement("td");
   actions.className = "actions-cell";
   const cross = document.createElement("button");
@@ -389,7 +420,6 @@ function reportRow(report) {
   });
   actions.appendChild(cross);
   tr.appendChild(actions);
-  tr.addEventListener("dblclick", () => onOpenReport(report));
   tr.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     showContextMenu(event.clientX, event.clientY, [
@@ -574,8 +604,11 @@ function updateControls() {
   el.save.title = state.hiddenMode
     ? "Вернуть в список файлы со снятой галочкой"
     : "Сохранить выделенные файлы";
-  el.queries.disabled = state.hiddenMode || state.selected.size === 0 || state.tasksRunning;
-  el.kit.disabled = el.queries.disabled;
+  el.reports.disabled = state.hiddenMode || state.selected.size === 0 || state.tasksRunning;
+  el.merge.disabled = state.selectedReports.size === 0 || state.tasksRunning;
+  el.merge.title = state.selectedReports.size
+    ? `Объединить отчёты: выделено ${state.selectedReports.size}`
+    : "Объединить отчеты: выделите строки отчётов в дереве";
   el.showHidden.classList.toggle("active", state.hiddenMode);
   el.showHidden.title = state.hiddenMode ? "Вернуться к списку файлов" : "Показать скрытые файлы";
   el.search.disabled = state.searching;
@@ -654,10 +687,10 @@ async function poll() {
   }
   await refresh();
 
-  if (!search.running && !tasks.running && state.kitAfterSave) {
-    const ids = state.kitAfterSave;
-    state.kitAfterSave = null;
-    onBuildQueriesFor(ids);
+  if (!search.running && !tasks.running && state.reportsAfterSave) {
+    const ids = state.reportsAfterSave;
+    state.reportsAfterSave = null;
+    onBuildReportsFor(ids);
   }
 
   if (!search.running && !tasks.running) {
@@ -856,88 +889,86 @@ function headersDialog(data) {
   });
 }
 
-// «Сформировать комплект»: сохранить документы комплекта и сразу сформировать запросы.
-async function onBuildKit() {
+// «Сформировать отчеты»: сохранить выделенные документы и собрать отчёты по
+// комплектам. Книги не открываются — в дереве у отчёта ссылка (ТЗ п. 1.4).
+async function onBuildReports() {
   if (state.tasksRunning) return;
   const ids = [...state.selected];
   if (!ids.length) return;
-  const chosen = state.rows.filter((r) => state.selected.has(r.id));
-  const kitIds = new Set(chosen.map((r) => r.kit_id ?? null));
-  if (kitIds.size > 1) {
-    showError("Выбраны документы из разных комплектов. Для «Сформировать комплект» выделите документы одного комплекта.");
-    return;
-  }
-  setStatus("Формирование комплекта: сохранение документов...", null);
+  setStatus("Формирование отчётов: сохранение документов...", null);
   const result = await api().process_selected(ids);
   if (result.status !== "started") {
     showError(result.message || "Не удалось поставить документы в очередь");
     return;
   }
-  state.kitAfterSave = ids;
+  state.reportsAfterSave = ids;
   startPolling();
 }
 
-async function onBuildQueries() {
-  return onBuildQueriesFor([...state.selected]);
-}
-
-async function onBuildQueriesFor(ids) {
-  if (state.tasksRunning) return;
+async function onBuildReportsFor(ids) {
   if (!ids.length) return;
   setStatus("Проверка заголовков...", null);
   const check = await api().check_headers(ids);
   if (check.status === "ok" && check.unresolved.length) {
     const decisions = await headersDialog(check);
     if (decisions === null) {
-      setStatus("Формирование запросов отменено", null);
+      setStatus("Формирование отчётов отменено", null);
       return;
     }
     const applied = await api().apply_header_decisions(decisions);
     if (applied.status !== "ok") showError("Не все решения применены:\n" + applied.errors.join("\n"));
   }
-  setStatus("Формирование запросов (для ВОР+СО книги обновляются в Excel, до нескольких минут)...", null);
-  const result = await api().build_queries(ids);
+  setStatus("Формирование отчётов (книги по комплектам, обновление в Excel — до нескольких минут)...", null);
+  const result = await api().build_reports(ids);
   if (result.status !== "ok") {
-    setStatus("Запросы не сформированы", null);
-    showError(result.message || "Не удалось сформировать запросы");
+    setStatus("Отчёты не сформированы", null);
+    showError(result.message || "Не удалось сформировать отчёты");
     return;
   }
   if (result.reused) {
-    setStatus("Отчёт уже сформирован — открыт готовый файл: " +
-      result.books.map((b) => b.path).join(", "), null);
+    setStatus(`Отчёты уже сформированы, пропущено комплектов: ${result.skipped_existing || 0}`, null);
     await refresh();
     return;
   }
-  const rows = result.books.reduce((sum, b) => sum + (b.rows || 0), 0);
-  const skipped = (result.skipped || []).length;
-  const issues = (result.refresh && result.refresh.status === "ok" && result.refresh.issues) || {};
-  const issueTotal = Object.values(issues).reduce((sum, n) => sum + n, 0);
-  let issueText = "";
-  if (result.refresh && result.refresh.status === "ok") {
-    issueText = issueTotal
-      ? `. Замечаний: ${issueTotal} (${Object.entries(issues).map(([k, n]) => `${k} ${n}`).join(", ")}). Подробности на листе «Ошибки» книги ВОР+СО`
-      : ". Замечаний нет";
-  }
-  setStatus(`Запросы сформированы: книг ${result.books.length}, строк ${rows}` +
-    (skipped ? `, пропущено файлов ${skipped}` : "") + issueText, null);
+  const books = result.books || [];
+  const rows = books.reduce((sum, b) => sum + (b.rows || 0), 0);
+  setStatus(`Отчёты сформированы: книг ${books.length}, строк ${rows}` +
+    (result.skipped_existing ? `, пропущено комплектов ${result.skipped_existing}` : ""), null);
+
   const notes = [];
-  if (skipped) {
-    notes.push("Пропущены файлы:\n" + result.skipped.map((s) => `${s.filename}: ${s.reason}`).join("\n"));
-  }
   if (result.refresh && result.refresh.status !== "ok" && result.refresh.status !== "unavailable") {
     notes.push(result.refresh.status === "busy"
-      ? "Автообновление не выполнено: в системе открыт Excel. Закройте его или обновите книги вручную: сначала ВОР и СО (с сохранением), затем ВОР+СО."
-      : "Автообновление данных не удалось, книги открыты без обновления:\n" + (result.refresh.log || ""));
+      ? "Автообновление не выполнено: в системе открыт Excel. Закройте его и сформируйте отчёты заново."
+      : "Автообновление данных не удалось:\n" + (result.refresh.log || ""));
   }
-  const ambiguous = result.books.flatMap((b) => b.ambiguous_versions || []);
+  const ambiguous = books.flatMap((b) => b.ambiguous_versions || []);
   if (ambiguous.length) {
     notes.push("Одна версия документа (шифр, номер и дата изменения) найдена в нескольких файлах. " +
-      "Связь ВОР и СО будет неоднозначной: выберите в таблице нужный файл или уберите лишний и сформируйте запросы заново.\n" +
+      "Связь ВОР и СО будет неоднозначной: выберите в таблице нужный файл или уберите лишний.\n" +
       ambiguous.map((a) => `${a.doc_code}, изм. ${a.revision || "—"}, ${a.revision_date || "без даты"}:\n  ` +
         a.files.map((f) => f.filename).join("\n  ")).join("\n"));
   }
   if (notes.length) showError(notes.join("\n\n"));
   await refresh();
+}
+
+// «Объединить отчеты»: выделенные отчёты разных комплектов и типов; алгоритм сам
+// группирует их по типам и делает книгу на каждый тип (ТЗ §7).
+async function onMergeReports() {
+  const ids = [...state.selectedReports];
+  if (!ids.length) {
+    setStatus("Выделите строки отчётов в дереве", null);
+    return;
+  }
+  setStatus("Объединение отчётов...", null);
+  const result = await api().merge_reports(ids);
+  if (result.status !== "ok") {
+    setStatus("Отчёты не объединены", null);
+    showError(result.message || "Не удалось объединить отчёты");
+    return;
+  }
+  const books = result.books || [];
+  setStatus("Объединено: книг " + books.length + " — " + books.map((b) => b.path).join(", "), null);
 }
 
 async function openDocument(row) {
@@ -1747,8 +1778,8 @@ function bind() {
   el.stop.addEventListener("click", onStop);
   el.add.addEventListener("click", onAdd);
   el.save.addEventListener("click", onSave);
-  el.queries.addEventListener("click", onBuildQueries);
-  $("btn-kit").addEventListener("click", onBuildKit);
+  $("btn-reports").addEventListener("click", onBuildReports);
+  $("btn-merge").addEventListener("click", onMergeReports);
   el.hide.addEventListener("click", onHide);
   el.showHidden.addEventListener("click", onToggleHidden);
   el.exit.addEventListener("click", onExit);

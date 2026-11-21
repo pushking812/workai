@@ -515,6 +515,97 @@ def _add_date_style(styles_xml: str) -> tuple[str, int]:
             + "</cellXfs>" + styles_xml[m.end():]), count
 
 
+def _safe_folder(name: Any) -> str:
+    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", str(name or "")).strip(" .")
+    return cleaned or "без-шифра"
+
+
+def kit_folder_name(code: Any, revision: Any = 0, kit_date: Any = "") -> str:
+    """Папка книг комплекта: `<шифр>_Изм<N>_<дата>` (ТЗ на переработку, этап 4)."""
+    try:
+        number = int(str(revision).strip() or 0)
+    except ValueError:
+        number = 0
+    parts = [_safe_folder(code or "без-шифра"), f"Изм{number}"]
+    date = str(kit_date or "")[:10]
+    if date:
+        parts.append(_safe_folder(date))
+    return "_".join(parts)
+
+
+def collect_kit_rows(
+    connection: Any, file_ids: list[int], templates: dict[str, dict[str, str]] | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Выделенные документы по комплектам.
+
+    Возвращает список `{'kit_id', 'code', 'revision', 'date', 'by_type', 'ids_by_type',
+    'file_ids'}` и пропуски (нет данных/CSV). Типы без шаблона пропускаются молча.
+    """
+    templates = templates or TEMPLATES
+    groups: dict[tuple, dict[str, Any]] = {}
+    skipped: list[dict[str, Any]] = []
+    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
+        row = database.get_file_by_id(connection, file_id)
+        if row is None:
+            continue
+        if row.get("doc_type") not in templates:
+            continue
+        paths = _csv_list(row.get("csv_path"))
+        if not paths or not all(os.path.isfile(path) for path in paths):
+            skipped.append({"id": file_id, "filename": row.get("filename"),
+                            "reason": "нет сохранённых данных"})
+            continue
+        info = kits.kit_info(row)
+        key = (info.get("kit_code") or "", int(info.get("kit_revision") or 0),
+               str(info.get("kit_date") or ""))
+        group = groups.setdefault(key, {
+            "kit_id": row.get("kit_id"),
+            "code": key[0], "revision": key[1], "date": key[2],
+            "by_type": {}, "ids_by_type": {}, "file_ids": [],
+        })
+        if group["kit_id"] is None:
+            group["kit_id"] = row.get("kit_id")
+        group["file_ids"].append(int(file_id))
+        group["ids_by_type"].setdefault(row["doc_type"], []).append(int(file_id))
+        for item in list_rows(row):
+            group["by_type"].setdefault(row["doc_type"], []).append(item)
+    return list(groups.values()), skipped
+
+
+def build_kit_books(
+    groups: list[dict[str, Any]],
+    out_dir: str = QUERIES_DIR,
+    templates: dict[str, dict[str, str]] | None = None,
+    db_path: str | None = None,
+    now: datetime | None = None,
+    vor_so: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Книги по комплектам: папка на комплект, книги на тип и общая `ВОР+СО`."""
+    templates = templates or TEMPLATES
+    vor_so = vor_so or VOR_SO_TEMPLATE
+    stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
+    books: list[dict[str, Any]] = []
+    for group in groups:
+        folder = os.path.join(out_dir, kit_folder_name(group["code"], group["revision"], group["date"]))
+        os.makedirs(folder, exist_ok=True)
+        by_type = group["by_type"]
+        if VOR in by_type and SPEC in by_type:
+            built = _build_vor_so(by_type, templates, vor_so, folder, stamp, db_path)
+        else:
+            built = [
+                _build_type_book(doc_type, rows, templates,
+                                 os.path.join(folder, f"{doc_type}_{stamp}.xlsx"), db_path)
+                for doc_type, rows in by_type.items()
+            ]
+        for book in built:
+            book["kit_id"] = group.get("kit_id")
+            book["kit_folder"] = folder
+            book["kit"] = {"code": group["code"], "revision": group["revision"],
+                           "date": group["date"]}
+            books.append(book)
+    return books
+
+
 def build_queries(
     file_ids: list[int],
     db_path: str | None = None,

@@ -46,9 +46,9 @@ def test_every_static_id_exists_in_index():
 
 
 def test_no_removed_buttons_left():
-    """Кнопка «Отчет ВОР+СО» и диалог режимов удалены из окна и кода."""
+    """Кнопка «Отчет ВОР+СО», «Сформировать запросы» и диалог режимов удалены."""
     index = INDEX.read_text(encoding="utf-8")
     app = APP_JS.read_text(encoding="utf-8")
-    assert "btn-report" not in index and "btn-report" not in app
-    assert "queries-mode" not in index and "queriesModeDialog" not in app
+    assert 'id="btn-report"' not in index and 'id="btn-queries"' not in index
+    assert "queriesModeDialog" not in app and "onBuildQueries" not in app
     assert "reconcile_report" not in app

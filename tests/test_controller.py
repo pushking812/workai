@@ -218,81 +218,136 @@ def test_get_files_reports_data_counts(tmp_path):
     assert item["data_tables"] == 1 and item["data_rows"] == 3
 
 
-def test_build_pair_registers_reports_and_reuses_them(tmp_path, monkeypatch):
-    ctl, db = _make(tmp_path)
+def _add_with_csv(db, tmp_path, kit_code, name, doc_type):
+    """Документ комплекта с CSV на диске (как после «Сохранить»)."""
     connection = database.init_db(db)
     try:
-        kit_id = documents_store.get_or_create_kit(connection, "ЕСТ-ПМ-80825-Р-1-СДС", 0, "2026-09-17")
-        vor = database.add_file(connection, "v" * 64, "/x/v.docx", "v.docx", {"doc_type": "ВОР"})
-        spec = database.add_file(connection, "s" * 64, "/x/s.docx", "s.docx", {"doc_type": "СО"})
-        documents_store.set_file_kit(connection, vor, kit_id)
-        documents_store.set_file_kit(connection, spec, kit_id)
+        file_id = database.add_file(
+            connection, f"{name}-{kit_code}", f"/x/{kit_code}/ИЗМ0/{name}", name,
+            {"doc_code": f"{kit_code}.{doc_type}", "doc_type": doc_type, "revision": "0",
+             "revision_date_source": "stamp", "stamp_date": "2026-09-17"},
+        )
+        csv_path = tmp_path / f"{name}.csv"
+        csv_path.write_text("a;b\n1;2\n", encoding="utf-8-sig")
+        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv_path), file_id))
+        connection.commit()
+        return file_id
     finally:
         connection.close()
 
-    calls: list[str | None] = []
 
-    def fake_build(ids, db_path, mode=None, **kwargs):
-        calls.append(mode)
-        out = tmp_path / "out"
-        out.mkdir(exist_ok=True)
+def _fake_kit_books(tmp_path, calls):
+    def fake_build(groups, **kwargs):
         books = []
-        for name in ("ВОР", "СО", "ВОР+СО"):
-            path = out / f"{name}.xlsx"
-            path.write_bytes(b"book")
-            books.append({"doc_type": name, "path": str(path), "rows": 1})
-        return {"books": books, "skipped": []}
+        for group in groups:
+            calls.append(group["code"])
+            folder = tmp_path / "books" / group["code"]
+            folder.mkdir(parents=True, exist_ok=True)
+            both = {"ВОР", "СО"} <= set(group["by_type"])
+            names = ["ВОР", "СО", "ВОР+СО"] if both else list(group["by_type"])
+            for name in names:
+                path = folder / f"{name}.xlsx"
+                path.write_bytes(b"book")
+                books.append({
+                    "doc_type": name, "path": str(path), "rows": 1,
+                    "kit": {"code": group["code"], "revision": group["revision"],
+                            "date": group["date"]},
+                    "kit_id": group["kit_id"], "kit_folder": str(folder),
+                })
+        return books
+    return fake_build
 
-    monkeypatch.setattr(controller.query_builder, "build_queries", fake_build)
+
+def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    first = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor1.docx", "ВОР")
+    first_so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so1.docx", "СО")
+    second = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СОУЭ", "vor2.docx", "ВОР")
+    second_so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СОУЭ", "so2.docx", "СО")
+
+    calls: list[str] = []
+    monkeypatch.setattr(controller.query_builder, "build_kit_books",
+                        _fake_kit_books(tmp_path, calls))
     monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
 
-    result = ctl.build_queries([vor, spec], opener=lambda path: None,
-                              refresher=lambda paths: {"status": "ok"})
-    assert result["status"] == "ok" and len(result["report_ids"]) == 3
+    result = ctl.build_reports([first, first_so, second, second_so],
+                               refresher=lambda paths: {"status": "ok"})
+    assert result["status"] == "ok"
+    assert sorted(calls) == ["ЕСТ-ПМ-80825-Р-1-СДС", "ЕСТ-ПМ-80825-Р-1-СОУЭ"]
+    assert len(result["report_ids"]) == 6
 
     connection = database.init_db(db)
     try:
-        reports = documents_store.list_reports(connection, kit_id=kit_id)
+        reports = documents_store.list_reports(connection)
+        assert len(reports) == 6
         assert {report["report_type"] for report in reports} == {"ВОР", "СО", "ВОР+СО"}
-        assert all(report["kit_id"] == kit_id for report in reports)
         assert {row["status"] for row in database.list_files(connection)} == {"PROCESSED"}
     finally:
         connection.close()
 
-    # повторный запуск без force: открывается готовый отчёт, книга не пересобирается
     calls.clear()
-    opened: list[str] = []
-    again = ctl.build_queries([vor, spec], opener=opened.append)
-    assert again["reused"] is True and calls == []
-    assert len(opened) == 3
+    again = ctl.build_reports([first, first_so, second, second_so])
+    assert again["status"] == "ok" and again.get("reused") is True
+    assert again["skipped_existing"] == 2 and calls == []
 
-    # force: пересборка
-    third = ctl.build_queries([vor, spec], opener=lambda path: None, force=True,
+    third = ctl.build_reports([first, first_so], force=True,
                               refresher=lambda paths: {"status": "ok"})
     assert calls and third["status"] == "ok" and not third.get("reused")
 
 
-def test_single_type_build_registers_one_report(tmp_path, monkeypatch):
+def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
+    cable = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "kzh.docx", "КЖ")
+    calls: list[str] = []
+    monkeypatch.setattr(controller.query_builder, "build_kit_books",
+                        _fake_kit_books(tmp_path, calls))
+    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
+    result = ctl.build_reports([vor, cable], refresher=lambda paths: {"status": "ok"})
+    assert result["status"] == "ok"
+    connection = database.init_db(db)
+    try:
+        assert [r["report_type"] for r in documents_store.list_reports(connection)] == ["ВОР"]
+    finally:
+        connection.close()
+
+
+def test_merge_reports_groups_by_type_and_keeps_source(tmp_path):
     ctl, db = _make(tmp_path)
     connection = database.init_db(db)
     try:
-        file_id = database.add_file(connection, "w" * 64, "/x/w.docx", "w.docx", {"doc_type": "ВОР"})
+        ids = []
+        for index, (kit, doc_type) in enumerate((
+            ("ЕСТ-ПМ-80825-Р-1-СДС", "ВОР"), ("ЕСТ-ПМ-80825-Р-1-СОУЭ", "ВОР"),
+            ("ЕСТ-ПМ-80825-Р-1-СДС", "СО"),
+        )):
+            file_id = database.add_file(connection, f"{kit}{doc_type}{index}",
+                                        f"/x/{kit}/{doc_type}.docx", f"{doc_type}.docx",
+                                        {"doc_type": doc_type})
+            documents_store.save_document_tables(connection, file_id, [{
+                "table_no": 1, "headers": ["Поз.", "Наименование"],
+                "canonical_headers": ["NПП", "НаименованиеРабот"],
+                "rows": [{"row_index": 1, "cells": ["1", "Работа"], "canonical": {"NПП": "1"}}],
+            }])
+            ids.append(documents_store.add_report(connection, doc_type, [file_id], file_path=None))
     finally:
         connection.close()
-    out = tmp_path / "vor.xlsx"
-    out.write_bytes(b"book")
-    monkeypatch.setattr(controller.query_builder, "build_queries", lambda *a, **k: {
-        "books": [{"doc_type": "ВОР", "path": str(out), "rows": 1}], "skipped": []})
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
-    result = ctl.build_queries([file_id], opener=lambda path: None)
-    connection = database.init_db(db)
-    try:
-        reports = documents_store.list_reports(connection)
-        assert [report["report_type"] for report in reports] == ["ВОР"]
-        assert reports[0]["source_document_ids"] == [file_id]
-    finally:
-        connection.close()
+
+    opened: list[str] = []
+    result = ctl.merge_reports(ids, opener=opened.append)
     assert result["status"] == "ok"
+    assert {book["report_type"] for book in result["books"]} == {"ВОР", "СО"}
+    assert len(opened) == len(result["books"])
+
+    import openpyxl
+    workbook = openpyxl.load_workbook(result["books"][0]["path"])
+    assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
+    data = list(workbook["Данные"].iter_rows(values_only=True))
+    assert data[0][0] == "Источник"
+    assert len(data) == 3  # шапка + строки из двух комплектов
+    meta = list(workbook["Метаданные"].iter_rows(values_only=True))
+    assert len(meta) == 3  # шапка + два отчёта
+    workbook.close()
 
 
 def test_stop_long_search_keeps_partial_result(tmp_path):

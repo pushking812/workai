@@ -55,14 +55,6 @@ def test_build_single_type_skips_file_without_data(tmp_path):
     assert "нет сохранённых данных" in result["skipped"][0]["reason"]
 
 
-def test_controller_build_queries_returns_report_ids(tmp_path):
-    db = str(tmp_path / "t.db")
-    file_id = _add(db, tmp_path, "ids.docx")
-    result = Controller(db).build_queries([file_id], opener=lambda path: None)
-    assert result["status"] == "ok"
-    assert result["report_ids"] and isinstance(result["report_ids"][0], int)
-
-
 def _add(db, tmp_path, name, doc_type="ВОР", tables=(1,), with_csv=True, revision="1", **extra):
     connection = database.init_db(db)
     try:

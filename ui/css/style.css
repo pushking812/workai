@@ -104,6 +104,7 @@ td.filename { overflow: hidden; }
 tbody tr.hint-row { color: #7b8794; font-style: italic; }
 tbody tr.hint-row td:nth-child(2) { padding-left: 96px; }
 tbody tr.report-row { cursor: pointer; }
+.report-info { color: #7b8794; font-size: 12px; }
 tbody tr.report-row td:nth-child(2) { padding-left: 96px; }
 tbody td.actions-cell { text-align: center; padding: 2px 4px; }
 tbody td.actions-cell .icon-btn { width: 24px; color: #b02a37; cursor: pointer; }

@@ -73,8 +73,16 @@ class Api:
     def delete_document_data(self, file_id) -> dict[str, Any]:
         return controller.delete_document_data(file_id)
 
+    def build_reports(self, file_ids, force=False) -> dict[str, Any]:
+        """Кнопка «Сформировать отчеты»: книги по комплектам, отчёты в БД."""
+        return controller.build_reports(file_ids, force=force)
+
+    def merge_reports(self, report_ids) -> dict[str, Any]:
+        """Кнопка «Объединить отчеты»."""
+        return controller.merge_reports(report_ids)
+
     def build_queries(self, file_ids, mode=None, force=False) -> dict[str, Any]:
-        return controller.build_queries(file_ids, mode=mode, force=force)
+        return controller.build_queries(file_ids, mode=mode)
 
     def open_report(self, report_id) -> dict[str, Any]:
         """Двойной клик по отчёту в дереве."""

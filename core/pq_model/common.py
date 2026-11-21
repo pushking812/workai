@@ -44,9 +44,10 @@ def _csv_for_table(csv_path: str | None, table_no: int) -> str:
 def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
     """Строки документа: идентификация + канонические роли.
 
-    Пустые строки отбрасываются до нумерации, как `БезПустых` в `fnReadCsv`:
-    `Строка` и `ИдСтроки` считаются по непустым строкам таблицы, поэтому номер
-    совпадает с номером строки таблицы в книге запросов.
+    Пустые строки отбрасываются до нумерации, как `БезПустых` в `fnReadCsv`, а
+    первая строка таблицы, где все значения — числа (`1;3;4;5`), считается
+    нумерацией граф (`ЭтоНумерация`) и тоже не попадает в данные. Поэтому
+    `Строка` и `ИдСтроки` совпадают с номерами строк таблицы в книге запросов.
     """
     document = database.get_file_by_id(connection, int(file_id))
     if document is None:
@@ -61,10 +62,15 @@ def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
         csv_name = _csv_for_table(csv_path, table["table_no"])
         headers = list(table.get("canonical_headers") or [])
         position = 0
+        first_row = True
         for row in documents_store.load_rows(connection, table["id"]):
             cells = ["" if cell is None else str(cell) for cell in row.get("cells") or []]
             if not any(cell.strip() for cell in cells):
                 continue  # PQ удаляет пустые строки до нумерации
+            if first_row:
+                first_row = False
+                if _is_numbering_row(cells):
+                    continue  # PQ пропускает строку нумерации граф
             position += 1
             rows.append({
                 "ИдСтроки": f"{csv_name}|{position}" if csv_name else "",
@@ -84,6 +90,20 @@ def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
 def text(value: Any) -> str:
     """Значение в текст без крайних пробелов (None и пустое → "")."""
     return "" if value is None else str(value).strip()
+
+
+def _is_numbering_row(cells: list[str]) -> bool:
+    """`ЭтоНумерация` из `fnReadCsv`: все непустые значения строки — числа."""
+    values = [cell.strip() for cell in cells if cell.strip()]
+    if not values:
+        return False
+    for value in values:
+        text_value = value.replace("\xa0", "").replace(" ", "").replace(",", ".")
+        try:
+            float(text_value)
+        except ValueError:
+            return False
+    return True
 
 
 def role_text(row: dict[str, Any], name: str, aliases: dict[str, str] | None = None) -> str:

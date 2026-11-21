@@ -202,3 +202,39 @@ def test_checks_include_quantity_marks():
     assert marks[1]["Проверка"] == ""
     assert marks[2]["Проверка"] == "КолВо не число: не число"
 
+
+
+def test_numbering_row_is_dropped_like_pq(tmp_path):
+    """Строка нумерации граф (`1;3;4;5`) не считается данными и не занимает номер."""
+    connection = database.init_db(str(tmp_path / "n.db"))
+    file_id = database.add_file(
+        connection, "b" * 64, KIT_PATH, "ВОР.docx",
+        {"doc_code": "X.ВОР", "doc_type": "ВОР", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
+                       (str(tmp_path / "b_table_1.csv"), file_id))
+    connection.commit()
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
+        "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"],
+        "rows": [
+            {"row_index": 1, "cells": ["1", "3", "4", "5"], "canonical": {"NПП": "1", "ЕдИзм": "3"}},
+            {"row_index": 2, "cells": ["", "Оборудование", "", ""],
+             "canonical": {"НаименованиеРабот": "Оборудование"}},
+            {"row_index": 3, "cells": ["4", "Работа", "шт.", "1"],
+             "canonical": {"NПП": "4", "НаименованиеРабот": "Работа", "ЕдИзм": "шт.", "КолВо": "1"}},
+        ],
+    }])
+    try:
+        header, rows = vor_table.build(connection, [file_id])
+    finally:
+        connection.close()
+    assert len(rows) == 1  # нумерация граф и заголовок раздела в данные не идут
+    first = dict(zip(header, rows[0]))
+    assert first["NПП"] == "4"
+    assert (first["Строка"], first["ИдСтроки"]) == (2, "b_table_1.csv|2")
+    assert first["Раздел"] == "Оборудование"
+

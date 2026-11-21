@@ -914,8 +914,8 @@ def open_document(path) -> dict[str, Any]:
     return get_controller().open_document(path)
 
 
-def process_selected(file_ids: list[int], force_ids=None) -> dict[str, Any]:
-    return get_controller().process_selected(file_ids, force_ids)
+def process_selected(file_ids: list[int], force_ids=None, force: bool = False) -> dict[str, Any]:
+    return get_controller().process_selected(file_ids, force_ids, force)
 
 
 def check_kits(file_ids: list[int]) -> dict[str, Any]:

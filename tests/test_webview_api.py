@@ -44,6 +44,32 @@ def test_api_delegates_to_controller(monkeypatch):
                      ("save", [3], [7], True)]
 
 
+def test_bridge_passes_force_through_module_wrapper(monkeypatch):
+    """Api -> модульная обёртка -> Controller.process_selected: `force` доходит."""
+    calls = []
+
+    class FakeController:
+        def process_selected(self, file_ids, force_ids=None, force=False):
+            calls.append((list(file_ids), force_ids, force))
+            return {"status": "started", "queued": 1}
+
+    monkeypatch.setattr(controller, "get_controller", lambda: FakeController())
+    assert Api().process_selected([1, 2], [], True) == {"status": "started", "queued": 1}
+    assert calls == [([1, 2], [], True)]
+
+
+def test_module_wrapper_signature_matches_bridge_call():
+    """Регресс этапа 5: мост зовёт модульную обёртку с тремя аргументами (`force`)."""
+    import inspect
+
+    assert list(inspect.signature(controller.process_selected).parameters) == [
+        "file_ids", "force_ids", "force"
+    ]
+    assert list(inspect.signature(Api.process_selected).parameters) == [
+        "self", "file_ids", "force_ids", "force"
+    ]
+
+
 def test_dialogs_without_window(monkeypatch):
     monkeypatch.setattr(webview_api, "_first_window", lambda: None)
     import pytest

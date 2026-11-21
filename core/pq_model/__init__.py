@@ -11,11 +11,12 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-from core.pq_model import so_table, vor_table
+from core.pq_model import link_table, so_table, vor_table
 
 BUILDERS: dict[str, Callable[..., tuple[list[str], list[list[Any]]]]] = {
     "vor": vor_table.build,
     "so": so_table.build,
+    "link": link_table.build,
 }
 
 

@@ -71,9 +71,9 @@
 Сверка Python-таблицы с выводом запроса PQ. Эталон получают инструментами выше: `pq_eval.ps1` считает один запрос в копии книги и выгружает UTF-16 TSV (расширение файла любое, содержимое — не zip), `pq_refresh_check.ps1` обновляет книгу и выгружает все её таблицы в папку.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pq_eval.ps1 -Workbook "<книга.xlsx>" -FormulaFile <запрос.m> -OutFile "<эталон>" -TimeoutSec 25
-    python -X utf8 scripts\pq_vs_python.py --pq "<эталон>" --kind vor|so [--db data/app.db] [--examples 3]
+    python -X utf8 scripts\pq_vs_python.py --pq "<эталон>" --kind vor|so|link [--db data/app.db] [--examples 3]
 
-Сравниваются состав и порядок колонок, набор строк (ключ: файл, таблица, строка) и значения по каждой колонке; код возврата 1 — расхождения. Модель — `core/pq_model/`, описание и порядок переноса — `docs/pq_parity.md`.
+Сравниваются состав и порядок колонок, набор строк и значения по каждой колонке; код возврата 1 — расхождения. Ключ строки: файл, таблица, строка; для `--kind link` (таблица связи `Связь_ВОР_СО`) — плюс файл, таблица и строка СО. Модель — `core/pq_model/` (`vor_table.py`, `so_table.py`, `link_table.py`), описание и порядок переноса — `docs/pq_parity.md`.
 
 ## Книги ВОР, СО, ВОР+СО и сверка итогов
 

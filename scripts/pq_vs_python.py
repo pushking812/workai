@@ -29,6 +29,10 @@ from core import database  # noqa: E402
 from core.pq_model import build  # noqa: E402
 
 KEY = ("ИмяФайла", "Таблица", "Строка")
+# Таблица связи «строка ВОР — строка СО»: строка идентифицируется парой строк.
+LINK_KEY = ("ИмяФайла", "Таблица", "Строка", "СО_ИмяФайла", "СО_Таблица", "СО_Строка")
+KEYS = {"vor": KEY, "so": KEY, "link": LINK_KEY}
+
 
 
 def read_reference(path: str) -> tuple[list[str], list[list[Any]]]:
@@ -76,27 +80,26 @@ def norm(value: Any) -> Any:
     return number if number is not None and any(ch.isdigit() for ch in text) else text
 
 
-def _key(header: list[str], row: list[Any]) -> tuple:
+def _key(header: list[str], row: list[Any], names: tuple[str, ...] = KEY) -> tuple:
     values = []
-    for name in KEY:
+    for name in names:
         index = header.index(name)
         value = row[index] if index < len(row) else ""
         text = str(value if value is not None else "").strip()
-        values.append(int(text) if name != "ИмяФайла" and text.isdigit() else text)
+        values.append(int(text) if name != "ИмяФайла" and name != "СО_ИмяФайла" and text.isdigit() else text)
     return tuple(values)
-
 
 
 def compare(header: list[str], rows: list[list[Any]],
             py_header: list[str], py_rows: list[list[Any]],
-            examples: int = 3) -> dict[str, Any]:
+            examples: int = 3, names: tuple[str, ...] = KEY) -> dict[str, Any]:
     """Расхождения по колонкам и строкам (без вывода; для тестов и отчёта)."""
     result: dict[str, Any] = {"header_mismatch": False, "missing_rows": 0, "extra_rows": 0,
                               "columns": {}, "compared": 0}
     if header != py_header:
         result["header_mismatch"] = True
-    expected = {_key(header, row): row for row in rows}
-    actual = {_key(py_header, row): row for row in py_rows}
+    expected = {_key(header, row, names): row for row in rows}
+    actual = {_key(py_header, row, names): row for row in py_rows}
     result["missing_rows"] = len(set(expected) - set(actual))
     result["extra_rows"] = len(set(actual) - set(expected))
     limit = min(len(header), len(py_header))
@@ -133,7 +136,8 @@ def _file_ids(connection: Any, filenames: list[str]) -> list[int]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Сверка Python-таблицы с эталоном Power Query")
     parser.add_argument("--pq", required=True, help="выгрузка эталона (xlsx или UTF-16 TSV)")
-    parser.add_argument("--kind", required=True, choices=("vor", "so"), help="какая таблица строится")
+    parser.add_argument("--kind", required=True, choices=("vor", "so", "link"),
+                        help="какая таблица строится (link — связь «строка ВОР — строка СО»)")
     parser.add_argument("--db", default=os.path.join(ROOT, "data", "app.db"))
     parser.add_argument("--examples", type=int, default=3)
     args = parser.parse_args()
@@ -142,7 +146,13 @@ def main() -> int:
     if "ИмяФайла" not in header:
         print(f"в эталоне нет колонки «ИмяФайла»: {header}")
         return 2
-    filenames = list(dict.fromkeys(str(row[header.index("ИмяФайла")] or "").strip() for row in rows))
+    names = KEYS[args.kind]
+    if any(name not in header for name in names):
+        print(f"в эталоне нет колонок ключа строки {names}: {header}")
+        return 2
+    filenames = list(dict.fromkeys(
+        str(row[header.index(name)] or "").strip()
+        for row in rows for name in names if name.endswith("ИмяФайла")))
     connection = database.init_db(args.db)
     try:
         file_ids = _file_ids(connection, [name for name in filenames if name])
@@ -153,7 +163,7 @@ def main() -> int:
     finally:
         connection.close()
 
-    result = compare(header, rows, py_header, py_rows, args.examples)
+    result = compare(header, rows, py_header, py_rows, args.examples, names)
     print(f"эталон: {args.pq} ({len(rows)} строк, {len(header)} колонок)")
     print(f"python: {args.kind} ({len(py_rows)} строк, {len(py_header)} колонок)")
     if result["header_mismatch"]:

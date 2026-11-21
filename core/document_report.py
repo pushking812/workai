@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 from typing import Any
@@ -36,36 +37,101 @@ def report_path(connection: Any, file_id: int, root: str = REPORTS_ROOT) -> str:
                         f"{int(file_id)}_{hash8 or 'nohash'}.xlsx")
 
 
-def _meta(document: dict[str, Any], kit: dict[str, Any] | None,
-          tables: list[dict[str, Any]]) -> list[tuple[str, str]]:
-    meta = {}
+def _fmt(value: Any) -> str:
+    """Значение для ячейки: None -> '', списки и словари -> JSON, bool -> да/нет."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, (list, dict, tuple)):
+        return json.dumps(value, ensure_ascii=False) if value else ""
+    return str(value)
+
+
+def _file_stat(path: str) -> tuple[str, str]:
+    """Размер и дата изменения файла на диске (пусто, если файла нет)."""
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return "", ""
+    size = f"{stat.st_size:,}".replace(",", " ")
+    changed = dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M")
+    return size, changed
+
+
+def _meta(connection: Any, document: dict[str, Any], kit: dict[str, Any] | None,
+          tables: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
+    """Все метаданные документа: что есть в `files`, `meta_json`, комплекте и схеме."""
     try:
         meta = json.loads(document.get("meta_json") or "{}")
     except ValueError:
         meta = {}
-    kit_label = ""
+    size, changed = _file_stat(document.get("path") or "")
+    schema = None
+    if document.get("schema_hash"):
+        schema = database.get_schema(connection, document["schema_hash"])
+    rows: list[tuple[str, str, str]] = [("Раздел", "Поле", "Значение")]
+
+    def add(section: str, name: str, value: Any) -> None:
+        rows.append((section, name, _fmt(value)))
+
+    add("Документ", "Запись в базе", document.get("id"))
+    add("Документ", "Файл", document.get("filename"))
+    add("Документ", "Путь", document.get("path"))
+    add("Документ", "Размер, байт", size)
+    add("Документ", "Изменён на диске", changed)
+    add("Документ", "Хэш SHA-256", document.get("hash"))
+    add("Документ", "Тип документа", document.get("doc_type"))
+    add("Документ", "Статус", document.get("status"))
+    add("Документ", "Актуальная версия", document.get("is_current"))
+    add("Документ", "Группа вариантов", document.get("variant_group"))
+    add("Документ", "Добавлен в базу", document.get("created_at"))
+
+    add("Штамп", "Шифр документа", document.get("doc_code"))
+    add("Штамп", "Шифр проекта", document.get("project_code"))
+    add("Штамп", "Раздел", document.get("section_code"))
+    add("Штамп", "Номер изменения", document.get("revision"))
+    add("Штамп", "Дата изменения", document.get("revision_date"))
+    add("Штамп", "Откуда дата", meta.get("revision_date_source"))
+    add("Штамп", "Дата изменения по штампу", meta.get("stamp_date"))
+    add("Штамп", "Статус штампа", document.get("stamp_status"))
+    add("Штамп", "Лист", document.get("sheet"))
+    add("Штамп", "Всего листов", document.get("sheets_total"))
+    add("Штамп", "Сырые данные штампа", document.get("stamp_raw"))
+
     if kit:
-        kit_label = f"{kit.get('code')}, изм. {kit.get('revision')}, {kit.get('kit_date') or 'без даты'}"
-    return [
-        ("Поле", "Значение"),
-        ("Файл", document.get("filename") or ""),
-        ("Путь", document.get("path") or ""),
-        ("Хэш", document.get("hash") or ""),
-        ("Тип документа", document.get("doc_type") or ""),
-        ("Шифр документа", document.get("doc_code") or ""),
-        ("Шифр проекта", document.get("project_code") or ""),
-        ("Раздел", document.get("section_code") or ""),
-        ("Номер изменения", str(document.get("revision") or "")),
-        ("Дата изменения", document.get("revision_date") or ""),
-        ("Откуда дата", str(meta.get("revision_date_source") or "")),
-        ("Статус", document.get("status") or ""),
-        ("Комплект", kit_label),
-        ("Схема шапки", document.get("schema_hash") or ""),
-        ("Таблиц", str(len(tables))),
-        ("Строк", str(sum(table.get("rows_count") or 0 for table in tables))),
-        ("Ошибка обработки", document.get("error_message") or ""),
-        ("Создан", str(document.get("created_at") or "")),
-    ]
+        add("Комплект", "Шифр комплекта", kit.get("code"))
+        add("Комплект", "Номер изменения", kit.get("revision"))
+        add("Комплект", "Дата комплекта", kit.get("kit_date"))
+        add("Комплект", "Папка комплекта", kit.get("folder"))
+        add("Комплект", "Запись комплекта", kit.get("id"))
+
+    add("Обработка", "Схема шапки", document.get("schema_hash"))
+    add("Обработка", "Таблиц", len(tables))
+    add("Обработка", "Строк", sum(table.get("rows_count") or 0 for table in tables))
+    add("Обработка", "Временный CSV", document.get("csv_path"))
+    add("Обработка", "Ошибка обработки", document.get("error_message"))
+
+    if schema:
+        add("Схема шапки", "Сырые заголовки", schema.get("raw_headers"))
+        add("Схема шапки", "Нормализованные заголовки", schema.get("normalized_headers"))
+        mapping = schema.get("mapping") or {}
+        add("Схема шапки", "Сопоставлено ролей", f"{len(mapping)} из {len(schema.get('normalized_headers') or [])}")
+        add("Схема шапки", "Сопоставление", mapping)
+
+    for table in tables:
+        headers = ", ".join(header for header in table.get("headers") or [] if header)
+        add("Таблицы", f"Таблица {table.get('table_no')}",
+            f"строк {table.get('rows_count')}; шапка: {headers or '—'}")
+
+    if meta:
+        for key, value in meta.items():
+            add("Метаданные JSON", key, value)
+
+    add("Лист «Данные»", "Строка 1 шапки", "как в документе (оригинальные заголовки)")
+    add("Лист «Данные»", "Строка 2 шапки", "канонические роли, по ним строятся связи")
+    add("Лист «Данные»", "Колонки A–C", "Строка, № п/п (как в документе), Пусто")
+    return rows
 
 
 def _errors(document: dict[str, Any], tables: list[dict[str, Any]],
@@ -117,12 +183,14 @@ def build_document_report(
     workbook = openpyxl.Workbook()
     meta_sheet = workbook.active
     meta_sheet.title = SHEET_META
-    for name, value in _meta(document, kit, tables):
-        meta_sheet.append([name, value])
-    meta_sheet.column_dimensions["A"].width = 22
-    meta_sheet.column_dimensions["B"].width = 90
-    meta_sheet["A1"].font = openpyxl.styles.Font(bold=True)
-    meta_sheet["B1"].font = openpyxl.styles.Font(bold=True)
+    for section, name, value in _meta(connection, document, kit, tables):
+        meta_sheet.append([section, name, value])
+    meta_sheet.column_dimensions["A"].width = 18
+    meta_sheet.column_dimensions["B"].width = 26
+    meta_sheet.column_dimensions["C"].width = 95
+    for cell in meta_sheet[1]:
+        cell.font = openpyxl.styles.Font(bold=True)
+    meta_sheet.freeze_panes = "A2"
 
     data_sheet = workbook.create_sheet(SHEET_DATA)
     table = tables[0]

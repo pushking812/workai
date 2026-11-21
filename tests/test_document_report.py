@@ -51,10 +51,17 @@ def test_report_sheets_rows_and_path(tmp_path):
     assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
 
     meta_rows = list(workbook["Метаданные"].iter_rows(values_only=True))
-    meta = {row[0]: row[1] for row in meta_rows[1:]}
-    assert meta["Файл"] == "ВОР.docx"
-    assert meta["Статус"] == "SAVED"
-    assert "ЕСТ-ПМ-80825-Р-1-СДС" in (meta["Комплект"] or "")
+    assert meta_rows[0] == ("Раздел", "Поле", "Значение")
+    meta = {(row[0], row[1]): row[2] for row in meta_rows[1:]}
+    assert meta[("Документ", "Файл")] == "ВОР.docx"
+    assert meta[("Документ", "Статус")] == "SAVED"
+    assert meta[("Штамп", "Шифр документа")] == "ЕСТ-ПМ-80825-Р-1-СДС.ВОР"
+    assert meta[("Штамп", "Дата изменения по штампу")] == "2026-09-17"
+    assert meta[("Комплект", "Шифр комплекта")] == "ЕСТ-ПМ-80825-Р-1-СДС"
+    assert meta[("Обработка", "Строк")] == "2"
+    assert meta[("Метаданные JSON", "mapping_unresolved")] == '["Хвост"]'
+    assert any(section == "Таблицы" for section, _ in meta)
+    assert any(section == "Лист «Данные»" for section, _ in meta)
 
     data_rows = list(workbook["Данные"].iter_rows(values_only=True))
     assert data_rows[0][:3] == ("Строка", "№ п/п", "Пусто")

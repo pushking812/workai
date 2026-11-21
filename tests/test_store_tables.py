@@ -70,6 +70,9 @@ def test_store_document_writes_tables_and_schema(tmp_path, monkeypatch):
     assert data["canonical_headers"][:3] == ["NПП", "НаименованиеРабот", "КолВо"]
     assert [row["row_no_original"] for row in data["rows"]] == ["1", "2"]
     assert data["rows"][0]["canonical"]["КолВо"] == "5"
+    schema_hash = database.get_file_by_id(con, file_id)["schema_hash"]
+    mapping = database.get_schema(con, schema_hash)["mapping"]
+    assert mapping == {"NПП": "NПП", "НаименованиеРабот": "НаименованиеРабот", "КолВо": "КолВо"}
     assert con.execute("SELECT COUNT(*) FROM schemas").fetchone()[0] == 1
 
 

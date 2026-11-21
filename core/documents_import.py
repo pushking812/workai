@@ -18,7 +18,7 @@ from core.parsers.docx_parser import extract_tables_from_docx
 from core.parsers.header_profiles import ParsedTable, parse_table
 from core.parsers.numbering_fix import numbering_fixed
 from core.transformer.fuzzy_matcher import find_best_match
-from core.transformer.schema_analyzer import analyze_and_save_schema
+from core.transformer.schema_analyzer import analyze_and_save_schema, normalize_header
 
 NUMBER_ROLE = "NПП"
 # Кэш .doc -> .docx: тот же каталог, что у консольного разбора папки.
@@ -120,7 +120,8 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     unresolved: list[str] = []
     first_headers: list[str] | None = None
     first_parsed: ParsedTable | None = None
-    schema_saved = False
+    schema_hash: str | None = None
+    mapping_saved = False
     for table in tables:
         if not table:
             continue
@@ -133,12 +134,22 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
                 continue
         elif first_headers is None:
             continue
-        if not schema_saved and any(parsed.headers):
-            analyze_and_save_schema(connection, parsed.headers, file_hash)
-            schema_saved = True
+        if schema_hash is None and any(parsed.headers):
+            schema_hash = analyze_and_save_schema(connection, parsed.headers, file_hash)
         item, missing = table_payload(connection, parsed, len(payload) + 1, first_headers)
         if not item["rows"]:
             continue
+        if schema_hash and not mapping_saved:
+            # Сопоставление «нормализованный заголовок -> каноническая роль» нужно
+            # книге запросов и повторным сохранениям того же шаблона документа.
+            mapping = {
+                normalize_header(header): name
+                for header, name in zip(item["headers"], item["canonical_headers"])
+                if name and normalize_header(header)
+            }
+            if mapping:
+                database.set_schema_mapping(connection, schema_hash, mapping)
+            mapping_saved = True
         payload.append(item)
         unresolved.extend(missing)
 

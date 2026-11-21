@@ -73,8 +73,8 @@ class Api:
     def delete_document_data(self, file_id) -> dict[str, Any]:
         return controller.delete_document_data(file_id)
 
-    def build_queries(self, file_ids, mode="by_type") -> dict[str, Any]:
-        return controller.build_queries(file_ids, mode=mode)
+    def build_queries(self, file_ids, mode=None, force=False) -> dict[str, Any]:
+        return controller.build_queries(file_ids, mode=mode, force=force)
 
     def open_report(self, report_id) -> dict[str, Any]:
         """Двойной клик по отчёту в дереве."""

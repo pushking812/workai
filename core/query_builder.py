@@ -17,7 +17,7 @@ from datetime import date, datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
-from core import database, header_dictionary, kits
+from core import database, documents_store, header_dictionary, kits
 from core.doc_types import SPEC, VOR
 from core.transformer.fuzzy_matcher import find_best_match
 
@@ -292,6 +292,21 @@ def _looks_like_data_row(cells: list[str]) -> bool:
     return bool(cells) and bool(re.fullmatch(r"\d+([.,]\d+)?", cells[0]))
 
 
+def _document_headers(connection: Any, row: dict[str, Any]) -> list[list[str]]:
+    """Шапки таблиц документа: сначала из БД, иначе из CSV (для старых записей)."""
+    tables = documents_store.load_tables(connection, int(row["id"]))
+    headers = [list(table["headers"]) for table in tables if any(h.strip() for h in table["headers"])]
+    if headers:
+        return headers
+    result: list[list[str]] = []
+    for csv_path in _csv_list(row.get("csv_path")):
+        if not os.path.isfile(csv_path):
+            continue
+        with open(csv_path, encoding="utf-8-sig", newline="") as handle:
+            result.append([c.strip() for c in next(csv.reader(handle, delimiter=";"), [])])
+    return result
+
+
 def analyze_headers(
     file_ids: list[int],
     db_path: str | None = None,
@@ -320,11 +335,7 @@ def analyze_headers(
             roles = _template_roles(spec) + [r for r in extra if r not in _template_roles(spec)]
             all_roles.extend(r for r in roles if r not in all_roles)
             aliases = ROLE_ALIASES.get(row["doc_type"]) or {}
-            for csv_path in _csv_list(row.get("csv_path")):
-                if not os.path.isfile(csv_path):
-                    continue
-                with open(csv_path, encoding="utf-8-sig", newline="") as handle:
-                    first = [c.strip() for c in next(csv.reader(handle, delimiter=";"), [])]
+            for first in _document_headers(connection, row):
                 suspicious = _looks_like_data_row([c for c in first if c])
                 for column, header in enumerate(first, 1):
                     if not header or database.synonym_key(header) in ignored:

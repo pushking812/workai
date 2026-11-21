@@ -211,16 +211,33 @@ class Controller:
         return {"status": "ok", **counts}
 
     def build_queries(self, file_ids: list[int], opener=None, mode: str | None = None,
-                      refresher=None) -> dict[str, Any]:
+                      refresher=None, force: bool = False) -> dict[str, Any]:
         """«Сформировать запросы»: режим выбирается по типам выбранных документов.
 
         Есть и ВОР, и СО — общая книга ВОР+СО; иначе книга на каждый тип.
         `mode` можно передать явно (тесты, будущее окно выбора).
+
+        Отчёт регистрируется в БД (`reports`): пара даёт три отчёта — `ВОР`, `СО`,
+        `ВОР+СО`. Если отчёт уже есть и `force` выключен, он открывается, а не
+        собирается заново (ТЗ п. 6.8).
         """
         if not file_ids:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
         if mode is None:
             mode = self._auto_mode(file_ids)
+        plan = self._report_plan(file_ids, mode)
+        if not force:
+            existing = self._existing_reports(plan)
+            if existing:
+                for report in existing:
+                    try:
+                        (opener or _open_in_system)(report["file_path"])
+                    except OSError:
+                        pass
+                return {"status": "ok", "books": [
+                    {"path": r["file_path"], "doc_type": r["report_type"],
+                     "rows": None, "reused": True} for r in existing
+                ], "skipped": [], "reused": True}
         self._ensure_csv(file_ids)
         try:
             result = query_builder.build_queries(file_ids, self.db_path, mode=mode)
@@ -243,10 +260,94 @@ class Controller:
                 opener(book["path"])
             except OSError:
                 pass  # книга создана; не открылась — путь есть в ответе
-        out = {"status": "ok", **result}
+        report_ids = self._register_reports(plan, result["books"])
+        out = {"status": "ok", **result, "report_ids": report_ids}
         if refresh is not None:
             out["refresh"] = refresh
         return out
+
+    def _report_plan(self, file_ids: list[int], mode: str) -> list[dict[str, Any]]:
+        """Что за отчёты появятся: тип, документы-источники, комплект.
+
+        Пара ВОР+СО даёт три отчёта (ТЗ п. 6.2.3): `ВОР`, `СО` и `ВОР+СО`.
+        """
+        connection = database.init_db(self.db_path)
+        try:
+            rows = [
+                row for row in (database.get_file_by_id(connection, int(i)) for i in file_ids) if row
+            ]
+        finally:
+            connection.close()
+        by_type: dict[str, list[int]] = {}
+        hashes: dict[int, str] = {}
+        for row in rows:
+            by_type.setdefault(row.get("doc_type") or "", []).append(int(row["id"]))
+            hashes[int(row["id"])] = row.get("hash") or ""
+        kit_ids = {row.get("kit_id") for row in rows}
+        kit_id = kit_ids.pop() if len(kit_ids) == 1 else None
+        if mode == query_builder.MODE_VOR_SO:
+            pairs = [
+                (doc_types.VOR, by_type.get(doc_types.VOR, [])),
+                (doc_types.SPEC, by_type.get(doc_types.SPEC, [])),
+                ("ВОР+СО", [int(row["id"]) for row in rows]),
+            ]
+        else:
+            pairs = list(by_type.items())
+        return [
+            {
+                "report_type": report_type,
+                "source_document_ids": sorted(ids),
+                "source_hashes": [hashes[i] for i in sorted(ids)],
+                "kit_id": kit_id,
+            }
+            for report_type, ids in pairs
+            if ids
+        ]
+
+    def _existing_reports(self, plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Готовые отчёты по плану: только если файл на диске существует."""
+        connection = database.init_db(self.db_path)
+        try:
+            found: list[dict[str, Any]] = []
+            for item in plan:
+                report = documents_store.find_report(
+                    connection, item["kit_id"], item["report_type"], item["source_document_ids"]
+                )
+                path = (report or {}).get("file_path") or ""
+                if report and path and os.path.isfile(path):
+                    found.append(report)
+            return found if len(found) == len(plan) else []
+        finally:
+            connection.close()
+
+    def _register_reports(self, plan: list[dict[str, Any]],
+                          books: list[dict[str, Any]]) -> list[int]:
+        """Пишет отчёты в БД и переводит документы-источники в «Обработан»."""
+        by_type = {book.get("doc_type"): book for book in books}
+        connection = database.init_db(self.db_path)
+        try:
+            ids: list[int] = []
+            for item in plan:
+                book = by_type.get(item["report_type"])
+                if not book:
+                    continue
+                ids.append(documents_store.add_report(
+                    connection,
+                    item["report_type"],
+                    item["source_document_ids"],
+                    kit_id=item["kit_id"],
+                    source_hashes=item["source_hashes"],
+                    file_path=book.get("path"),
+                ))
+                for file_id in item["source_document_ids"]:
+                    connection.execute(
+                        "UPDATE files SET status = ? WHERE id = ?",
+                        (FileStatus.PROCESSED.value, int(file_id)),
+                    )
+            connection.commit()
+            return ids
+        finally:
+            connection.close()
 
     def _ensure_csv(self, file_ids: list[int]) -> None:
         """CSV для книги запросов: если его нет, собирается из данных БД.
@@ -680,8 +781,8 @@ def delete_document_data(file_id) -> dict[str, Any]:
     return get_controller().delete_document_data(file_id)
 
 
-def build_queries(file_ids: list[int], mode: str | None = None) -> dict[str, Any]:
-    return get_controller().build_queries(file_ids, mode=mode)
+def build_queries(file_ids: list[int], mode: str | None = None, force: bool = False) -> dict[str, Any]:
+    return get_controller().build_queries(file_ids, mode=mode, force=force)
 
 
 def open_report(report_id) -> dict[str, Any]:

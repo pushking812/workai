@@ -14,6 +14,55 @@ TEMPLATE = query_builder.TEMPLATES["ВОР"]["path"]
 pytestmark = pytest.mark.skipif(not os.path.isfile(TEMPLATE), reason="нет шаблона ВОР")
 
 
+def test_analyze_headers_reads_db_when_no_csv(tmp_path):
+    """Шапки для анализа берутся из БД, даже если CSV у документа нет."""
+    from core import documents_store
+
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "q" * 64, str(tmp_path / "q.docx"), "q.docx",
+                                    {"doc_code": "ЕСТ-ПМ-1-СС.ВОР", "doc_type": "ВОР"})
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": ["№ п/п", "Совершенно неизвестный заголовок"],
+            "canonical_headers": ["NПП", ""],
+            "rows": [{"row_index": 1, "cells": ["1", "Работа"], "canonical": {"NПП": "1"}}],
+        }])
+    finally:
+        connection.close()
+
+    result = query_builder.analyze_headers([file_id], db)
+    headers = {item["header"] for item in result["unresolved"]}
+    assert "Совершенно неизвестный заголовок" in headers
+    assert "№ п/п" not in headers
+
+
+def test_analyze_headers_falls_back_to_csv(tmp_path):
+    """Записи без данных в БД анализируются по CSV (старые сохранения)."""
+    db = str(tmp_path / "t.db")
+    file_id = _add(db, tmp_path, "legacy.docx")
+    result = query_builder.analyze_headers([file_id], db)
+    headers = {item["header"] for item in result["unresolved"]}
+    assert "a" in headers and "b" in headers
+
+
+def test_build_single_type_skips_file_without_data(tmp_path):
+    db = str(tmp_path / "t.db")
+    file_id = _add(db, tmp_path, "nodata.docx", with_csv=False)
+    result = query_builder.build_queries([file_id], db, out_dir=str(tmp_path / "out"))
+    assert result["books"] == []
+    assert "нет сохранённых данных" in result["skipped"][0]["reason"]
+
+
+def test_controller_build_queries_returns_report_ids(tmp_path):
+    db = str(tmp_path / "t.db")
+    file_id = _add(db, tmp_path, "ids.docx")
+    result = Controller(db).build_queries([file_id], opener=lambda path: None)
+    assert result["status"] == "ok"
+    assert result["report_ids"] and isinstance(result["report_ids"][0], int)
+
+
 def _add(db, tmp_path, name, doc_type="ВОР", tables=(1,), with_csv=True, revision="1", **extra):
     connection = database.init_db(db)
     try:
@@ -28,9 +77,10 @@ def _add(db, tmp_path, name, doc_type="ВОР", tables=(1,), with_csv=True, revi
             csv = tmp_path / f"h_{name}_table_{number}.csv"
             if with_csv:
                 csv.write_text("a;b\n1;2\n", encoding="utf-8-sig")
-            paths.append(str(csv))
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (";".join(paths), file_id))
-        connection.commit()
+                paths.append(str(csv))
+        if paths:
+            connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (";".join(paths), file_id))
+            connection.commit()
         return file_id
     finally:
         connection.close()
@@ -115,10 +165,15 @@ def test_build_skips_other_types_and_missing_csv(tmp_path, monkeypatch):
     ok = _add(db, tmp_path, "a.docx")
     svor = _add(db, tmp_path, "s.docx", doc_type="СВОР")
     no_csv = _add(db, tmp_path, "n.docx", with_csv=False)
-    result = ctl.build_queries([ok, svor, no_csv], opener=lambda p: None)
+    stale = _add(db, tmp_path, "st.docx")
+    for csv_path in (tmp_path / "h_st.docx_table_1.csv",):
+        csv_path.unlink()
+    result = ctl.build_queries([ok, svor, no_csv, stale], opener=lambda p: None)
     assert result["status"] == "ok" and result["books"][0]["files"] == 1
     reasons = {s["id"]: s["reason"] for s in result["skipped"]}
-    assert "СВОР" in reasons[svor] and "не найден на диске" in reasons[no_csv]
+    assert "СВОР" in reasons[svor]
+    assert "нет сохранённых данных" in reasons[no_csv]
+    assert "не найден на диске" in reasons[stale]
 
 
 def test_build_errors_when_nothing_suitable(tmp_path, monkeypatch):

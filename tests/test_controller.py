@@ -218,6 +218,83 @@ def test_get_files_reports_data_counts(tmp_path):
     assert item["data_tables"] == 1 and item["data_rows"] == 3
 
 
+def test_build_pair_registers_reports_and_reuses_them(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        kit_id = documents_store.get_or_create_kit(connection, "ЕСТ-ПМ-80825-Р-1-СДС", 0, "2026-09-17")
+        vor = database.add_file(connection, "v" * 64, "/x/v.docx", "v.docx", {"doc_type": "ВОР"})
+        spec = database.add_file(connection, "s" * 64, "/x/s.docx", "s.docx", {"doc_type": "СО"})
+        documents_store.set_file_kit(connection, vor, kit_id)
+        documents_store.set_file_kit(connection, spec, kit_id)
+    finally:
+        connection.close()
+
+    calls: list[str | None] = []
+
+    def fake_build(ids, db_path, mode=None, **kwargs):
+        calls.append(mode)
+        out = tmp_path / "out"
+        out.mkdir(exist_ok=True)
+        books = []
+        for name in ("ВОР", "СО", "ВОР+СО"):
+            path = out / f"{name}.xlsx"
+            path.write_bytes(b"book")
+            books.append({"doc_type": name, "path": str(path), "rows": 1})
+        return {"books": books, "skipped": []}
+
+    monkeypatch.setattr(controller.query_builder, "build_queries", fake_build)
+    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
+
+    result = ctl.build_queries([vor, spec], opener=lambda path: None,
+                              refresher=lambda paths: {"status": "ok"})
+    assert result["status"] == "ok" and len(result["report_ids"]) == 3
+
+    connection = database.init_db(db)
+    try:
+        reports = documents_store.list_reports(connection, kit_id=kit_id)
+        assert {report["report_type"] for report in reports} == {"ВОР", "СО", "ВОР+СО"}
+        assert all(report["kit_id"] == kit_id for report in reports)
+        assert {row["status"] for row in database.list_files(connection)} == {"PROCESSED"}
+    finally:
+        connection.close()
+
+    # повторный запуск без force: открывается готовый отчёт, книга не пересобирается
+    calls.clear()
+    opened: list[str] = []
+    again = ctl.build_queries([vor, spec], opener=opened.append)
+    assert again["reused"] is True and calls == []
+    assert len(opened) == 3
+
+    # force: пересборка
+    third = ctl.build_queries([vor, spec], opener=lambda path: None, force=True,
+                              refresher=lambda paths: {"status": "ok"})
+    assert calls and third["status"] == "ok" and not third.get("reused")
+
+
+def test_single_type_build_registers_one_report(tmp_path, monkeypatch):
+    ctl, db = _make(tmp_path)
+    connection = database.init_db(db)
+    try:
+        file_id = database.add_file(connection, "w" * 64, "/x/w.docx", "w.docx", {"doc_type": "ВОР"})
+    finally:
+        connection.close()
+    out = tmp_path / "vor.xlsx"
+    out.write_bytes(b"book")
+    monkeypatch.setattr(controller.query_builder, "build_queries", lambda *a, **k: {
+        "books": [{"doc_type": "ВОР", "path": str(out), "rows": 1}], "skipped": []})
+    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
+    result = ctl.build_queries([file_id], opener=lambda path: None)
+    connection = database.init_db(db)
+    try:
+        reports = documents_store.list_reports(connection)
+        assert [report["report_type"] for report in reports] == ["ВОР"]
+        assert reports[0]["source_document_ids"] == [file_id]
+    finally:
+        connection.close()
+    assert result["status"] == "ok"
+
+
 def test_stop_long_search_keeps_partial_result(tmp_path):
     folder = tmp_path / "big"
     folder.mkdir()

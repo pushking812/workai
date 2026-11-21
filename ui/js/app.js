@@ -902,7 +902,13 @@ async function onBuildQueriesFor(ids) {
     showError(result.message || "Не удалось сформировать запросы");
     return;
   }
-  const rows = result.books.reduce((sum, b) => sum + b.rows, 0);
+  if (result.reused) {
+    setStatus("Отчёт уже сформирован — открыт готовый файл: " +
+      result.books.map((b) => b.path).join(", "), null);
+    await refresh();
+    return;
+  }
+  const rows = result.books.reduce((sum, b) => sum + (b.rows || 0), 0);
   const skipped = (result.skipped || []).length;
   const issues = (result.refresh && result.refresh.status === "ok" && result.refresh.issues) || {};
   const issueTotal = Object.values(issues).reduce((sum, n) => sum + n, 0);
@@ -931,6 +937,7 @@ async function onBuildQueriesFor(ids) {
         a.files.map((f) => f.filename).join("\n  ")).join("\n"));
   }
   if (notes.length) showError(notes.join("\n\n"));
+  await refresh();
 }
 
 async function openDocument(row) {

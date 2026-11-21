@@ -58,7 +58,11 @@
 
 Все 20 перенесённых колонок совпадают; расхождения только в `КлючСО` (не перенесён). Логика не пустая: `Комплект` заполнен у 49 строк АПС (`2.1`, `2.2`, … `2.16`), 24 — АСПЗ, 29 — АХС; `Раздел` заполнен у всех строк, в АСПЗ — вместе с `РазделНПП` (вложенные нумерованные разделы), в АХС заголовки склеиваются («Оборудование, устанавливаемое в шкаф SC2.16.31-1»). Пометки `Проверки` на этих комплектах не встретились — ветки с ними покрыты тестами `test_pq_model.py`.
 
-Эталон СО снимается так же, как ВОР (`pq_eval.ps1`, формула `ФайлBinary`), но данные СО-документа должны быть в БД комплекта: `documents_import.store_document(database.get_file_by_id(connection, 1), connection)` — `run_kit_check build` пишет только CSV.
+Эталон СО снимается так же, как ВОР (`pq_eval.ps1`; в `data/_pq_work/eval_vor.m` одна строка `ФайлBinary` — она годится и для книги СО):
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pq_eval.ps1 -Workbook "data\_pq_work\parity_ksob\books\СО_*.xlsx" -FormulaFile data\_pq_work\eval_vor.m -OutFile data\_pq_work\parity_ksob\so_eval.txt -TimeoutSec 240
+
+Данные СО-документа должны быть в БД комплекта: `documents_import.store_document(database.get_file_by_id(connection, 1), connection)` — `run_kit_check build` пишет только CSV. Для АПС эталон снят с `data\queries\ЕСТ-ПМ-80825-Р-1-АПС_Изм1_2026-05-20\СО_20261121_231620.xlsx`, сверка — по `data/app.db`.
 
 
 Как снимается эталон для комплекта:

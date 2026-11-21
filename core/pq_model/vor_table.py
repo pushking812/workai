@@ -3,8 +3,9 @@
 Перенесено: идентификация строки, роли документа, разбор `КолВо`/`ЕдИзм`
 (`ДопКолВО`, пометки в `Проверку`), разметка разделов (`Раздел`), удаление
 строк-заголовков разделов (`ВОР_База.pq`), `ЛистыРД` и `NППРДСО` из
-`СсылкаНаЧерСпе` (`core/pq_model/references.py`). Не перенесено: колонка
-`Предупреждение` (`ФайлBinary.pq:51–60`).
+`СсылкаНаЧерСпе` (`core/pq_model/references.py`). Колонка `Предупреждение`
+(`ФайлBinary.pq:51–67`) условная: она добавляется 19-й, только если в `ЛистыРД`
+или `NППРДСО` есть недопустимые знаки (`warning`).
 """
 
 from __future__ import annotations
@@ -42,6 +43,11 @@ SERVICE = frozenset({
 MARK_WITHOUT_SUBORDINATES = "номер без данных и без подчинённых: возможно, заголовок раздела"
 MARK_QUANTITY_SPLIT = "КолВо из нескольких значений «{value}»: взято первое, остальные в ДопКолВО"
 
+# Условная 19-я колонка `ФайлBinary`: остаётся, только если есть сообщения.
+WARNING = "Предупреждение"
+# Знаки, допустимые в `ЛистыРД`/`NППРДСО` — набор `fnOnlyAllowedChars` из `ФайлBinary.pq`.
+ALLOWED_REFERENCE_CHARS = "0123456789,."
+
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
     rows: list[dict[str, Any]] = []
@@ -49,6 +55,7 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         rows.extend(common.document_rows(connection, int(file_id)))
     rows.sort(key=common.sort_key)
     table: list[list[Any]] = []
+    warnings: list[str] = []
     for group in _groups(rows):
         for row, mark in zip(group, mark_sections(group)):
             if mark["Удалить"]:
@@ -66,7 +73,29 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             item[COLUMNS.index("Раздел")] = mark["Раздел"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
-    return list(COLUMNS), table
+            warnings.append(warning(sheets))
+    columns = list(COLUMNS)
+    if any(warnings):
+        # шаг `Данные` в `ФайлBinary.pq`: столбец остаётся, только если в нём есть значения
+        columns.append(WARNING)
+        table = [item + [message] for item, message in zip(table, warnings)]
+    return columns, table
+
+
+def warning(sheets: dict[str, str]) -> str:
+    """`Предупреждение` строки — шаги 51–60 запроса `ФайлBinary.pq`.
+
+    `fnOnlyAllowedChars` по `ЛистыРД` и `NППРДСО`: если в значении есть знаки вне
+    `0123456789,.` (в АСПЗ это `2-8.`), пишется «<колонка>: <значение>»; несколько
+    сообщений соединяются через ` | `. Пустое значение считается допустимым.
+    """
+    messages: list[str] = []
+    for name in ("ЛистыРД", "NППРДСО"):
+        value = common.text(sheets.get(name))
+        if any(char not in ALLOWED_REFERENCE_CHARS for char in value):
+            messages.append(f"{name}: {value}")
+    return " | ".join(messages)
+
 
 def _groups(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Строки по файлам и таблицам: разметка разделов не перетекает между ними."""

@@ -333,3 +333,55 @@ def test_vor_sheets_and_spec_numbers_from_references(tmp_path):
     assert (second["ЛистыРД"], second["NППРДСО"]) == ("", "2.1.2,2.2.2")
     assert (third["ЛистыРД"], third["NППРДСО"]) == ("", "20,21")
 
+
+def test_vor_warning_column_only_when_needed(tmp_path):
+    """`Предупреждение` — условная 19-я колонка: знаки вне `0123456789,.` в ссылках."""
+    assert vor_table.warning({"ЛистыРД": "", "NППРДСО": ""}) == ""
+    assert vor_table.warning({"ЛистыРД": "6,7,8", "NППРДСО": "20,21"}) == ""
+    assert vor_table.warning({"ЛистыРД": "2-8.", "NППРДСО": "1.8"}) == "ЛистыРД: 2-8."
+
+    connection = database.init_db(str(tmp_path / "w.db"))
+    base = "ЕСТ-ПМ-80825-Р-1-КСОБ"
+
+    def add(filename, letter, references):
+        file_id = database.add_file(
+            connection, letter * 64, r"C:\РД\ЕСТ-ПМ-80825-Р-1-КСОБ\ИЗМ1\ВОР.docx", filename,
+            {"doc_code": base + ".ВОР", "doc_type": "ВОР", "revision": "1",
+             "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+            status="SAVED",
+        )
+        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
+                           (str(tmp_path / (letter + "_table_1.csv")), file_id))
+        connection.commit()
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
+            "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"],
+            "rows": [
+                {"row_index": index,
+                 "cells": [str(index), "Работа " + str(index), "шт.", "1"],
+                 "canonical": {"NПП": str(index), "НаименованиеРабот": "Работа " + str(index),
+                               "ЕдИзм": "шт.", "КолВо": "1", "СсылкаНаЧерСпе": reference}}
+                for index, reference in enumerate(references, start=1)
+            ],
+        }])
+        return file_id
+
+    clean = add("ВОР.docx", "d", [None, None])
+    broken = add("ВОР-2.docx", "e", [
+        base + " Лист 2-8.",
+        base + ".СО поз. 2.1-3.4",
+        base + " Лист 2-8.; " + base + ".СО поз. 2.1-3.4",
+    ])
+    try:
+        clean_header, _ = vor_table.build(connection, [clean])
+        header, rows = vor_table.build(connection, [broken])
+    finally:
+        connection.close()
+    assert clean_header == list(vor_table.COLUMNS)  # без сообщений столбца нет
+    assert header == list(vor_table.COLUMNS) + [vor_table.WARNING]
+    first, second, third = (dict(zip(header, row)) for row in rows)
+    assert first["Предупреждение"] == "ЛистыРД: 2-8."
+    assert second["Предупреждение"] == "NППРДСО: ОШИБКА_УРОВНЕЙ(2.1-3.4)"
+    assert third["Предупреждение"] == "ЛистыРД: 2-8. | NППРДСО: ОШИБКА_УРОВНЕЙ(2.1-3.4)"
+

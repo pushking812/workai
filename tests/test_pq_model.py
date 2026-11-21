@@ -47,6 +47,8 @@ def _document(tmp_path):
             {"row_index": 3, "cells": [], "canonical": {}, "is_empty": True},
             {"row_index": 4, "cells": ["2", "Работа 2", "шт.", "2"],
              "canonical": {"NПП": "2", "НаименованиеРабот": "Работа 2", "ЕдИзм": "шт.", "КолВо": "2"}},
+            {"row_index": 5, "cells": ["3", "Кабель", "шт.", "2х8"],
+             "canonical": {"NПП": "3", "НаименованиеРабот": "Кабель", "ЕдИзм": "шт.", "КолВо": "2х8"}},
         ],
     }])
     return connection, file_id
@@ -71,8 +73,8 @@ def test_vor_identity_and_roles_from_db(tmp_path):
     finally:
         connection.close()
     assert header == list(vor_table.COLUMNS)
-    # заголовок раздела удалён, пустая строка не занимает номер: остались две строки данных
-    assert len(rows) == 2
+    # заголовок раздела удалён, пустая строка не занимает номер: остались три строки данных
+    assert len(rows) == 3
     first = dict(zip(header, rows[0]))
     assert first["ИдСтроки"] == "31b3910abb811d07_table_1.csv|2"
     assert first["ШифрПроекта"] == "ЕСТ-ПМ-80825-Р-1-АПС"
@@ -83,10 +85,14 @@ def test_vor_identity_and_roles_from_db(tmp_path):
     assert first["ФормулаРасРасОбъРабИРасМат"] == "2*3=6"
     assert first["Раздел"] == "Оборудование"  # строка 1 — заголовок раздела
     assert first["Проверка"] == ""
+    assert (first["КолВо"], first["ЕдИзм"], first["ДопКолВО"]) == (1, "шт.", "")
     second = dict(zip(header, rows[1]))
     assert (second["NПП"], second["Строка"]) == ("2", 3)  # пустая строка номер не занимает
     assert second["ИдСтроки"] == "31b3910abb811d07_table_1.csv|3"
     assert second["Раздел"] == "Оборудование"
+    third = dict(zip(header, rows[2]))
+    assert (third["NПП"], third["Строка"]) == ("3", 4)
+    assert (third["КолВо"], third["ДопКолВО"]) == (16, "2 шт.")  # произведение «2х8»
 
 
 
@@ -111,12 +117,14 @@ def test_compare_detects_header_order_mismatch():
 
 def _mark_row(npp="", name="", columns=None):
     """Строка модели для разметки разделов: канонические роли и «прочие» колонки."""
-    return {
-        "ИмяФайла": "a.docx", "Таблица": 1,
-        "_canonical": {key: value for key, value in (("NПП", npp), ("НаименованиеРабот", name)) if value},
-        "_cells": [name, npp, *(columns or [])],
-        "_headers": ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"],
-    }
+    headers = ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"]
+    cells = [name, npp, *(columns or [])]
+    canonical = {key: value for key, value in (("NПП", npp), ("НаименованиеРабот", name)) if value}
+    for index, header in enumerate(headers[2:], start=2):
+        if index < len(cells) and cells[index]:
+            canonical[header] = cells[index]
+    return {"ИмяФайла": "a.docx", "Таблица": 1, "_canonical": canonical,
+            "_cells": cells, "_headers": headers}
 
 
 def test_mark_sections_paths_and_checks():
@@ -152,4 +160,45 @@ def test_stretched_section_header_is_recognised():
         "_headers": ["НаименованиеРабот", "NПП", "ЕдИзм", "КолВо"],
     }
     assert vor_table.mark_sections([row])[0]["Удалить"] is True
+
+
+
+def test_quantity_parsing_follows_vor_baza():
+    """Разбор `КолВо`: несколько значений, произведение, разряды и нечисло."""
+    cases = [
+        ("1", "шт.", 1, "шт.", ""),
+        ("0,0035", "м3", 0.0035, "м3", ""),
+        ("1 775", "шт.", 1775, "шт.", ""),  # разряды не делятся
+        ("2х8", "шт.", 16, "шт.", "2 шт."),  # произведение x
+        ("17,6 6,1 11,5", "м3 м3 м3", 17.6, "м3", "6,1 м3 | 11,5 м3"),  # первое = сумма
+        ("166/8,3", "м2/ м3", 166, "м2", "8,3 м3"),  # через слэш — пометка
+        ("не число", "шт.", None, "шт.", ""),
+    ]
+    for value, unit, number, единица, extra in cases:
+        parsed = vor_table.quantity(value, unit)
+        assert parsed["КолВо"] == number, value
+        assert parsed["ЕдИзм"] == единица, value
+        assert parsed["ДопКолВО"] == extra, value
+
+
+def test_quantity_marks_only_when_not_summed():
+    """Пометка «взято первое» ставится, если первое значение не равно сумме остальных."""
+    assert vor_table.quantity("17,6 6,1 11,5", "м3 м3 м3")["Пометка"] == ""
+    assert vor_table.quantity("10 4 4", "м3 м3 м3")["Пометка"] == (
+        vor_table.MARK_QUANTITY_SPLIT.format(value="10 4 4"))
+    assert vor_table.quantity("166/8,3", "м2/ м3")["Пометка"] == (
+        vor_table.MARK_QUANTITY_SPLIT.format(value="166/8,3"))
+
+
+def test_checks_include_quantity_marks():
+    """Пометки по `КолВо` попадают в `Проверка` после пометок по номеру."""
+    rows = [
+        _mark_row("1", "Работа", ["м2/ м3", "166/8,3"]),
+        _mark_row("2", "Работа 2", ["шт.", "2х8"]),
+        _mark_row("3", "Работа 3", ["шт.", "не число"]),
+    ]
+    marks = vor_table.mark_sections(rows)
+    assert marks[0]["Проверка"] == vor_table.MARK_QUANTITY_SPLIT.format(value="166/8,3")
+    assert marks[1]["Проверка"] == ""
+    assert marks[2]["Проверка"] == "КолВо не число: не число"
 

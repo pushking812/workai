@@ -1,14 +1,14 @@
 """Таблица `ФайлBinary` ВОР (18 колонок) — эталон `PQ/ВОР/шаблон ВОР.xlsx`.
 
-Перенесено: идентификация строки, роли документа, разметка разделов (`Раздел`)
-и удаление строк-заголовков разделов (`ВОР_База.pq`, шаг `РазметитьРазделы`).
-Не перенесено: `ДопКолВО`, `ЛистыРД`, `NППРДСО` и та часть `Проверки`, которая
-считается вместе с `ДопКолВО` (пометки «КолВо не число» и разбитого `КолВо`).
+Перенесено: идентификация строки, роли документа, разбор `КолВо`/`ЕдИзм`
+(`ДопКолВО`, пометки в `Проверку`), разметка разделов (`Раздел`) и удаление
+строк-заголовков разделов (`ВОР_База.pq`). Не перенесено: `ЛистыРД`, `NППРДСО`.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 import re
 from typing import Any
 
@@ -31,7 +31,7 @@ ROLES = {
 }
 
 # Поля, которые PQ вычисляет запросом, а Python пока не переносил.
-PENDING = ("ДопКолВО", "ЛистыРД", "NППРДСО")
+PENDING = ("ЛистыРД", "NППРДСО")
 
 # Служебные колонки разметки разделов (`ВОР_База.pq`, `служебные`): их значения
 # не считаются данными строки. Остальные колонки таблицы документа — «прочие».
@@ -41,6 +41,7 @@ SERVICE = frozenset({
 })
 
 MARK_WITHOUT_SUBORDINATES = "номер без данных и без подчинённых: возможно, заголовок раздела"
+MARK_QUANTITY_SPLIT = "КолВо из нескольких значений «{value}»: взято первое, остальные в ДопКолВО"
 
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
@@ -53,9 +54,13 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         for row, mark in zip(group, mark_sections(group)):
             if mark["Удалить"]:
                 continue
+            parsed = _quantity(row)
             item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
             for name, canonical in ROLES.items():
                 item[COLUMNS.index(name)] = common.role_value(row, canonical)
+            item[COLUMNS.index("ЕдИзм")] = parsed["ЕдИзм"]
+            item[COLUMNS.index("КолВо")] = parsed["КолВо"]
+            item[COLUMNS.index("ДопКолВО")] = parsed["ДопКолВО"]
             item[COLUMNS.index("Раздел")] = mark["Раздел"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
@@ -91,14 +96,19 @@ def mark_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _checks(rows: list[dict[str, Any]], index: int) -> str:
-    """Пометки строки в `Проверка` (пометки по `КолВо` — вместе с `ДопКолВО`)."""
+    """Пометки строки в `Проверка` — как в шаге `РазметитьРазделы` (`ВОР_База.pq`)."""
     row = rows[index]
+    parsed = _quantity(row)
     found: list[str] = []
     if _is_number_without_data(row) and not _has_subordinate(rows, index):
         found.append(MARK_WITHOUT_SUBORDINATES)
     number = common.role_text(row, "NПП")
     if number and re.sub(r"[0-9.]", "", number):
         found.append("NПП не номер: " + number)
+    if parsed["КолВоИсх"] and parsed["КолВо"] is None:
+        found.append("КолВо не число: " + parsed["КолВоИсх"])
+    if parsed["Пометка"]:
+        found.append(parsed["Пометка"])
     return "; ".join(found)
 
 
@@ -149,4 +159,87 @@ def _has_subordinate(rows: list[dict[str, Any]], index: int) -> bool:
     number = common.role_text(rows[index], "NПП").rstrip(".")
     following = common.role_text(rows[index + 1], "NПП")
     return bool(following) and following.startswith(number + ".")
+
+
+def _quantity(row: dict[str, Any]) -> dict[str, Any]:
+    """Разбор `КолВо` строки с запоминанием: результат нужен и сборке, и `Проверке`."""
+    cached = row.get("_quantity")
+    if cached is None:
+        cached = quantity(common.role_value(row, "КолВо"), common.role_value(row, "ЕдИзм"))
+        row["_quantity"] = cached
+    return cached
+
+
+def quantity(value: Any, unit: Any) -> dict[str, Any]:
+    """Разбор `КолВо`/`ЕдИзм` — шаг `разобрать` запроса `ВОР_База.pq` (44–89).
+
+    Несколько значений в ячейке (`17,6 6,1 11,5` при `м3 м3 м3`, `166/8,3` при
+    `м2/ м3`) делятся, только если число значений равно числу единиц: в `КолВо` и
+    `ЕдИзм` остаётся первое, остальные идут в `ДопКолВО` через ` | `. Произведение
+    `32х8` даёт `КолВо` 256 и `ДопКолВО` «32 шт.». «1 775» (разряды) не делится.
+    Если первое значение не равно сумме остальных (или значения через `/`) —
+    пометка в `Проверку`: решает пользователь.
+    """
+    source = common.text(value)
+    single = None if unit is None else common.text(unit)
+    result: dict[str, Any] = {"КолВо": None, "ЕдИзм": single, "ДопКолВО": "",
+                              "Пометка": "", "КолВоИсх": source}
+    if value is None:
+        return result
+    slash = "/" in source
+    parts = _split(source, slash)
+    units = _split(single, slash)
+    thousands = (not slash and len(parts) > 1 and len(units) != len(parts)
+                 and all(len(part) == 3 and part.isdigit() for part in parts[1:]))
+    divide = (len(parts) > 1 and len(parts) == len(units) and not thousands
+              and all(_is_number_text(part) for part in parts))
+    products = re.split(r"[xXхХ×*]", source.replace("\xa0", "").replace(" ", ""))
+    if not slash and len(products) == 2 and all(_is_number_text(part) for part in products):
+        left, right = _as_number(products[0]), _as_number(products[1])
+        if left is not None and right is not None:
+            product = round(left * right, 6)
+            result["КолВо"] = int(product) if float(product).is_integer() else product
+            result["ДопКолВО"] = products[0] + " шт."
+            return result
+    if not divide:
+        result["КолВо"] = _as_number(source)
+        return result
+    numbers = [_as_number(part) for part in parts]
+    if any(number is None for number in numbers):
+        result["КолВо"] = _as_number(source)
+        return result
+    result["КолВо"] = numbers[0]
+    result["ЕдИзм"] = units[0]
+    result["ДопКолВО"] = " | ".join(
+        "%s %s" % (part, units[index + 1]) for index, part in enumerate(parts[1:]))
+    if slash or abs(numbers[0] - sum(numbers[1:])) >= 0.051:
+        result["Пометка"] = MARK_QUANTITY_SPLIT.format(value=source)
+    return result
+
+
+def _is_number_text(value: str) -> bool:
+    """`числоТекст` из `ВОР_База.pq`: только цифры и разделители, хотя бы одна цифра."""
+    return (bool(value) and re.sub(r"[0-9,.]", "", value) == ""
+            and re.sub(r"[.,]", "", value) != "")
+
+
+def _split(value: str | None, slash: bool) -> list[str]:
+    """`разбить` из `ВОР_База.pq`: NBSP → пробел, деление по `/` либо по пробелу."""
+    text = "" if value is None else str(value).replace("\xa0", " ")
+    parts = text.split("/") if slash else text.split(" ")
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _as_number(value: Any) -> int | float | None:
+    """`БезопасноеКолВо`: запятая → точка, пробелы убираются, не число → None."""
+    text = common.text(value).replace("\xa0", "").replace(" ", "").replace(",", ".")
+    if not text:
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(number) if number.is_integer() else number
 

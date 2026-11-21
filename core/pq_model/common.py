@@ -31,6 +31,18 @@ def excel_serial(value: Any) -> int | None:
         return None
 
 
+def excel_date(value: Any) -> str:
+    """Номер серийной даты Excel → «гггг-мм-дд» (в PQ `Date.ToText(ДатаИзм, "yyyy-MM-dd")`).
+
+    Пустое или нечисловое значение даёт пустую строку, как `ДатаИзм = null` в PQ.
+    """
+    try:
+        days = int(value)
+    except (TypeError, ValueError):
+        return ""
+    return (dt.date(1899, 12, 30) + dt.timedelta(days=days)).isoformat()
+
+
 def _csv_for_table(csv_path: str | None, table_no: int) -> str:
     """Имя CSV (без папки) для таблицы документа: `<hash>_table_<N>.csv`."""
     for path in str(csv_path or "").split(";"):

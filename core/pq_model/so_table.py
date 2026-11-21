@@ -1,9 +1,9 @@
 """Таблица `ФайлBinary` СО (21 колонка) — эталон `PQ/СО/шаблон СО.xlsx`.
 
 Перенесено: идентификация строки, роли документа, `NПП` без завершающей точки
-(`СО_База.pq:26–28`), `Комплект`, `Раздел`, `РазделНПП` и `Проверка`
-(`СО/ФайлBinary.pq:18–169`). Не перенесено: `КлючСО` (`ФайлBinary.pq:224–252`)
-и сворачивание повторов `NПП` (`Свернуть`, 174–228), см. `docs/pq_parity.md`.
+(`СО_База.pq:26–28`), `Комплект`, `Раздел`, `РазделНПП`, `Проверка`
+(`СО/ФайлBinary.pq:18–169`) и `КлючСО` (`ФайлBinary.pq:230–254`).
+Не перенесено: сворачивание повторов `NПП` (`Свернуть`, 174–228), см. `docs/pq_parity.md`.
 """
 
 from __future__ import annotations
@@ -52,9 +52,6 @@ PREPOSITIONS = frozenset({
     "над", "под", "о", "об", "за", "у", "или",
 })
 
-# Поля, которые PQ вычисляет запросом, а Python пока не переносил.
-PENDING = ("КлючСО",)
-
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
     rows: list[dict[str, Any]] = []
@@ -66,16 +63,48 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         for row, mark in zip(group, mark_sections(group)):
             if mark["Удалить"]:
                 continue
+            number = _number(row)
             item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
             for name, canonical in ROLES.items():
                 item[COLUMNS.index(name)] = common.role_value(row, canonical)
-            item[COLUMNS.index("NПП")] = _number(row)
+            item[COLUMNS.index("NПП")] = number
+            item[COLUMNS.index("КлючСО")] = key_so(row, number)
             item[COLUMNS.index("Комплект")] = mark["Комплект"]
             item[COLUMNS.index("Раздел")] = mark["Раздел"]
             item[COLUMNS.index("РазделНПП")] = mark["РазделНПП"]
             item[COLUMNS.index("Проверка")] = mark["Проверка"]
             table.append(item)
     return list(COLUMNS), table
+
+
+def key_so(row: dict[str, Any], number: str | None = None) -> str:
+    """`КлючСО` — «ШифрПроекта|НомИзмПроекта|ДатаИзм (гггг-мм-дд)|NПП» (`ФайлBinary.pq:230–254`).
+
+    Тот же вид ключа строит запрос `ВОР_СвязьСО` в шаблоне ВОР. Пустые части
+    (нет шифра, номера изм., даты или `NПП`) дают пустые отрезки ключа.
+    """
+    return "|".join((
+        _project(row),
+        _revision(row),
+        common.excel_date(row.get("ДатаИзм")),
+        _number(row) if number is None else number,
+    ))
+
+
+def _project(row: dict[str, Any]) -> str:
+    """`ШифрПроекта` строки текстом — как в PQ, без обрезки пробелов."""
+    value = row.get("ШифрПроекта")
+    return "" if value is None else str(value)
+
+
+def _revision(row: dict[str, Any]) -> str:
+    """`НомИзмПроекта` текстом без хвоста «.0» (`Text.From` в PQ): 1 → «1», None → «»."""
+    value = row.get("НомИзмПроекта")
+    if value is None or value == "":
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
 
 
 def _groups(rows: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:

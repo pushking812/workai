@@ -1,4 +1,4 @@
-"""Единый набор статусов файла (Этап 3.3).
+"""Единый набор статусов файла (Этап 3.3, переработка этап 2).
 
 В БД (`files.status`) хранятся только `FileStatus`. Статусы `FOUND`, `EXISTS`
 и `VARIANTS` вычисляются в момент отрисовки таблицы и в БД не пишутся.
@@ -10,10 +10,15 @@ from enum import Enum
 
 
 class FileStatus(str, Enum):
+    """Статусы в БД: `SAVED` — «Сохранён», `PROCESSED` — «Обработан» (ТЗ п. 3.1).
+
+    Качество маппинга шапки статусом не является: несопоставленные заголовки
+    пишутся в `files.error_message` и `meta_json.mapping_unresolved`.
+    """
+
     SAVED = "SAVED"
+    PROCESSED = "PROCESSED"
     PROCESSING = "PROCESSING"
-    NEEDS_MAPPING = "NEEDS_MAPPING"
-    READY = "READY"
     ERROR = "ERROR"
     HIDDEN = "HIDDEN"
 

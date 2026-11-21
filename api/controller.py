@@ -2,7 +2,8 @@
 
 `Controller` связывает `SearchManager`, `FileRegistrar` и `TaskManager`.
 Модульные функции `start_search`, `stop_search`, `get_status`, `get_files`,
-`process_selected`, `prepare_selected` работают через общий экземпляр.
+`process_selected`, `open_document_data`, `delete_document_data` работают через
+общий экземпляр.
 """
 
 from __future__ import annotations
@@ -87,11 +88,18 @@ class Controller:
                 # привязка проставляется при первом чтении списка.
                 documents_store.sync_kits(connection)
                 rows = database.list_files(connection)
+            data_rows = {
+                int(row["file_id"]): int(row["count"])
+                for row in connection.execute(
+                    "SELECT file_id, COUNT(*) AS count FROM document_tables GROUP BY file_id"
+                )
+            }
         finally:
             connection.close()
         found = self.registrar.get_items()
         for item in rows:
             item.update(_file_stat(item.get("path")))
+            item["has_data"] = data_rows.get(int(item["id"]), 0) > 0
             try:
                 meta = json.loads(item.get("meta_json") or "{}")
             except ValueError:
@@ -146,9 +154,43 @@ class Controller:
                 connection.close()
         return {"status": "started", "queued": self.tasks.save_files(file_ids)}
 
-    def prepare_selected(self, file_ids: list[int] | None = None) -> dict[str, Any]:
-        """«Подготовить»: маппинг актуальных SAVED-файлов."""
-        return {"status": "started", "queued": self.tasks.prepare_files(file_ids)}
+    def open_document_data(self, file_id: int, opener=None, applier=None) -> dict[str, Any]:
+        """Двойной щелчок по сохранённым данным: книга отчёта по документу.
+
+        Если файла отчёта нет — собирается (`core/document_report`);
+        сразу после сборки книга приводится в рабочий вид (`applier`).
+        """
+        from core import document_report
+
+        connection = database.init_db(self.db_path)
+        try:
+            result = document_report.build_document_report(connection, int(file_id))
+        finally:
+            connection.close()
+        if result.get("status") != "ok":
+            return result
+        if applier is not None:
+            applier(result["path"])
+        try:
+            (opener or _open_in_system)(result["path"])
+        except OSError:
+            pass  # книга создана; путь есть в ответе
+        return result
+
+    def delete_document_data(self, file_id: int) -> dict[str, Any]:
+        """Удаление сохранённых данных документа: статус возвращается в «Новый»."""
+        connection = database.init_db(self.db_path)
+        try:
+            document = database.get_file_by_id(connection, int(file_id))
+            if document is None:
+                return {"status": "error", "message": "файл не найден в базе"}
+            counts = documents_store.delete_document_data(connection, int(file_id))
+            database.update_file_status(
+                connection, int(file_id), FileStatus.SAVED.value, error_message=None
+            )
+        finally:
+            connection.close()
+        return {"status": "ok", **counts}
 
     def build_queries(self, file_ids: list[int], opener=None, mode: str = query_builder.MODE_BY_TYPE,
                       refresher=None) -> dict[str, Any]:
@@ -389,7 +431,7 @@ class Controller:
         return {"status": "ok", "opened": path}
 
     def clear_database(self) -> dict[str, Any]:
-        """Удаляет все записи о файлах и все CSV этой БД.
+        """Удаляет все записи о файлах, данные документов, отчёты и старые CSV.
 
         Справочник синонимов и схемы таблиц не трогаем. Во время поиска или
         обработки очистка отклоняется.
@@ -404,6 +446,10 @@ class Controller:
                 "SELECT csv_path FROM files WHERE csv_path IS NOT NULL AND csv_path <> ''"
             ).fetchall():
                 csv_files.update(p.strip() for p in str(joined).split(";") if p.strip())
+            # Схема v9: данные документа и отчёты лежат в отдельных таблицах.
+            for table in ("document_rows", "document_tables", "report_sources", "reports",
+                          "links", "resolutions", "kits"):
+                connection.execute(f"DELETE FROM {table}")
             removed = connection.execute("DELETE FROM files").rowcount
             connection.commit()
         finally:
@@ -530,8 +576,12 @@ def check_kits(file_ids: list[int]) -> dict[str, Any]:
     return get_controller().check_kits(file_ids)
 
 
-def prepare_selected(file_ids: list[int] | None = None) -> dict[str, Any]:
-    return get_controller().prepare_selected(file_ids)
+def open_document_data(file_id) -> dict[str, Any]:
+    return get_controller().open_document_data(file_id)
+
+
+def delete_document_data(file_id) -> dict[str, Any]:
+    return get_controller().delete_document_data(file_id)
 
 
 def build_queries(file_ids: list[int], mode: str = query_builder.MODE_BY_TYPE) -> dict[str, Any]:

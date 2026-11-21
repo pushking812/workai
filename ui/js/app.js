@@ -3,14 +3,14 @@
 const POLL_MS = 700;
 const STATUS_LABELS = {
   FOUND: "Новый", VARIANTS: "Вариант", SAVED: "Не обработан", SAVED_CSV: "Сохранён",
-  PROCESSING: "Обработка", NEEDS_MAPPING: "Нужен маппинг", READY: "Готово", ERROR: "Ошибка",
+  PROCESSING: "Обработка", PROCESSED: "Обработан", ERROR: "Ошибка",
   HIDDEN: "Скрытый",
 };
 const STATUS_HINTS = {
   FOUND: "Найден при поиске, в базе появился впервые",
   VARIANTS: "Тот же шифр, изм. и дата, но другое содержимое",
-  SAVED: "Записан в базу, таблицы ещё не выгружены в CSV",
-  SAVED_CSV: "Таблицы выгружены в CSV",
+  SAVED: "Записан в базу, данные документа ещё не сохранены",
+  SAVED_CSV: "Данные документа сохранены в базу",
   HIDDEN: "Скрыт из списка",
 };
 
@@ -95,7 +95,7 @@ function dirName(path) {
 function effectiveStatus(row, hit) {
   if (row.status === "HIDDEN") return "HIDDEN";
   if (row.status === "SAVED") {
-    if (row.csv_path) return "SAVED_CSV";
+    if (row.has_data || row.csv_path) return "SAVED_CSV";
     if (hit && (hit.ui_status === "FOUND" || hit.ui_status === "VARIANTS")) return hit.ui_status;
   }
   return row.status;
@@ -392,7 +392,7 @@ function fileRow(row) {
   tr.appendChild(status);
   tr.appendChild(cell(formatSize(row.size), "size"));
   tr.appendChild(cell(formatTime(row.file_mtime), "file_mtime"));
-  // Временное решение: двойной щелчок по сохранённому файлу открывает его CSV.
+  // Двойной щелчок по статусу: книга отчёта по документу (Метаданные, Данные, Ошибки).
   // Только по ячейке статуса: двойной щелчок по тексту выделяет слово, а не открывает файл.
   status.addEventListener("dblclick", () => openCsv(row));
   return tr;
@@ -779,12 +779,12 @@ async function onBuildQueries() {
 }
 
 async function openCsv(row) {
-  if (!row.csv_path) {
-    setStatus("У файла нет сохранённого CSV", null);
+  if (!row.has_data && !row.csv_path) {
+    setStatus("У файла нет сохранённых данных", null);
     return;
   }
-  const result = await api().open_csv(row.id);
-  if (result.status !== "ok") showError(result.message || "Не удалось открыть CSV");
+  const result = await api().open_document_data(row.id);
+  if (result.status !== "ok") showError(result.message || "Не удалось открыть сохранённые данные");
 }
 
 async function onExit() {
@@ -793,7 +793,7 @@ async function onExit() {
 
 async function onClearDb() {
   const ok = await confirmDialog(
-    "Очистить базу данных?\nВсе записи о файлах и все CSV будут удалены. Действие необратимо.");
+    "Очистить базу данных?\nВсе записи о файлах, сохранённые данные документов и отчёты будут удалены. Действие необратимо.");
   if (!ok) return;
   const result = await api().clear_database();
   if (result.status !== "ok") {

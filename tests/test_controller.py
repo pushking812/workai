@@ -26,7 +26,9 @@ def _make(tmp_path, delay=0.0):
         }
 
     registrar = FileRegistrar(db, reader)
-    tasks = TaskManager(db, saver=lambda *args: "x.csv")
+    tasks = TaskManager(db, saver=lambda document, connection, exports_dir: {
+        "tables": 1, "rows": 1, "csv_path": "x.csv",
+    })
     return Controller(db, SearchManager(), tasks, registrar), db
 
 

@@ -83,6 +83,27 @@ def set_file_kit(connection: Any, file_id: int, kit_id: int) -> None:
     connection.commit()
 
 
+def link_file_to_kit(connection: Any, file_id: int) -> int | None:
+    """Привязывает документ к комплекту (создаёт комплект при необходимости).
+
+    Возвращает id комплекта или None, если шифр определить не удалось.
+    """
+    row = database.get_file_by_id(connection, int(file_id))
+    if row is None:
+        return None
+    info = kits.kit_info(row)
+    code = info.get("kit_code") or ""
+    if not code:
+        return None
+    folder = (kits.folder_kit(row.get("path") or "") or {}).get("dir")
+    kit_id = get_or_create_kit(
+        connection, code, int(info.get("kit_revision") or 0), info.get("kit_date") or "", folder
+    )
+    if row.get("kit_id") != kit_id:
+        set_file_kit(connection, int(row["id"]), kit_id)
+    return kit_id
+
+
 def sync_kits(connection: Any) -> int:
     """Проставляет `files.kit_id` по шифру и изменению из пути и штампа.
 
@@ -92,15 +113,10 @@ def sync_kits(connection: Any) -> int:
     updated = 0
     for row in database.list_files(connection):
         info = kits.kit_info(row)
-        code = info.get("kit_code") or ""
-        if not code:
+        if not info.get("kit_code"):
             continue
-        folder = (kits.folder_kit(row.get("path") or "") or {}).get("dir")
-        kit_id = get_or_create_kit(
-            connection, code, int(info.get("kit_revision") or 0), info.get("kit_date") or "", folder
-        )
-        if row.get("kit_id") != kit_id:
-            set_file_kit(connection, int(row["id"]), kit_id)
+        kit_id = link_file_to_kit(connection, int(row["id"]))
+        if kit_id is not None and row.get("kit_id") != kit_id:
             updated += 1
     return updated
 

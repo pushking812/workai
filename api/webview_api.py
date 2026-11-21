@@ -66,8 +66,12 @@ class Api:
             return controller.process_selected(file_ids, force_ids)
         return controller.process_selected(file_ids)
 
-    def prepare_selected(self, file_ids=None) -> dict[str, Any]:
-        return controller.prepare_selected(file_ids)
+    def open_document_data(self, file_id) -> dict[str, Any]:
+        """Книга отчёта по документу: `Метаданные`, `Данные`, `Ошибки`."""
+        return controller.open_document_data(file_id)
+
+    def delete_document_data(self, file_id) -> dict[str, Any]:
+        return controller.delete_document_data(file_id)
 
     def build_queries(self, file_ids, mode="by_type") -> dict[str, Any]:
         return controller.build_queries(file_ids, mode=mode)

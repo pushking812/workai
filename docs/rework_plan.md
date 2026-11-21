@@ -36,6 +36,7 @@
 - `core/exports.py` остаётся только для уборки старых CSV; `Controller.clear_database` чистит и данные документа.
 - Тесты: переписать `test_task_manager.py`, `test_exports.py`; новые `test_document_report.py`, `test_store_tables.py`.
 - Критерий: «Сохранить» 12 файлов даёт строки в БД, CSV не создаются; отчёт по документу открывается и содержит пустые строки.
+- Сделано 2026-11-21: `core/documents_import.py` (разбор → `document_tables`/`document_rows`, `.doc` конвертируется в `.docx`), `core/document_report.py` (листы `Метаданные`, `Данные`, `Ошибки`), статусы `SAVED`/`PROCESSED` (из `FileStatus` убраны `READY`/`NEEDS_MAPPING`, причина маппинга идёт в `error_message` и `meta_json.mapping_unresolved`), `TaskManager` работает без `prepare`, `Controller.open_document_data` / `delete_document_data`, двойной клик по статусу в UI открывает книгу отчёта. CSV пока пишется параллельно (снимается в этапе 4, иначе сломается «Сформировать запросы»). Проверено на базе: 12 документов, 1290 строк, 4 ВОР и 8 СО, ошибок разбора нет.
 
 ## Этап 3. Дерево, статусы и кнопки в UI (3–4 дня)
 - `ui/js/app.js`: `buildKitTree` — шифр → `Изм.N` → дата → **комплект**; внутри `Документы` и `Отчеты`; в документе — строка `Сохранённые данные`; у отчёта — имя (`Отчет ВОР+СО`), дата, источники, пометка `Объединенный отчет`.

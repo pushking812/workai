@@ -82,7 +82,33 @@
 
   <div id="settings-popup" class="popup" hidden>
     <div class="popup-body">
-      <div class="popup-title settings-title">Настройки: комплекты для поиска</div>
+      <div class="popup-title settings-title">Настройки</div>
+      <div class="dict-head">Поиск документов</div>
+      <div class="popup-actions settings-menu">
+        <button id="btn-kits" title="Корневая папка, комплекты (папки первого уровня) и периодичность фонового поиска">Комплекты для поиска…</button>
+        <button id="btn-folders" title="В каких вложенных папках искать документы">Фильтр папок…</button>
+        <button id="btn-types" title="Известные типы документов и скрытие неизвестных">Типы документов…</button>
+      </div>
+      <div class="dict-head">Разбор документов</div>
+      <div class="popup-actions settings-menu">
+        <button id="btn-dictionary" title="Канонические заголовки, синонимы и игнорируемые заголовки">Справочник заголовков…</button>
+        <button id="btn-roles" title="Столбцы, которым не нашлось канонической роли, по типам документов">Роли столбцов…</button>
+      </div>
+      <div class="dict-head">Справочники и просмотр</div>
+      <div class="popup-actions settings-menu">
+        <button id="btn-reference" title="Справочник зданий, этажей и помещений">Помещения…</button>
+        <button id="btn-options" title="Форсирование обновления, AI-модель и встроенный просмотр">Обновление, AI и просмотр…</button>
+      </div>
+      <div class="popup-actions">
+        <button id="btn-clear-db" class="danger-btn" title="Удалить все записи о файлах, сохранённые данные документов и отчёты">Очистить базу данных</button>
+        <button id="settings-close" class="primary">Закрыть</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="kits-popup" class="popup" hidden>
+    <div class="popup-body">
+      <div class="popup-title settings-title">Комплекты для поиска</div>
       <div class="root-row">
         <span id="root-path" class="root-path"></span>
         <button id="btn-root" title="Корневая папка, внутри которой лежат папки комплектов (шифров)">Корневая папка…</button>
@@ -95,6 +121,13 @@
         Периодичность фонового поиска, мин:
         <input type="number" id="input-interval" min="1" max="1440" step="1" value="60">
       </label>
+      <div class="popup-actions"><button id="kits-close" class="primary">Закрыть</button></div>
+    </div>
+  </div>
+
+  <div id="options-popup" class="popup" hidden>
+    <div class="popup-body">
+      <div class="popup-title settings-title">Обновление, AI и просмотр</div>
       <div class="dict-head">Обновление данных</div>
       <label class="kits-all" title="«Сохранить» перечитывает выбранные документы, «Сформировать отчеты» пересобирает готовые отчёты. Сохранённые данные и связанные отчёты при этом удаляются.">
         <input type="checkbox" id="chk-force"> Форсировать обновление данных
@@ -112,14 +145,7 @@
       <label class="kits-all" title="Щелчок по имени документа или отчёта открывает лёгкое окно просмотра справа, а не Word и Excel. Старые форматы .doc/.xls по-прежнему открываются программами по умолчанию.">
         <input type="checkbox" id="chk-use-viewer"> Использовать встроенный просмотр
       </label>
-      <div class="popup-actions settings-actions">
-        <button id="btn-types" title="Известные типы документов и скрытие неизвестных">Типы документов…</button>
-        <button id="btn-folders" title="В каких вложенных папках искать документы">Фильтр папок…</button>
-        <button id="btn-dictionary" title="Канонические заголовки, синонимы и игнорируемые заголовки">Справочник заголовков…</button>
-        <button id="btn-reference" title="Справочник зданий, этажей и помещений">Помещения…</button>
-        <button id="btn-clear-db" class="danger-btn" title="Удалить все записи о файлах и все CSV">Очистить базу данных</button>
-        <button id="settings-close" class="primary">Закрыть</button>
-      </div>
+      <div class="popup-actions"><button id="options-close" class="primary">Закрыть</button></div>
     </div>
   </div>
 
@@ -190,12 +216,55 @@
     </div>
   </div>
 
+  <div id="roles-popup" class="popup" hidden>
+    <div class="popup-body wide">
+      <div class="popup-title settings-title">Столбцы без канонической роли</div>
+      <div class="muted">Слева — тип документа, правее — столбцы сохранённых документов этого типа: без роли и отброшенные при разборе. Назначение запоминается в справочнике; состав книги («в книгу» / «только в БД») задаётся здесь же и действует при следующей сборке отчётов.</div>
+      <div class="dict-layout roles-layout">
+        <div class="dict-col">
+          <div class="dict-head">Типы документов</div>
+          <ul id="roles-types" class="dict-list"></ul>
+        </div>
+        <div class="dict-col">
+          <div class="dict-head" id="roles-selected">Столбцы без роли</div>
+          <ul id="roles-list" class="dict-list"></ul>
+          <label class="interval-row" title="Столбцы, которые парсер отбрасывает при разборе: в БД и в книгу они не попадают">
+            <input type="checkbox" id="roles-show-dropped"> Показывать отброшенные
+          </label>
+          <ul id="roles-dropped" class="dict-list" hidden></ul>
+        </div>
+        <div class="dict-col">
+          <div class="dict-head">Назначение</div>
+          <div class="dict-row"><select id="roles-target"></select></div>
+          <div class="dict-row">
+            <button id="roles-assign" class="primary">Назначить</button>
+            <button id="roles-ignore">Игнорировать</button>
+          </div>
+          <div class="dict-row">
+            <input type="text" id="roles-new-name" placeholder="Новая роль">
+            <button id="roles-new" class="icon-btn" title="Завести роль и назначить её выбранному столбцу">＋</button>
+          </div>
+        </div>
+        <div class="dict-col">
+          <div class="dict-head">Состав книги</div>
+          <ul id="roles-book" class="dict-list"></ul>
+          <div id="roles-book-note" class="muted"></div>
+        </div>
+      </div>
+      <div class="popup-actions"><button id="roles-close" class="primary">Закрыть</button></div>
+    </div>
+  </div>
+
   <div id="dict-popup" class="popup" hidden>
     <div class="popup-body wide">
       <div class="popup-title settings-title">Справочник заголовков</div>
       <div class="dict-layout">
+        <div class="dict-col dict-col-types">
+          <div class="dict-head">Типы документов</div>
+          <ul id="dict-types" class="dict-list"></ul>
+        </div>
         <div class="dict-col">
-          <div class="dict-head">Канонические имена</div>
+          <div class="dict-head" id="dict-canon-head">Канонические имена</div>
           <ul id="dict-canon" class="dict-list"></ul>
           <div class="dict-row">
             <input type="text" id="dict-canon-name" placeholder="Имя">

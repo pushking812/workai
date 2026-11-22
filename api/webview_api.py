@@ -115,6 +115,12 @@ class Api:
     def edit_dictionary(self, op, args=None) -> dict[str, Any]:
         return controller.edit_dictionary(op, args)
 
+    def get_header_roles(self) -> dict[str, Any]:
+        return controller.get_header_roles()
+
+    def edit_column_rule(self, doc_type, role, action) -> dict[str, Any]:
+        return controller.edit_column_rule(doc_type, role, action)
+
     def get_reference(self) -> dict[str, Any]:
         return controller.get_reference()
 

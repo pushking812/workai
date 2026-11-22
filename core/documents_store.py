@@ -128,6 +128,7 @@ def save_document_tables(connection: Any, file_id: int, tables: Iterable[dict[st
     """Перезаписывает все таблицы документа. Возвращает id таблиц.
 
     Таблица — словарь: `table_no`, `headers`, `canonical_headers`, `stage_codes`,
+    `dropped` (список `{header, reason}` — что отброшено при разборе),
     `rows` (список словарей `row_index`, `row_no_original`, `cells`, `canonical`,
     `is_empty`, `number_issue`).
     """
@@ -145,14 +146,15 @@ def save_document_tables(connection: Any, file_id: int, tables: Iterable[dict[st
         stage_codes = table.get("stage_codes")
         cursor = connection.execute(
             "INSERT INTO document_tables"
-            " (file_id, table_no, headers_json, canonical_headers_json, stage_codes_json)"
-            " VALUES (?, ?, ?, ?, ?)",
+            " (file_id, table_no, headers_json, canonical_headers_json, stage_codes_json, dropped_json)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
             (
                 file_id,
                 table_no,
                 _dumps(table.get("headers") or []),
                 _dumps(table.get("canonical_headers") or []),
                 _dumps(stage_codes) if stage_codes is not None else None,
+                _dumps(table.get("dropped") or []),
             ),
         )
         table_id = int(cursor.lastrowid)
@@ -195,6 +197,7 @@ def load_tables(connection: Any, file_id: int) -> list[dict[str, Any]]:
             "headers": _loads(row["headers_json"], []),
             "canonical_headers": _loads(row["canonical_headers_json"], []),
             "stage_codes": _loads(row["stage_codes_json"], None),
+            "dropped": _loads(row["dropped_json"], []),
             "rows_count": int(row["rows_count"]),
         }
         for row in rows
@@ -472,6 +475,24 @@ def delete_report(connection: Any, report_id: int) -> dict[str, Any] | None:
     connection.execute("DELETE FROM reports WHERE id = ?", (int(report_id),))
     connection.commit()
     return report
+
+
+def delete_reports_of_type(connection: Any, report_type: str) -> int:
+    """Удаляет записи отчётов одного типа; возвращает число удалённых.
+
+    Нужно при смене правил столбцов: книги старого состава не должны оставаться
+    в дереве готовыми — при следующем «Сформировать отчеты» они соберутся заново.
+    Файлы книг на диске удаляет вызывающий код.
+    """
+    ids = [
+        int(row["id"])
+        for row in connection.execute("SELECT id FROM reports WHERE report_type = ?", (report_type,))
+    ]
+    for report_id in ids:
+        connection.execute("DELETE FROM report_sources WHERE report_id = ?", (report_id,))
+    connection.execute("DELETE FROM reports WHERE report_type = ?", (report_type,))
+    connection.commit()
+    return len(ids)
 
 
 def list_reports_for_file(connection: Any, file_id: int) -> list[dict[str, Any]]:

@@ -11,7 +11,14 @@
 
 Колонки блока «Проложен» (в `cable_section` вместе со вторым «Участком трассы
 кабеля») — заготовка для заполнения по факту. Блок не используется и
-не выгружается никогда, даже если в нём есть данные.
+не выгружается никогда, даже если в нём есть данные: признак — уровень
+«Проложен» в шапке, а не профиль. Часть журналов набирает первый столбец
+с переносом («Обозна- чение кабеля, провода»), профиль у них `unknown`,
+а блок «Проложен» тот же, поэтому отброс от профиля не зависит.
+
+Заголовки сопоставляются с каноническими именами по справочнику
+(`database.KZH_SYNONYMS` и другие) — как таблица алиасов в шаблонах Power Query:
+вариант написания описан в справочнике, а не угадывается по шапке.
 """
 
 from __future__ import annotations
@@ -104,6 +111,18 @@ def detect_header_profile(headers: list[str], hierarchical: bool) -> str:
     if any(path == [_SECTION_COLUMN] for path in paths):
         return PROFILE_CABLE_SECTION
     return PROFILE_CABLE_BASIC
+
+
+def _is_group_only(headers: list[str], index: int) -> bool:
+    """Колонка — только имя группы: другие колонки стоят под ней (`КабельПровод` без
+    подколонки). Пустая такая колонка — артефакт склейки шапки."""
+    header = headers[index]
+    if not header or LEVEL_SEPARATOR in header:
+        return False
+    prefix = header.casefold() + LEVEL_SEPARATOR
+    return any(
+        other.casefold().startswith(prefix) for position, other in enumerate(headers) if position != index
+    )
 
 
 def _is_section_row(row: list[str]) -> bool:
@@ -476,14 +495,20 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> P
         return not any(row[index] for row in values)
 
     drop: dict[int, str] = {}
-    if profile in CABLE_PROFILES:
-        fact = _fact_columns(headers)
-        # Блок не используется, даже если в нём есть данные (решение пользователя).
-        for index in fact:
-            drop[index] = "заготовка по факту, не используется"
+    # Блок «Проложен» не выгружается никогда, даже если заполнен (решение
+    # пользователя). Признак — уровень «Проложен» в шапке, а не профиль: журналы
+    # с переносом в первом столбце получают профиль `unknown`.
+    for index in _fact_columns(headers):
+        drop[index] = "заготовка по факту, не используется"
     for index in range(width):
-        if index not in drop and scan.is_orphan(index) and is_empty(index):
+        if index in drop:
+            continue
+        if scan.is_orphan(index) and is_empty(index):
             drop[index] = "лишняя пустая колонка"
+        elif is_empty(index) and _is_group_only(headers, index):
+            # «Кабель, провод» без подколонки: имя группы, под которой стоят другие
+            # столбцы; пустая такая колонка — артефакт склейки шапки.
+            drop[index] = "пустая колонка-группа"
 
     keep = [index for index in range(width) if index not in drop]
     return ParsedTable(

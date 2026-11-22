@@ -93,6 +93,8 @@ def table_payload(
         "headers": headers,
         "canonical_headers": canonical,
         "stage_codes": parsed.stage_codes or None,
+        # Что парсер отбросил и почему — нужно для явного показа в окне и отчёте.
+        "dropped": [{"header": name, "reason": reason} for name, reason in parsed.dropped or []],
         "rows": rows,
     }
     return payload, unresolved

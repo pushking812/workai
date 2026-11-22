@@ -119,6 +119,17 @@ tbody tr.group:hover { background: #cfdbe8; }
 .popup-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 .settings-title { color: #243b53; }
 .settings-actions { justify-content: space-between; }
+/* Меню настроек: кнопки подокон по назначению, в строку от левого края. */
+.settings-menu { justify-content: flex-start; flex-wrap: wrap; margin-top: 6px; }
+#roles-types li, #roles-list li { cursor: pointer; }
+#roles-target { flex: 1; min-width: 0; }
+/* Окно ролей: четыре колонки (типы, столбцы, назначение, состав книги). */
+.roles-layout { height: 52vh; }
+#roles-book select { flex: 1; min-width: 0; }
+#roles-dropped { max-height: 30%; }
+/* Справочник заголовков: слева узкий список типов, дальше три колонки. */
+.dict-col-types { flex: 0 0 150px; }
+#dict-types li { cursor: pointer; }
 .root-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .root-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #243b53; }
 .kits-list li { justify-content: flex-start; cursor: pointer; }

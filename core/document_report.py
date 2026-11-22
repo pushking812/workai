@@ -109,6 +109,8 @@ def _meta(connection: Any, document: dict[str, Any], kit: dict[str, Any] | None,
     add("Обработка", "Схема шапки", document.get("schema_hash"))
     add("Обработка", "Таблиц", len(tables))
     add("Обработка", "Строк", sum(table.get("rows_count") or 0 for table in tables))
+    add("Обработка", "Отброшено колонок",
+        sum(len(table.get("dropped") or []) for table in tables))
     add("Обработка", "Ошибка обработки", document.get("error_message"))
 
     if schema:
@@ -120,8 +122,12 @@ def _meta(connection: Any, document: dict[str, Any], kit: dict[str, Any] | None,
 
     for table in tables:
         headers = ", ".join(header for header in table.get("headers") or [] if header)
+        dropped = ", ".join(
+            f"{item.get('header')} ({item.get('reason')})" for item in table.get("dropped") or []
+        )
         add("Таблицы", f"Таблица {table.get('table_no')}",
-            f"строк {table.get('rows_count')}; шапка: {headers or '—'}")
+            f"строк {table.get('rows_count')}; шапка: {headers or '—'}"
+            + (f"; отброшено: {dropped}" if dropped else ""))
 
     if meta:
         for key, value in meta.items():
@@ -145,6 +151,9 @@ def _errors(document: dict[str, Any], tables: list[dict[str, Any]],
         lines.append(["Обработка", "", str(document["error_message"])])
     for header in meta.get("mapping_unresolved") or []:
         lines.append(["Шапка", "", f"заголовок без канонической роли: {header}"])
+    for table in tables:
+        for item in table.get("dropped") or []:
+            lines.append(["Шапка", "", f"не сохранено: {item.get('header')} — {item.get('reason')}"])
     for value in meta.get("number_issues") or []:
         lines.append(["Нумерация", "", f"сомнительный № п/п: {value}"])
     for row in rows:

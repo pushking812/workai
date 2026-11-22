@@ -98,6 +98,8 @@ CREATE TABLE IF NOT EXISTS document_tables (
     headers_json           TEXT    NOT NULL DEFAULT '[]',
     canonical_headers_json TEXT    NOT NULL DEFAULT '[]',
     stage_codes_json       TEXT,
+    -- Колонки, отброшенные при разборе: [{"header": ..., "reason": ...}].
+    dropped_json           TEXT    NOT NULL DEFAULT '[]',
     created_at             TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(file_id, table_no)
 )
@@ -217,7 +219,15 @@ SEED_SYNONYMS: dict[str, tuple[str, ...]] = {
 # Блок «Проложен» не выгружается, поэтому в справочнике его нет. Короткие
 # варианты (`ПоПроекту|Марка`) дают профили cable_section/pipes — это та же колонка.
 KZH_SYNONYMS: dict[str, tuple[str, ...]] = {
-    "ОбозначениеКабеляПро": ("обозначение кабеля, провода", "обозначение кабеля"),
+    # Версия 9: в части журналов слово шапки разорвано переносом
+    # («Обозна- чение кабеля, провода», «Обозна-чение…»). Парсер приводит такой
+    # заголовок к `ОбознаЧениеКабПро`, поэтому написание с дефисом — отдельный ключ.
+    "ОбозначениеКабеляПро": (
+        "обозначение кабеля, провода",
+        "обозначение кабеля",
+        "обозна- чение кабеля, провода",
+        "обозна-чение кабеля, провода",
+    ),
     "Трасса|Начало": ("трасса начало",),
     "Трасса|Конец": ("трасса конец",),
     "КабельПровод|ПоПроекту|Марка": (
@@ -233,7 +243,8 @@ KZH_SYNONYMS: dict[str, tuple[str, ...]] = {
         "кабель, провод|по проекту|длина, м",
         "по проекту|длина, м",
     ),
-    "УчастокТрассыКаб": ("участок трассы кабеля",),
+    # Версия 9: в части журналов «Участок трассы кабеля» стоит под группой «Трасса».
+    "УчастокТрассыКаб": ("участок трассы кабеля", "трасса|участок трассы кабеля"),
     # Версия 6: блок «Проход через» из обновлённого kzh_heaaders.xlsx.
     "ПроходЧерез|Трубу|Обозначение": ("проход через трубу обозначение",),
     "ПроходЧерез|Трубу|ДиамПоСтаМм": (
@@ -242,6 +253,8 @@ KZH_SYNONYMS: dict[str, tuple[str, ...]] = {
     ),
     "ПроходЧерез|Трубу|ДлинаМ": ("проход через трубу длина м",),
     "ПроходЧерез|ПротяжЯщикN": ("проход через протяж ящик, №",),
+    # Версия 9: кабельный лоток в блоке «Проход через» (в книгу КЖ не идёт).
+    "ПроходЧерез|КабЛотокМ": ("проход через|каб. лоток, м", "каб. лоток, м"),
     # Версия 7: блок «Маркировка кабелей» (бирки).
     "NКабеляИЦвеБир": (
         "№ кабеля и цвет бирки",
@@ -279,6 +292,9 @@ SO_SYNONYMS: dict[str, tuple[str, ...]] = {
 }
 # Версия, добавившая колонки СО (SO_SYNONYMS).
 SYNONYMS_V8_VERSION = 8
+# Версия 9: варианты написания колонок КЖ с переносом в первом столбце,
+# «Участок трассы кабеля» под группой «Трасса» и «Каб. лоток, м» в «Проход через».
+SYNONYMS_V9_VERSION = 9
 
 V7_KZH_NAMES: tuple[str, ...] = (
     "NКабеляИЦвеБир",
@@ -380,6 +396,12 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         connection.execute(statement)
     for statement in CREATE_V9_INDEXES:
         connection.execute(statement)
+    # БД до 2026-11-22 не помнят, какие колонки отброшены при разборе.
+    document_columns = {row["name"] for row in connection.execute("PRAGMA table_info(document_tables)")}
+    if "dropped_json" not in document_columns:
+        connection.execute(
+            "ALTER TABLE document_tables ADD COLUMN dropped_json TEXT NOT NULL DEFAULT '[]'"
+        )
     previous_version = connection.execute("PRAGMA user_version").fetchone()[0]
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     connection.commit()
@@ -402,6 +424,8 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
             migrate_synonyms_v7(connection)
         if previous_version < SYNONYMS_V8_VERSION:
             migrate_synonyms_v8(connection)
+        if previous_version < SYNONYMS_V9_VERSION:
+            migrate_synonyms_v9(connection)
     return connection
 
 
@@ -434,6 +458,13 @@ def migrate_v10(connection: sqlite3.Connection) -> None:
 def migrate_synonyms_v8(connection: sqlite3.Connection) -> None:
     """БД версии 7 -> 8: колонки СО. Существующие записи не меняются."""
     for canonical, synonyms in SO_SYNONYMS.items():
+        for synonym in (canonical, *synonyms):
+            add_synonym(connection, canonical, synonym, 1.0)
+
+
+def migrate_synonyms_v9(connection: sqlite3.Connection) -> None:
+    """БД версии 8 -> 9: варианты написания колонок КЖ. Существующие записи не меняются."""
+    for canonical, synonyms in KZH_SYNONYMS.items():
         for synonym in (canonical, *synonyms):
             add_synonym(connection, canonical, synonym, 1.0)
 

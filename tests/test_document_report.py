@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from core import database, documents_import, document_report, documents_store
+from core import database, document_report, documents_store
 
 ROOT = Path(__file__).resolve().parents[1]
 KIT_PATH = r"C:\РД\ЕСТ-ПМ-80825-Р-1-СДС\ВОР.docx"
@@ -60,6 +60,22 @@ def _sheet_rows(report_path, sheet="Данные"):
     finally:
         workbook.close()
 
+
+
+def test_dropped_columns_are_visible_in_report(tmp_path):
+    """Отброшенные при разборе колонки видны в отчёте: лист `Ошибки` и «Метаданные»."""
+    con, file_id = _setup(tmp_path)
+    tables = _tables()
+    tables[0]["dropped"] = [
+        {"header": "Проложен|Марка", "reason": "заготовка по факту, не используется"},
+    ]
+    documents_store.save_document_tables(con, file_id, tables)
+    result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))
+    errors = _sheet_rows(result["path"], "Ошибки")
+    assert any("не сохранено: Проложен|Марка" in str(row[2]) for row in errors)
+    meta = {(row[0], row[1]): row[2] for row in _sheet_rows(result["path"], "Метаданные")[1:]}
+    assert meta[("Обработка", "Отброшено колонок")] == "1"
+    assert "отброшено: Проложен|Марка" in meta[("Таблицы", "Таблица 1")]
 
 
 def test_report_sheets_rows_and_path(tmp_path):

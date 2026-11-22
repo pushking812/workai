@@ -1203,6 +1203,16 @@ function openSettings() {
   $("settings-popup").hidden = false;
 }
 
+// Подокна меню настроек: комплекты поиска и обновление/AI/просмотр.
+function openKits() {
+  renderKits();
+  $("kits-popup").hidden = false;
+}
+
+function openOptions() {
+  $("options-popup").hidden = false;
+}
+
 async function onChooseRoot() {
   const folder = await api().choose_folder();
   if (!folder || folder === state.root) return;
@@ -1426,7 +1436,28 @@ function openFolders() {
 
 // ---------- Справочник заголовков ----------
 
-const dict = { data: null, selected: null, alias: null, ignored: null };
+const dict = { data: null, selected: null, alias: null, ignored: null, type: null };
+
+// Наборы ролей по типам приходят с бэкенда (`header_roles.role_type_sets`).
+// `dict.type === null` — «Все»; иначе тип документа, «Пользовательские» или «Без типа».
+const DICT_USER = "user";
+const DICT_NONE = "none";
+
+function dictSets() {
+  return (dict.data && dict.data.type_sets) || [];
+}
+
+function dictRoleTypes(name) {
+  return dictSets().filter((group) => group.roles.includes(name)).map((group) => group.doc_type);
+}
+
+function dictTypeMatch(item) {
+  const type = dict.type;
+  if (!type) return true;
+  if (type === DICT_USER) return Boolean(item.user_created);
+  if (type === DICT_NONE) return !item.user_created && !dictRoleTypes(item.name).length;
+  return dictRoleTypes(item.name).includes(type);
+}
 
 function dictItem(text, selected, onClick) {
   const li = document.createElement("li");
@@ -1438,12 +1469,39 @@ function dictItem(text, selected, onClick) {
 
 function renderDictionary() {
   const data = dict.data;
-  if (!data.canonical.some((c) => c.name === dict.selected)) {
-    dict.selected = data.canonical.length ? data.canonical[0].name : null;
+  const sets = dictSets();
+  const types = $("dict-types");
+  types.replaceChildren();
+  const userCount = data.canonical.filter((c) => c.user_created).length;
+  const noneCount = data.canonical.filter(
+    (c) => !c.user_created && !dictRoleTypes(c.name).length).length;
+  const buckets = [
+    { key: null, label: `Все (${data.canonical.length})` },
+    ...sets.map((group) => ({
+      key: group.doc_type,
+      label: `${group.doc_type} (${data.canonical.filter((c) => group.roles.includes(c.name)).length})`,
+    })),
+    { key: DICT_USER, label: `Пользовательские (${userCount})` },
+    { key: DICT_NONE, label: `Без типа (${noneCount})` },
+  ];
+  for (const bucket of buckets) {
+    types.appendChild(dictItem(bucket.label, bucket.key === dict.type, () => {
+      dict.type = bucket.key;
+      renderDictionary();
+    }));
+  }
+  const visible = data.canonical.filter(dictTypeMatch);
+  $("dict-canon-head").textContent = "Канонические имена"
+    + (dict.type ? ` (${visible.length} из ${data.canonical.length})` : "");
+  if (!visible.some((c) => c.name === dict.selected)) {
+    dict.selected = visible.length ? visible[0].name : null;
+    dict.alias = null;
+    $("dict-canon-name").value = dict.selected || "";
+    $("dict-alias-name").value = "";
   }
   const canon = $("dict-canon");
   canon.replaceChildren();
-  for (const c of data.canonical) {
+  for (const c of visible) {
     const text = `${c.name} (${c.synonyms.length})` + (c.user_created ? " *" : "");
     canon.appendChild(dictItem(text, c.name === dict.selected, () => {
       dict.selected = c.name;
@@ -1510,6 +1568,9 @@ async function onCanonAdd() {
   const name = dictValue("dict-canon-name");
   if (name && await dictEdit("add_canonical", { name })) {
     dict.selected = name;
+    // Новая роль заведена пользователем: показываем её в своей группе, иначе
+    // при фильтре по типу она сразу пропала бы из списка.
+    dict.type = DICT_USER;
     renderDictionary();
   }
 }
@@ -1567,6 +1628,183 @@ async function onIgnoredDelete() {
   if (await dictEdit("unignore", { key: dict.ignored })) {
     dict.ignored = null;
     $("dict-ignored-name").value = "";
+  }
+}
+
+// ---------- Роли столбцов по типам документов ----------
+
+// Неопределённые столбцы берутся из сохранённых данных документов (бэкенд),
+// назначение делает справочник: отдельного хранилища у окна нет.
+const roles = { data: null, type: null, item: null };
+
+function rolesGroup() {
+  const data = roles.data || [];
+  return data.find((group) => group.doc_type === roles.type) || data[0] || null;
+}
+
+function rolesItem() {
+  const group = rolesGroup();
+  return group ? group.unresolved.find((item) => item.header === roles.item) || null : null;
+}
+
+function renderRoles() {
+  const data = roles.data || [];
+  const types = $("roles-types");
+  types.replaceChildren();
+  for (const group of data) {
+    const label = `${group.doc_type} (${group.unresolved.length})`;
+    types.appendChild(dictItem(label, group.doc_type === roles.type, () => {
+      roles.type = group.doc_type;
+      roles.item = null;
+      renderRoles();
+    }));
+  }
+  const group = rolesGroup();
+  roles.type = group ? group.doc_type : null;
+  $("roles-selected").textContent = group
+    ? `Столбцы без роли: ${group.doc_type}` + (group.unresolved.length ? "" : " — нет")
+    : "Столбцы без роли";
+  const list = $("roles-list");
+  list.replaceChildren();
+  if (group && !group.unresolved.some((item) => item.header === roles.item)) roles.item = null;
+  for (const item of group ? group.unresolved : []) {
+    list.appendChild(dictItem(`${item.header} — файлов: ${item.count}`, item.header === roles.item, () => {
+      roles.item = item.header;
+      renderRoles();
+    }));
+  }
+  renderRoleTarget(group);
+  renderRolesDropped(group);
+  renderRolesBook(group);
+}
+
+// Отброшенные при разборе столбцы — только для справки: вернуть их в данные окно
+// не может, это правило парсера (видно в отчёте по документу и на листе «Ошибки»).
+function renderRolesDropped(group) {
+  const list = $("roles-dropped");
+  const show = $("roles-show-dropped").checked;
+  list.hidden = !show;
+  list.replaceChildren();
+  if (!show || !group) return;
+  const items = group.dropped || [];
+  for (const item of items) {
+    list.appendChild(dictItem(`${item.header} — ${item.reason} (файлов: ${item.count})`, false, () => {}));
+  }
+  if (!items.length) list.appendChild(dictItem("Отброшенных столбцов нет", false, () => {}));
+}
+
+// Состав книги: роли «в книгу» / «только в БД». Меняется только у книг Python-сборки.
+function renderRolesBook(group) {
+  const list = $("roles-book");
+  list.replaceChildren();
+  const note = $("roles-book-note");
+  if (!group) {
+    note.textContent = "";
+    return;
+  }
+  if (!group.book_supported) {
+    note.textContent = "Состав книги этого типа задаёт модель отчёта — правило недоступно.";
+    return;
+  }
+  const book = group.book || [];
+  const ordered = [...book, ...group.roles.filter((role) => !book.includes(role))];
+  for (const role of ordered) {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = role;
+    const select = document.createElement("select");
+    for (const [value, label] of [["book", "в книгу"], ["db", "только в БД"]]) {
+      select.add(new Option(label, value));
+    }
+    select.value = book.includes(role) ? "book" : "db";
+    select.addEventListener("change", () => onColumnRule(role, select.value));
+    li.append(name, select);
+    list.appendChild(li);
+  }
+  note.textContent = `Колонок в книге: ${book.length}. Смена состава удаляет готовые отчёты этого типа — они пересоберутся при следующем «Сформировать отчеты».`;
+}
+
+async function onColumnRule(role, action) {
+  const group = rolesGroup();
+  if (!group) return;
+  const result = await api().edit_column_rule(group.doc_type, role, action);
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось изменить состав книги");
+    renderRolesBook(group);
+    return;
+  }
+  roles.data = result.types || [];
+  renderRoles();
+  if (result.removed_reports) {
+    setStatus(`Состав книги изменён, готовых отчётов удалено: ${result.removed_reports}`, null);
+  }
+}
+
+// Список ролей: подсказки справочника сверху, остальные роли типа — ниже.
+function renderRoleTarget(group) {
+  const select = $("roles-target");
+  select.replaceChildren();
+  if (!group) return;
+  const candidates = (rolesItem() && rolesItem().candidates) || [];
+  const labels = new Map(candidates.map((c) => [c.canonical, ` (${c.score})`]));
+  for (const name of candidates.map((c) => c.canonical)) {
+    select.add(new Option(name + labels.get(name), name));
+  }
+  for (const name of group.roles.filter((role) => !labels.has(role))) {
+    select.add(new Option(name, name));
+  }
+}
+
+async function reloadRoles() {
+  const result = await api().get_header_roles();
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось прочитать роли столбцов");
+    return false;
+  }
+  roles.data = result.types || [];
+  renderRoles();
+  return true;
+}
+
+async function openRoles() {
+  roles.type = null;
+  roles.item = null;
+  $("roles-new-name").value = "";
+  if (!(await reloadRoles())) return;
+  $("roles-popup").hidden = false;
+}
+
+async function roleEdit(op, args) {
+  const result = await api().edit_dictionary(op, args);
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось изменить справочник");
+    return false;
+  }
+  return true;
+}
+
+async function onRoleAssign() {
+  const item = rolesItem();
+  if (!item) return showError("Выберите столбец в списке.");
+  const role = $("roles-target").value;
+  if (!role) return showError("Выберите роль.");
+  if (await roleEdit("add_alias", { canonical: role, text: item.header })) await reloadRoles();
+}
+
+async function onRoleIgnore() {
+  const item = rolesItem();
+  if (!item) return showError("Выберите столбец в списке.");
+  if (await roleEdit("ignore", { text: item.header })) await reloadRoles();
+}
+
+async function onRoleNew() {
+  const item = rolesItem();
+  if (!item) return showError("Выберите столбец в списке.");
+  const name = $("roles-new-name").value.trim() || item.header;
+  if (!(await roleEdit("add_canonical", { name }))) return;
+  if (await roleEdit("add_alias", { canonical: name, text: item.header })) {
+    $("roles-new-name").value = "";
+    await reloadRoles();
   }
 }
 
@@ -1896,6 +2134,16 @@ function bind() {
   $("dict-ignored-rename").addEventListener("click", onIgnoredRename);
   $("dict-ignored-delete").addEventListener("click", onIgnoredDelete);
   $("dict-close").addEventListener("click", () => { $("dict-popup").hidden = true; });
+  $("btn-kits").addEventListener("click", openKits);
+  $("kits-close").addEventListener("click", () => { $("kits-popup").hidden = true; });
+  $("btn-options").addEventListener("click", openOptions);
+  $("options-close").addEventListener("click", () => { $("options-popup").hidden = true; });
+  $("btn-roles").addEventListener("click", openRoles);
+  $("roles-assign").addEventListener("click", onRoleAssign);
+  $("roles-ignore").addEventListener("click", onRoleIgnore);
+  $("roles-new").addEventListener("click", onRoleNew);
+  $("roles-close").addEventListener("click", () => { $("roles-popup").hidden = true; });
+  $("roles-show-dropped").addEventListener("change", () => renderRoles());
   $("btn-reference").addEventListener("click", openReference);
   for (const id of ["ref-filter-buildings", "ref-filter-floors", "ref-filter-rooms"]) {
     $(id).addEventListener("input", () => { if (ref.data) renderReference(); });

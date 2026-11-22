@@ -15,8 +15,8 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import (database, doc_types, documents_store, excel_refresh,
-                  header_dictionary, kit_report, kit_rows, kits, query_builder,
+from core import (column_rules, database, doc_types, documents_store, excel_refresh,
+                  header_dictionary, header_roles, kit_report, kit_rows, kits, query_builder,
                   reference_exchange, reference_store, report_merge, type_probe)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
@@ -597,7 +597,9 @@ class Controller:
     def get_dictionary(self) -> dict[str, Any]:
         connection = database.init_db(self.db_path)
         try:
-            return {"status": "ok", **header_dictionary.list_dictionary(connection)}
+            # `type_sets` — наборы ролей по типам: по ним окно фильтрует имена.
+            return {"status": "ok", "type_sets": header_roles.role_type_sets(),
+                    **header_dictionary.list_dictionary(connection)}
         finally:
             connection.close()
 
@@ -628,6 +630,39 @@ class Controller:
         finally:
             connection.close()
         return self.get_dictionary()
+
+    def get_header_roles(self) -> dict[str, Any]:
+        """Типы документов и столбцы без канонической роли (окно «Роли столбцов…»)."""
+        connection = database.init_db(self.db_path)
+        try:
+            return {"status": "ok", "types": header_roles.unresolved_by_type(connection)}
+        finally:
+            connection.close()
+
+    def edit_column_rule(self, doc_type: str, role: str, action: str) -> dict[str, Any]:
+        """Правило столбца: «в книгу» (`book`) или «только в БД» (`db`).
+
+        Смена правила удаляет отчёты этого типа: книги старого состава не должны
+        оставаться в дереве готовыми — при следующем «Сформировать отчеты» они
+        соберутся заново. Возвращает список типов (`get_header_roles`) и число
+        удалённых отчётов.
+        """
+        if not column_rules.book_supported(doc_type or ""):
+            return {"status": "error",
+                    "message": f"состав книги «{doc_type}» задаёт модель отчёта, правило недоступно"}
+        removed = 0
+        connection = database.init_db(self.db_path)
+        try:
+            previous = column_rules.set_rule(connection, doc_type, role, action)
+            if previous != action:
+                removed = documents_store.delete_reports_of_type(connection, doc_type)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
+        finally:
+            connection.close()
+        result = self.get_header_roles()
+        result["removed_reports"] = removed
+        return result
 
     def get_reference(self) -> dict[str, Any]:
         connection = database.init_db(self.db_path)
@@ -915,6 +950,14 @@ def get_dictionary() -> dict[str, Any]:
 
 def edit_dictionary(op: str, args=None) -> dict[str, Any]:
     return get_controller().edit_dictionary(op, args)
+
+
+def get_header_roles() -> dict[str, Any]:
+    return get_controller().get_header_roles()
+
+
+def edit_column_rule(doc_type, role, action) -> dict[str, Any]:
+    return get_controller().edit_column_rule(doc_type, role, action)
 
 
 def get_reference() -> dict[str, Any]:

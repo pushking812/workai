@@ -1,13 +1,13 @@
 """Прогон одного комплекта из РД/ через цепочку ВОР -> СО -> ВОР+СО в Excel (отдельная БД, проект не меняется).
 
 Работа разбита на стадии, каждая короче ~3 мин (таймаут 170 с), запускать по очереди:
-  build            копия ВОР и СО комплекта в data/_pq_work/<метка>/docs, разбор, сборка трёх книг в books/
+  build            копия ВОР и СО комплекта в data/_pq_work/<метка>/docs, разбор, сборка трёх книг в books/<шифр>_Изм<N>_<дата>/
   refresh <1|2|3>  обновление одной книги в Excel: 1 - ВОР, 2 - СО, 3 - ВОР+СО (Excel пользователя закрыт)
   report           лист Ошибки обновлённой книги ВОР+СО (замечания «по наименованию»)
 
 Запуск (из venv):  python -X utf8 -m scripts.run_kit_check <подстрока пути в РД/> <метка> <стадия> [номер книги]
 """
-import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,10 +18,12 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
 
 STAGE_TIMEOUT = 170  # секунд на стадию
+_BOOK_RE = re.compile(r"^(ВОР\+СО|ВОР|СО)_\d{8}_\d{6}\.xlsx$")
+_BOOK_ORDER = {"ВОР": 1, "СО": 2, "ВОР+СО": 3}
 
 
 def build(key, work):
-    from core import query_builder
+    from core import database, query_builder
     from find_dup_cases import is_so, is_vor
     from scripts.process_folder import process_folder
 
@@ -39,14 +41,20 @@ def build(key, work):
     db = str(work / "x.db")
     rows = process_folder(str(docs), db_path=db, errors=[])
     ids = [r["file_id"] for r in rows if r["status"] == "SAVED" or r["csv_path"]]
-    res = query_builder.build_queries(ids, db_path=db, out_dir=str(out), mode=query_builder.MODE_VOR_SO)
-    print("книги:", [os.path.basename(b["path"]) for b in res["books"]], "пропущено:", len(res["skipped"]))
+    connection = database.init_db(db)
+    try:
+        groups, skipped = query_builder.collect_kit_rows(connection, ids)
+    finally:
+        connection.close()
+    books = query_builder.build_kit_books(groups, out_dir=str(out), db_path=db)
+    print("комплекты:", [g["code"] for g in groups], "пропущено:", len(skipped))
+    print("книги:", [str(Path(b["path"]).relative_to(work)) for b in books])
 
 
 def books_of(work):
-    files = sorted((work / "books").glob("*.xlsx"))
-    order = {"ВОР+СО_": 3, "ВОР_": 1, "СО_": 2}
-    return sorted(files, key=lambda p: next(v for k, v in order.items() if p.name.startswith(k)))
+    """Книги комплекта из `books/<шифр>_Изм<N>_<дата>/` (или прямо из `books/`), в порядке ВОР, СО, ВОР+СО."""
+    files = [p for p in (Path(work) / "books").rglob("*.xlsx") if _BOOK_RE.match(p.name)]
+    return sorted(files, key=lambda p: (_BOOK_ORDER[_BOOK_RE.match(p.name).group(1)], p.name))
 
 
 def refresh(work, n):

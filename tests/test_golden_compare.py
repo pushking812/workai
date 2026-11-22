@@ -84,7 +84,7 @@ def test_find_sets_and_collect(tmp_path):
                  "ВОР+СО_20260101_000000.xlsx", "ВОР_20260202_000000.xlsx"):
         (source / name).write_bytes(b"x")
     sets = collect.find_sets(str(source))
-    assert collect.latest_label(sets) == "20260101_000000"  # 20260202 без СО и ВОР+СО
+    assert collect.latest_key(sets) == ("", "20260101_000000")  # 20260202 без СО и ВОР+СО
     result = collect.collect(None, folder=str(source), target_root=str(tmp_path / "golden"))
     assert result["status"] == "ok"
     assert result["missing"] == []
@@ -98,6 +98,26 @@ def test_collect_reports_missing_books(tmp_path):
     result = collect.collect(None, folder=str(source), target_root=str(tmp_path / "golden"))
     assert result["status"] == "ok"
     assert set(result["missing"]) == {"СО", "ВОР+СО"}
+
+
+def test_collect_kit_folders(tmp_path):
+    """Книги в папках комплектов: одна метка времени на несколько комплектов."""
+    source = tmp_path / "queries"
+    for kit in ("ЕСТ-АПС_Изм1_2026-05-20", "ЕСТ-КСОБ_Изм1_2026-06-01"):
+        folder = source / kit
+        folder.mkdir(parents=True)
+        for name in ("ВОР", "СО", "ВОР+СО"):
+            (folder / f"{name}_20260101_000000.xlsx").write_bytes(b"x")
+    sets = collect.find_sets(str(source))
+    assert collect.latest_key(sets) == ("ЕСТ-КСОБ_Изм1_2026-06-01", "20260101_000000")
+    result = collect.collect(None, folder=str(source), target_root=str(tmp_path / "golden"))
+    assert result["status"] == "ok" and result["kit"] == "ЕСТ-КСОБ_Изм1_2026-06-01"
+    # метка одна на два комплекта: каждый комплект получает свой подкаталог
+    assert Path(result["target"]) == tmp_path / "golden" / "20260101_000000" / "ЕСТ-КСОБ_Изм1_2026-06-01"
+    assert len(list(Path(result["target"]).iterdir())) == 3
+    other = collect.collect(None, folder=str(source), target_root=str(tmp_path / "golden2"), kit="АПС")
+    assert other["kit"] == "ЕСТ-АПС_Изм1_2026-05-20"
+    assert Path(other["target"]) == tmp_path / "golden2" / "20260101_000000" / "ЕСТ-АПС_Изм1_2026-05-20"
 
 
 def test_golden_matches_current_books(tmp_path):

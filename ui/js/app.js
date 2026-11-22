@@ -28,6 +28,7 @@ const state = {
   kits: [],
   subfolders: [],
   knownTypes: ["ВОР", "СВОР", "СО", "КЖ"],
+  docTypes: null,
   hideUnknown: false,
   typeAliases: {},
   searchByType: false,
@@ -1213,7 +1214,7 @@ async function onChooseRoot() {
 
 // ---------- Известные типы документов ----------
 
-const types = { selected: null, alias: null };
+const types = { selected: null, alias: null, scanning: false };
 
 function renderTypes() {
   const known = $("types-known");
@@ -1243,11 +1244,23 @@ function renderTypes() {
   }
   const found = $("types-found");
   found.replaceChildren();
-  const inDb = [...new Set(state.rows.map((r) => r.doc_type).filter(Boolean))]
+  if (types.scanning) {
+    const note = document.createElement("li");
+    note.className = "muted";
+    note.textContent = "Сканирование типов…";
+    found.appendChild(note);
+  }
+  // Типы считает бэкенд по всем документам в папках поиска (и по отсеянным
+  // фильтром по типу). Строки из базы добавляются, если скан их не увидел.
+  const counts = new Map(Object.entries(state.docTypes || {}));
+  for (const row of state.rows) {
+    if (!row.doc_type || counts.has(row.doc_type)) continue;
+    counts.set(row.doc_type, state.rows.filter((r) => r.doc_type === row.doc_type).length);
+  }
+  const inDb = [...counts.keys()]
     .filter((t) => !state.knownTypes.includes(t)).sort((a, b) => a.localeCompare(b, "ru"));
   for (const name of inDb) {
-    const count = state.rows.filter((r) => r.doc_type === name).length;
-    found.appendChild(dictItem(`${name} (${count})`, false, () => typesChange([...state.knownTypes, name])));
+    found.appendChild(dictItem(`${name} (${counts.get(name)})`, false, () => typesChange([...state.knownTypes, name])));
   }
 }
 
@@ -1336,11 +1349,23 @@ function onHideUnknown() {
   render();
 }
 
-function openTypes() {
+async function openTypes() {
   $("types-name").value = "";
   types.selected = null;
+  // Список типов считается по документам на диске: открываем окно сразу,
+  // пока идёт подсчёт, показываем прошлый список и пометку «Сканирование типов…».
+  types.scanning = true;
   renderTypes();
   $("types-popup").hidden = false;
+  try {
+    const result = await api().scan_doc_types();
+    if (result && result.types) state.docTypes = result.types;
+  } catch (e) {
+    showError(`Не удалось получить типы документов: ${e}`);
+  } finally {
+    types.scanning = false;
+    renderTypes();
+  }
 }
 
 // ---------- Фильтр папок поиска ----------

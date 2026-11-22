@@ -17,7 +17,7 @@ from typing import Any
 
 from core import (database, doc_types, documents_store, excel_refresh,
                   header_dictionary, kit_report, kit_rows, kits, query_builder,
-                  reference_exchange, reference_store, report_merge)
+                  reference_exchange, reference_store, report_merge, type_probe)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -129,6 +129,19 @@ class Controller:
             "kits": kits_list,
             "reports": reports,
         }
+
+    def scan_doc_types(
+        self,
+        directories: Iterable[str] | None = None,
+        folder_filters: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """Типы всех документов в папках поиска — для списка «Типы в базе».
+
+        В отличие от `start_search` фильтр по типу (слова из имени файла) здесь не
+        применяется: в списке должны быть и типы документов, отсеянных этим фильтром,
+        иначе новый тип неоткуда добавить в известные.
+        """
+        return type_probe.collect_types(list(directories or ()), folder_filters)
 
     def add_files(self, paths: Iterable[str]) -> dict[str, Any]:
         """Ручное добавление: те же правила версий, что и у поиска."""
@@ -818,6 +831,11 @@ def get_status() -> dict[str, Any]:
 
 def get_files() -> dict[str, Any]:
     return get_controller().get_files()
+
+
+def scan_doc_types(directories, folder_filters=None) -> dict[str, Any]:
+    """Типы всех документов в папках поиска (без фильтра по типу) для «Типов в базе»."""
+    return get_controller().scan_doc_types(directories, folder_filters)
 
 
 def add_files(paths) -> dict[str, Any]:

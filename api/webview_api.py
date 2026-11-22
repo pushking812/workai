@@ -55,6 +55,16 @@ class Api:
     def get_files(self) -> dict[str, Any]:
         return controller.get_files()
 
+    def scan_doc_types(self) -> dict[str, Any]:
+        """Типы всех документов в папках поиска — для списка «Типы в базе».
+
+        Считаются и файлы, отсеянные фильтром «Искать, используя тип и алиасы».
+        """
+        settings = config.load_config()
+        return controller.scan_doc_types(
+            settings.get("directories") or [], settings.get("folder_filters")
+        )
+
     def process_manual_add(self, paths) -> dict[str, Any]:
         return controller.add_files(paths)
 

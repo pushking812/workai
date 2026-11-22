@@ -106,8 +106,14 @@
 - `python -X utf8 scripts/make_data_sheet.py` - оба шаблона из `core.query_builder.TEMPLATES` (ВОР и СО).
 - `python -X utf8 scripts/make_data_sheet.py "<книга>.xlsx"` - конкретная книга.
 
+### set_template_version.py
+Ставит маркер версии шаблона — имя книги `TemplateVersion` в `xl/workbook.xml` (этап 8, ТЗ п. 10.2). Сборка книг сверяет маркер с `core.versions.TEMPLATE_VERSION` и останавливается с текстом, что разошлось, если версия другая или маркера нет. Версию поднимают в `core/versions.py`, затем прогоняют скрипт; шаблоны `*.xlsx` в `.gitignore`, поэтому шаг воспроизводимый. Повторный запуск ничего не меняет.
+- `python -X utf8 scripts/set_template_version.py` — шаблоны приложения (`core.query_builder.TEMPLATES` и общая `ВОР+СО`).
+- `python -X utf8 scripts/set_template_version.py --version 2` — записать другую версию.
+- `python -X utf8 scripts/set_template_version.py "<книга>.xlsx"` — конкретная книга.
+
 ### make_so_template.py и make_vor_so_template.py
-Сборка шаблонов `PQ/СО/шаблон СО.xlsx` (из шаблона ВОР) и `PQ/ВОР+СО/шаблон ВОР+СО.xlsx`. **`make_vor_so_template.py` не запускать на рабочем шаблоне: он стирает модель данных и сводную**, которые пользователь добавил вручную. Правки запросов вносят в `.pq` и загружают в шаблон через `pq_sync.py import`.
+Сборка шаблонов `PQ/СО/шаблон СО.xlsx` (из шаблона ВОР) и `PQ/ВОР+СО/шаблон ВОР+СО.xlsx`. **`make_vor_so_template.py` не запускать на рабочем шаблоне: он стирает модель данных и сводную**, которые пользователь добавил вручную. Правки запросов вносят в `.pq` и загружают в шаблон через `pq_sync.py import`. Обе сборки в конце ставят маркер версии (`core.versions.stamp_template`), поэтому свежий шаблон сразу годен для сборки книг.
 - `python -X utf8 scripts/make_vor_so_template.py --columns ["<книга>"]` — догнать столбцы уже собранной книги до `QUERY_SHEETS` (запрос стал отдавать больше колонок): меняются только определения столбцов таблицы и запроса, шапка, ширины и имя `ExternalData_1`; строки, стили (в т.ч. ячейка даты во 2-й строке), модель и сводная остаются. Повторный запуск ничего не меняет.
 
 ### apply_model_measures.ps1

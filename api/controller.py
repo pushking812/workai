@@ -463,6 +463,8 @@ class Controller:
                         kit_id=item["kit_id"],
                         source_hashes=[hashes.get(int(i), "") for i in item["source_document_ids"]],
                         file_path=book.get("path"),
+                        algorithm_version=book.get("algorithm_version"),
+                        template_version=book.get("template_version"),
                     ))
                     for file_id in item["source_document_ids"]:
                         connection.execute(

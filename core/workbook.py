@@ -23,6 +23,7 @@ _TABLE_REF = re.compile(r'(<table\b[^>]*?\bref=")[^"]*(")')
 _FILTER_REF = re.compile(r'(<autoFilter\b[^>]*?\bref=")[^"]*(")')
 _SHEET = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*/>')
 _DEFINED_NAME = re.compile(r"<definedName\b([^>]*)>([^<]*)</definedName>")
+_NAME_ATTR = re.compile(r'\bname="([^"]*)"')
 _RANGE_TAIL = re.compile(r"(\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)$")
 _REFRESH_ON_LOAD = re.compile(r'\s+refreshOnLoad="[^"]*"')
 
@@ -273,6 +274,83 @@ def sync_external_name(workbook_xml: str, sheet: str, ref: str) -> str:
         return match.group(0).replace(value, _RANGE_TAIL.sub(absolute_range(ref), value), 1)
 
     return _DEFINED_NAME.sub(replace, workbook_xml)
+
+
+def defined_name(workbook_xml: str, name: str) -> str | None:
+    """Значение имени книги `name` (например, маркера версии шаблона); None, если имени нет."""
+    for match in _DEFINED_NAME.finditer(workbook_xml):
+        found = _NAME_ATTR.search(match.group(1))
+        if found and unescape(found.group(1)) == name:
+            return unescape(match.group(2))
+    return None
+
+
+def with_defined_name(workbook_xml: str, name: str, value: str) -> str:
+    """`workbook.xml` с именем книги `name` = `value` (константа); прежнее значение заменяется.
+
+    Имя нужно для маркера версии шаблона: оно живёт в самой книге и переходит в каждую
+    её копию. Атрибуты существующего имени (например, `hidden`) сохраняются, меняется
+    только значение. Новый блок `<definedNames>` ставится перед `<calcPr>` — так
+    требует порядок элементов в `xl/workbook.xml`.
+    """
+    value = escape(value)
+    pattern = re.compile(r'<definedName\b[^>]*?\bname="%s"[^>]*>[^<]*</definedName>'
+                         % re.escape(escape(name)))
+
+    def replace(match: re.Match) -> str:
+        element = match.group(0)
+        return element[:element.index(">") + 1] + value + "</definedName>"
+
+    if pattern.search(workbook_xml):
+        return pattern.sub(replace, workbook_xml, count=1)
+    element = f'<definedName name="{escape(name)}">{value}</definedName>'
+    if "</definedNames>" in workbook_xml:
+        return workbook_xml.replace("</definedNames>", element + "</definedNames>", 1)
+    block = f"<definedNames>{element}</definedNames>"
+    for anchor in ("<calcPr", "</workbook>"):
+        if anchor in workbook_xml:
+            return workbook_xml.replace(anchor, block + anchor, 1)
+    raise WorkbookError("в xl/workbook.xml нет ни <calcPr>, ни </workbook>")
+
+
+def get_defined_name(path: str, name: str) -> str | None:
+    """Значение имени книги по файлу; None, если книги или имени нет."""
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    with zipfile.ZipFile(path) as src:
+        if "xl/workbook.xml" not in src.namelist():
+            return None
+        return defined_name(src.read("xl/workbook.xml").decode("utf-8"), name)
+
+
+def set_defined_name(path: str, name: str, value: str) -> bool:
+    """Ставит имя книги `name` со значением `value`; True, если файл изменился.
+
+    Правится только `xl/workbook.xml` — книга остаётся рабочим архивом с блоком
+    Power Query (openpyxl его теряет).
+    """
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            if "xl/workbook.xml" not in src.namelist():
+                raise WorkbookError(f"В книге нет xl/workbook.xml: {path}")
+            before = src.read("xl/workbook.xml").decode("utf-8")
+            after = with_defined_name(before, name, value)
+            if after == before:
+                return False
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename == "xl/workbook.xml":
+                        data = after.encode("utf-8")
+                    dst.writestr(info, data)
+        os.replace(tmp, path)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 def fill_table(

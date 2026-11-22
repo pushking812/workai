@@ -1,0 +1,87 @@
+"""Версии алгоритмов и шаблонов (этап 8 переработки, ТЗ п. 10).
+
+У частного алгоритма (ВОР, СО, ВОР+СО, КЖ, СВОР) свой строковый идентификатор
+(`ALGORITHM_VERSIONS`), у шаблона Power Query — маркер версии `TemplateVersion`
+в самой книге (имя в `xl/workbook.xml`, поэтому копия шаблона несёт версию, с
+которой собрана). Версии пишутся в `reports` и сверяются при сборке книг:
+шаблон без маркера или с другой версией останавливает генерацию с текстом,
+что именно разошлось.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from core import workbook
+from core.doc_types import CABLE_LOG, SPEC, SVOR, VOR
+
+# Отчёт «связь ВОР и СО»: своего типа документа у него нет.
+VOR_SO = "ВОР+СО"
+
+# Версия шаблонов PQ. Поднимается вручную, когда меняются запросы или структура
+# шаблона; в книги её проставляет `scripts/set_template_version.py`.
+TEMPLATE_VERSION = "1"
+# Имя книги с маркером версии шаблона (латиницей — как `ExternalData_N`).
+TEMPLATE_VERSION_NAME = "TemplateVersion"
+
+# Идентификаторы частных алгоритмов (ТЗ п. 10.1). КЖ и СВОР — до их шаблонов (этап 9).
+ALGORITHM_VERSIONS: dict[str, str] = {
+    VOR: "1",
+    SPEC: "1",
+    VOR_SO: "1",
+    CABLE_LOG: "1",
+    SVOR: "1",
+}
+
+
+class VersionError(Exception):
+    """Версия шаблона не совпала с ожидаемой: сборка книги останавливается."""
+
+
+def algorithm_version(report_type: str | None) -> str | None:
+    """Версия частного алгоритма по типу отчёта; None — такого типа в реестре нет."""
+    return ALGORITHM_VERSIONS.get(report_type or "")
+
+
+def template_version(path: str) -> str | None:
+    """Маркер версии шаблона в книге; None — маркера нет."""
+    return workbook.get_defined_name(path, TEMPLATE_VERSION_NAME)
+
+
+def stamp_template(path: str, version: str | None = None) -> bool:
+    """Ставит маркер версии в книгу; True, если файл изменился."""
+    return workbook.set_defined_name(path, TEMPLATE_VERSION_NAME, version or TEMPLATE_VERSION)
+
+
+def check_template(path: str, kind: str, expected: str | None = None) -> dict[str, Any]:
+    """Состояние версии шаблона: `ok` / `missing` / `mismatch` и текст для пользователя."""
+    expected = expected or TEMPLATE_VERSION
+    actual = template_version(path)
+    state: dict[str, Any] = {"kind": kind, "path": path, "expected": expected, "actual": actual}
+    if actual is None:
+        return {**state, "status": "missing",
+                "message": f"шаблон {kind} ({path}): нет маркера версии — "
+                           f"прогоните scripts/set_template_version.py"}
+    if actual != expected:
+        return {**state, "status": "mismatch",
+                "message": f"шаблон {kind} ({path}): версия {actual}, ожидается {expected} — "
+                           f"обновите шаблон или поднимите версию в core/versions.py"}
+    return {**state, "status": "ok", "message": ""}
+
+
+def require_templates(specs: Mapping[str, str], expected: str | None = None) -> dict[str, str]:
+    """Версии шаблонов перед сборкой книг: `{вид книги: версия}`, иначе `VersionError`.
+
+    `specs` — вид книги (ВОР, СО, ВОР+СО) -> путь шаблона.
+    """
+    versions: dict[str, str] = {}
+    problems: list[str] = []
+    for kind, path in specs.items():
+        state = check_template(path, kind, expected)
+        if state["status"] != "ok":
+            problems.append(str(state["message"]))
+            continue
+        versions[str(kind)] = str(state["actual"])
+    if problems:
+        raise VersionError("сборка остановлена — " + "; ".join(problems))
+    return versions

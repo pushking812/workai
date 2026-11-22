@@ -31,6 +31,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from core import query_builder as qb  # noqa: E402
+from core import versions  # noqa: E402
 
 SOURCE = os.path.join("PQ", "ВОР", "шаблон ВОР.xlsx")
 TARGET = os.path.join("PQ", "ВОР+СО", "шаблон ВОР+СО.xlsx")
@@ -490,6 +491,8 @@ def build() -> None:
         for name in out_order:
             if name in files:
                 dst.writestr(name, files[name])
+    # версия шаблона живёт в книге: сборка сверяет её с core.versions.TEMPLATE_VERSION
+    versions.stamp_template(TARGET)
 
 
 def prepare_queries() -> str:

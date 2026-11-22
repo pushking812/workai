@@ -90,6 +90,7 @@
 - `ALGORITHM_VERSION` по типам (ВОР, СО, ВОР+СО, КЖ, СВОР), `TEMPLATE_VERSION` в шаблонах; запись в `reports`, проверка при генерации.
 - `tests/test_golden.py`: если эталоны из этапа 0 есть — сравнение через `golden_compare.py`, иначе `skip` с понятным сообщением.
 - Критерий: несовпадение версии шаблона или эталона — блокер с текстом, что именно разошлось.
+- Сделано 2026-11-22 (частично — версии): `core/versions.py` (`TEMPLATE_VERSION`, `ALGORITHM_VERSIONS` по типам ВОР/СО/ВОР+СО/КЖ/СВОР, `VersionError`) и маркер `TemplateVersion` в самой книге (`core/workbook.py`: `get_defined_name`/`set_defined_name`, правится только `xl/workbook.xml`, блок Power Query цел). Маркер ставят `scripts/set_template_version.py` и сборщики шаблонов (`make_so_template.py`, `make_vor_so_template.py`), поэтому копия шаблона несёт версию, с которой собрана. `query_builder.build_kit_books`/`build_queries` сверяют версии нужных шаблонов до сборки, `VersionError` → `QueryBuildError` с текстом «шаблон СО: версия 1, ожидается 2» / «нет маркера версии»; версии пишутся в словарь книги и в `reports` (`Controller._register_kit_reports`). Тесты: `tests/test_versions.py` (9) и проверка версий отчёта в `test_controller.py`. Golden-тесты (`tests/test_golden.py`, `эталон.json` в `golden_collect.py`, пересборка из БД) — отдельная задача.
 
 ## Этап 9. КЖ и СВОР в новой схеме (отдельное согласование, 5–8 дней)
 - Шаблоны `PQ/КЖ`, `PQ/СВОР` и/или генерация Python, канонический порядок колонок КЖ, прогон 22 файлов КЖ.

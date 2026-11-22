@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
-from core import database, documents_store, header_dictionary, kits, workbook
+from core import database, documents_store, header_dictionary, kits, versions, workbook
 from core.doc_types import SPEC, VOR
 from core.pq_model import build as pq_build
 from core.pq_model import sheets as pq_sheets
@@ -553,6 +553,35 @@ def collect_kit_rows(
     return list(groups.values()), skipped
 
 
+def _template_paths(types: set[str], templates: dict[str, dict[str, str]],
+                    vor_so: dict[str, Any] | None = None) -> dict[str, str]:
+    """Шаблоны, нужные для книг этих типов (вид книги -> путь).
+
+    `vor_so` передаётся, только когда собирается общая книга: она нужна, если
+    среди типов есть и ВОР, и СО.
+    """
+    paths = {kind: templates[kind]["path"] for kind in types if kind in templates}
+    if vor_so is not None and {VOR, SPEC} <= types:
+        paths[vor_so.get("label") or versions.VOR_SO] = vor_so["path"]
+    return paths
+
+
+def _check_template_versions(paths: dict[str, str]) -> dict[str, str]:
+    """Сверка версий шаблонов до сборки (ТЗ п. 10.2): рассинхрон — `QueryBuildError`."""
+    try:
+        return versions.require_templates(paths)
+    except versions.VersionError as exc:
+        raise QueryBuildError(str(exc)) from exc
+
+
+def _stamp_versions(book: dict[str, Any], templates_by_kind: dict[str, str]) -> dict[str, Any]:
+    """Версии алгоритма и шаблона в словарь книги — их сохраняет `reports`."""
+    kind = book.get("doc_type")
+    book["algorithm_version"] = versions.algorithm_version(kind)
+    book["template_version"] = templates_by_kind.get(kind)
+    return book
+
+
 def build_kit_books(
     groups: list[dict[str, Any]],
     out_dir: str = QUERIES_DIR,
@@ -564,6 +593,13 @@ def build_kit_books(
     """Книги по комплектам: папка на комплект, книги на тип и общая `ВОР+СО`."""
     templates = templates or TEMPLATES
     vor_so = vor_so or VOR_SO_TEMPLATE
+    required: dict[str, str] = {}
+    for group in groups:
+        types = set(group["by_type"])
+        paths = _template_paths(types, templates, vor_so if {VOR, SPEC} <= types else None)
+        for kind, path in paths.items():
+            required.setdefault(kind, path)
+    templates_by_kind = _check_template_versions(required)
     stamp = (now or datetime.now()).strftime("%Y%m%d_%H%M%S")
     books: list[dict[str, Any]] = []
     for group in groups:
@@ -579,6 +615,7 @@ def build_kit_books(
                 for doc_type, rows in by_type.items()
             ]
         for book in built:
+            _stamp_versions(book, templates_by_kind)
             book["kit_id"] = group.get("kit_id")
             book["kit_folder"] = folder
             book["kit"] = {"code": group["code"], "revision": group["revision"],
@@ -631,16 +668,21 @@ def build_queries(
         connection.close()
 
     if mode == MODE_VOR_SO:
-        books = _build_vor_so(by_type, templates, vor_so or VOR_SO_TEMPLATE, out_dir, stamp, db_path,
+        spec = vor_so or VOR_SO_TEMPLATE
+        templates_by_kind = _check_template_versions(_template_paths(set(by_type), templates, spec))
+        books = _build_vor_so(by_type, templates, spec, out_dir, stamp, db_path,
                               [int(i) for i in file_ids or []])
-        return {"books": books, "skipped": skipped}
+        return {"books": [_stamp_versions(book, templates_by_kind) for book in books],
+                "skipped": skipped}
     if mode != MODE_BY_TYPE:
         raise QueryBuildError(f"Неизвестный режим: {mode}")
 
+    templates_by_kind = _check_template_versions(_template_paths(set(by_type), templates))
     books = []
     for doc_type, rows in by_type.items():
         output = os.path.join(out_dir, f"{doc_type}_{stamp}.xlsx")
-        books.append(_build_type_book(doc_type, rows, templates, output, db_path))
+        books.append(_stamp_versions(_build_type_book(doc_type, rows, templates, output, db_path),
+                                     templates_by_kind))
     return {"books": books, "skipped": skipped}
 
 

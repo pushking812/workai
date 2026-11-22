@@ -23,7 +23,7 @@ from xml.sax.saxutils import escape, unescape
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import query_builder as qb  # noqa: E402
-from core import workbook  # noqa: E402
+from core import versions, workbook  # noqa: E402
 
 SOURCE = os.path.join("PQ", "ВОР", "шаблон ВОР.xlsx")
 TARGET = os.path.join("PQ", "СО", "шаблон СО.xlsx")
@@ -229,6 +229,8 @@ def build() -> None:
         for name in order:
             if name in files:
                 dst.writestr(name, files[name])
+    # версия шаблона живёт в книге: сборка сверяет её с core.versions.TEMPLATE_VERSION
+    versions.stamp_template(TARGET)
 
 
 def main() -> int:

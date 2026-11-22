@@ -330,6 +330,35 @@ def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
         connection.close()
 
 
+def test_build_reports_records_versions(tmp_path, monkeypatch):
+    """Версии алгоритма и шаблона попадают в `reports` (ТЗ п. 10.1–10.2)."""
+    ctl, db = _make(tmp_path)
+    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
+
+    def fake_build(groups, **kwargs):
+        books = []
+        for group in groups:
+            path = tmp_path / "books" / "ВОР.xlsx"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"book")
+            books.append({"doc_type": "ВОР", "path": str(path), "rows": 1,
+                          "algorithm_version": "7", "template_version": "3",
+                          "kit_id": group["kit_id"],
+                          "kit": {"code": group["code"], "revision": group["revision"],
+                                  "date": group["date"]}})
+        return books
+
+    monkeypatch.setattr(controller.query_builder, "build_kit_books", fake_build)
+    result = ctl.build_reports([vor], refresher=lambda paths: {"status": "ok"})
+    assert result["status"] == "ok"
+    connection = database.init_db(db)
+    try:
+        report = documents_store.list_reports(connection)[0]
+        assert (report["algorithm_version"], report["template_version"]) == ("7", "3")
+    finally:
+        connection.close()
+
+
 def test_merge_reports_groups_by_type_and_keeps_source(tmp_path):
     ctl, db = _make(tmp_path)
     connection = database.init_db(db)

@@ -338,14 +338,15 @@ def test_build_reports_does_not_touch_excel(tmp_path, monkeypatch):
     assert calls == ["ЕСТ-ПМ-80825-Р-1-СДС"]
 
 
-def test_build_reports_skips_types_without_model(tmp_path, monkeypatch):
+def test_build_reports_skips_types_without_algorithm(tmp_path, monkeypatch):
+    """Тип без алгоритма (СВОР) в отчёты не попадает; у КЖ сборщик свой (`core.kzh`)."""
     ctl, db = _make(tmp_path)
     vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
-    cable = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "kzh.docx", "КЖ")
+    svor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "svor.docx", "СВОР")
     calls: list[str] = []
     monkeypatch.setattr(controller.kit_report, "build_kit_reports",
                         _fake_kit_books(tmp_path, calls))
-    result = ctl.build_reports([vor, cable])
+    result = ctl.build_reports([vor, svor])
     assert result["status"] == "ok"
     connection = database.init_db(db)
     try:

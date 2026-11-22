@@ -13,14 +13,17 @@ import re
 from typing import Any, Callable
 
 from core import database, documents_store, kits
-from core.doc_types import SPEC, VOR
+from core.doc_types import CABLE_LOG, SPEC, VOR
 
 # Отчёт «связь ВОР и СО»: своего типа документа у него нет.
 LINKED_TYPE = "ВОР+СО"
 # Тип отчёта -> вид таблицы модели Python (`core.pq_model.build`).
 MODEL_BY_TYPE: dict[str, str] = {VOR: "vor", SPEC: "so", LINKED_TYPE: "link"}
+# Типы, для которых продукт собирает книги: модель Python или собственный
+# сборщик строк (`core.kzh` для кабельного журнала).
+SUPPORTED_TYPES = (VOR, SPEC, CABLE_LOG)
 # Порядок книг в папке комплекта: сначала книги типов, затем общая.
-BOOK_ORDER = (VOR, SPEC, LINKED_TYPE)
+BOOK_ORDER = (VOR, SPEC, CABLE_LOG, LINKED_TYPE)
 
 
 def safe_folder(name: Any) -> str:
@@ -150,11 +153,11 @@ def collect_groups(
 
     Возвращает список `{'kit_id', 'code', 'revision', 'date', 'by_type',
     'ids_by_type', 'file_ids'}` и пропуски (нет данных в БД). `supported` — типы
-    документов, которые умеет сборщик (по умолчанию — типы с моделью Python);
+    документов, которые умеет сборщик (по умолчанию — `SUPPORTED_TYPES`);
     документы прочих типов пропускаются молча. `row_builder(connection, row)` —
     строки списка для книг стенда (`core.query_builder.list_rows`).
     """
-    supported = set(MODEL_BY_TYPE) if supported is None else set(supported)
+    supported = set(SUPPORTED_TYPES) if supported is None else set(supported)
     groups: dict[tuple, dict[str, Any]] = {}
     skipped: list[dict[str, Any]] = []
     for file_id in dict.fromkeys(int(i) for i in file_ids or []):

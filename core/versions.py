@@ -24,7 +24,8 @@ TEMPLATE_VERSION = "1"
 # Имя книги с маркером версии шаблона (латиницей — как `ExternalData_N`).
 TEMPLATE_VERSION_NAME = "TemplateVersion"
 
-# Идентификаторы частных алгоритмов (ТЗ п. 10.1). КЖ и СВОР — до их шаблонов (этап 9).
+# Идентификаторы частных алгоритмов (ТЗ п. 10.1). У КЖ книга собирается Python
+# (`core.kit_report` + `core.kzh`), шаблона PQ нет; СВОР — ещё без алгоритма.
 ALGORITHM_VERSIONS: dict[str, str] = {
     VOR: "1",
     SPEC: "1",

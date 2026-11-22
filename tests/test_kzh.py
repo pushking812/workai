@@ -1,0 +1,196 @@
+"""Книга КЖ: канонический состав журнала (7 колонок) и сборка книги.
+
+Многострочную шапку КЖ парсер склеивает в ключи (`Трасса|Начало`,
+`КабельПровод|ПоПроекту|Марка`), блок «Проложен» отбрасывает. Книга КЖ берёт
+только `core.kzh.KZH_ORDER`: проход через трубу, протяжной ящик и бирки остаются
+только в сохранённых данных документа. Здесь же проверяется, что КЖ попадает в
+«Сформировать отчеты» и получает книгу Python-сборки с версиями.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+
+import openpyxl
+import pytest
+
+from api.controller import Controller
+from core import database, documents_import, documents_store, kit_report, kit_rows, kzh, versions
+
+KIT_CODE = "ЕСТ-ПМ-80825-Р-1-ЭС1"
+
+# Шапки, которые парсер отдаёт для КЖ (все варианты 22 файлов из
+# `data/exports/headers/headers_КЖ.xlsx`): cable_basic, cable_section (короткие
+# имена «ПоПроекту|…» — та же колонка) и cable_pipes с проходом через трубу и
+# бирками.
+CABLE_BASIC = [
+    "ОбозначениеКабеляПро", "Трасса|Начало", "Трасса|Конец",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
+]
+CABLE_SECTION = [
+    "ОбозначениеКабеляПро", "Трасса|Начало", "Трасса|Конец", "УчастокТрассыКаб",
+    "ПоПроекту|Марка", "ПоПроекту|КолЧислоИСечЖил", "ПоПроекту|ДлинаМ",
+]
+CABLE_PIPES = [
+    "ОбозначениеКабеляПро", "Трасса|Начало", "Трасса|Конец",
+    "ПроходЧерез|Трубу|Обозначение", "ПроходЧерез|Трубу|ДиамПоСтаМм",
+    "ПроходЧерез|Трубу|ДлинаМ", "ПроходЧерез|ПротяжЯщикN",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
+    "NКабеляИЦвеБир", "МаркировкаКабелей|СторонаБирки|Лицевая",
+    "МаркировкаКабелей|СторонаБирки|Оборотная",
+]
+CABLE_SECTION_CANONICAL = [
+    "ОбозначениеКабеляПро", "Трасса|Начало", "Трасса|Конец", "УчастокТрассыКаб",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
+]
+
+
+def _add_cable(connection, name="kzh.doc", table_no=1, rows=None):
+    """Документ КЖ в БД: шапка журнала и строки с каноническими ролями."""
+    file_id = database.add_file(
+        connection, "h_" + name, f"/x/{KIT_CODE}/ИЗМ0/{name}", name,
+        {"doc_code": f"{KIT_CODE}.КЖ", "doc_type": "КЖ", "revision": "0",
+         "revision_date": "2026-05-20", "stamp_status": "OK"},
+    )
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": table_no,
+        "headers": list(CABLE_PIPES),
+        "canonical_headers": list(CABLE_PIPES),
+        "rows": rows if rows is not None else [],
+    }])
+    return file_id
+
+
+@pytest.fixture()
+def cable(tmp_path):
+    """КЖ с тремя строками: данные, пустая строка и строка только с трубой."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            {"row_index": 1, "cells": ["1"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "12000/24-В2",
+                "Трасса|Начало": "шкаф ТССМ-1",
+                "Трасса|Конец": "шкаф АИИС КУЭ",
+                "КабельПровод|ПоПроекту|Марка": "ОККМнг(А)-HF-2х4Е3-(2,7)",
+                "КабельПровод|ПоПроекту|ДлинаМ": "335",
+                "ПроходЧерез|Трубу|Обозначение": "Т-1",
+                "NКабеляИЦвеБир": "1 красная",
+            }},
+            {"row_index": 2, "cells": [""], "is_empty": True, "canonical": {}},
+            {"row_index": 3, "cells": ["3"], "is_empty": False, "canonical": {
+                "ПроходЧерез|Трубу|ДиамПоСтаМм": "25",
+            }},
+        ])
+    finally:
+        connection.close()
+    return db, file_id
+
+
+def _run(db, func, *args):
+    connection = database.init_db(db)
+    try:
+        return func(connection, *args)
+    finally:
+        connection.close()
+
+
+def test_order_is_cable_columns_only():
+    """Порядок книги — 7 колонок журнала; остальные канонические имена отброшены."""
+    assert kzh.KZH_ORDER == tuple(CABLE_SECTION_CANONICAL)
+    assert list(kzh.COLUMNS) == list(kzh.IDENTITY) + list(kzh.KZH_ORDER)
+    assert set(kzh.KZH_ORDER) | set(kzh.KZH_DROPPED) == set(database.KZH_SYNONYMS)
+    for name in kzh.KZH_DROPPED:
+        assert name not in kzh.COLUMNS
+
+
+@pytest.mark.parametrize("headers, expected", [
+    (CABLE_BASIC, CABLE_BASIC),
+    (CABLE_SECTION, CABLE_SECTION_CANONICAL),
+    (CABLE_PIPES, CABLE_PIPES),
+])
+def test_parser_headers_map_to_known_roles(tmp_path, headers, expected):
+    """Все шапки КЖ из 22 файлов разбираются без «заголовков без роли»."""
+    canonical, unresolved = _run(str(tmp_path / "t.db"),
+                                 documents_import.canonical_columns, headers)
+    assert canonical == expected
+    assert unresolved == []
+    assert set(canonical) <= set(kzh.KZH_ORDER) | set(kzh.KZH_DROPPED)
+
+
+def test_rows_follow_canonical_order_and_skip_empty(cable):
+    """Строки — в порядке `KZH_ORDER`, пустые и «только с трубой» пропущены."""
+    db, file_id = cable
+    columns, rows = _run(db, kzh.build, [file_id])
+    assert columns == list(kzh.COLUMNS)
+    assert len(rows) == 1
+    row = dict(zip(columns, rows[0]))
+    assert (row["Документ"], row["Таблица"], row["Строка"]) == ("kzh.doc", 1, 1)
+    assert row["ОбозначениеКабеляПро"] == "12000/24-В2"
+    assert row["Трасса|Начало"] == "шкаф ТССМ-1"
+    assert row["Трасса|Конец"] == "шкаф АИИС КУЭ"
+    assert row["КабельПровод|ПоПроекту|Марка"] == "ОККМнг(А)-HF-2х4Е3-(2,7)"
+    assert row["УчастокТрассыКаб"] == ""
+    # длина — число, а не текст: по ней считают суммы
+    assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 335
+    assert isinstance(row["КабельПровод|ПоПроекту|ДлинаМ"], float)
+    # проход через трубу и бирки в книгу не попадают
+    assert not [name for name in columns if name in kzh.KZH_DROPPED]
+
+
+def test_kit_book_has_canonical_sheet(cable, tmp_path):
+    """Книга КЖ: 3 листа, шапка `KZH_ORDER`, таблица `ДанныеОтчета`, длины числом."""
+    db, file_id = cable
+    groups = _run(db, lambda connection, ids: kit_rows.collect_groups(connection, ids)[0],
+                  [file_id])
+    books = kit_report.build_kit_reports(groups, out_dir=str(tmp_path / "kits"),
+                                         db_path=db, now=dt.datetime(2026, 5, 20, 12, 0, 0))
+    assert len(books) == 1 and books[0]["doc_type"] == "КЖ"
+    book = books[0]
+    assert book["path"].endswith("КЖ_20260520_120000.xlsx")
+    assert book["rows"] == 1
+    assert book["algorithm_version"] == versions.algorithm_version("КЖ")
+    assert book["template_version"] == versions.PYTHON_BOOK
+    assert book["errors"] == 0
+
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
+        sheet = workbook["Данные"]
+        assert [cell.value for cell in sheet[1]] == list(kzh.COLUMNS)
+        assert sheet.cell(row=2, column=1).value == "kzh.doc"
+        assert sheet.cell(row=2, column=3).value == 1
+        length = sheet.cell(row=2, column=len(kzh.COLUMNS))
+        assert length.value == 335
+        assert length.number_format == "#,##0"
+        assert "ДанныеОтчета" in sheet.tables
+        assert sheet.tables["ДанныеОтчета"].ref == "A1:J2"
+        errors = workbook["Ошибки"]
+        assert errors.cell(row=2, column=2).value == "Замечаний нет"
+    finally:
+        workbook.close()
+
+
+def test_controller_builds_and_reuses_kzh_report(cable, tmp_path, monkeypatch):
+    """«Сформировать отчеты» собирает книгу КЖ, регистрирует отчёт и статус."""
+    db, file_id = cable
+    monkeypatch.setattr(kit_report, "REPORTS_KITS_ROOT", str(tmp_path / "kits"))
+    ctl = Controller(db)
+    result = ctl.build_reports([file_id])
+    assert result["status"] == "ok" and len(result["report_ids"]) == 1
+
+    connection = database.init_db(db)
+    try:
+        reports = documents_store.list_reports(connection)
+        assert [report["report_type"] for report in reports] == ["КЖ"]
+        assert reports[0]["template_version"] == versions.PYTHON_BOOK
+        assert reports[0]["algorithm_version"] == versions.algorithm_version("КЖ")
+        assert {row["status"] for row in database.list_files(connection)} == {"PROCESSED"}
+    finally:
+        connection.close()
+
+    again = ctl.build_reports([file_id])
+    assert again.get("reused") is True and again["skipped_existing"] == 1

@@ -8,8 +8,10 @@
 
 `Данные` — вывод модели Python (`core.pq_model`, сверен с запросами,
 `docs/pq_parity.md`): `vor` и `so` — таблица `ФайлBinary` шаблонов, `link` —
-таблица `Связь_ВОР_СО` (34 колонки). Сводная считается по строкам связи
-(`core.pivot`), даты и числа пишутся значениями (локаль ru_RU).
+таблица `Связь_ВОР_СО` (34 колонки). У кабельного журнала (`КЖ`) `Данные` —
+канонический состав `core.kzh` (7 колонок журнала, без прохода через трубу и
+бирок). Сводная считается по строкам связи (`core.pivot`), даты и числа
+пишутся значениями (локаль ru_RU).
 
 Книги лежат в `data/reports/kits/<шифр>_Изм<N>_<дата>/`; `data/queries` — папка
 стенда сверки (`core.query_builder`), где книги остаются копиями шаблонов.
@@ -23,8 +25,8 @@ import os
 import zipfile
 from typing import Any
 
-from core import database, kit_rows, pivot, report_book, versions
-from core.doc_types import SPEC, VOR
+from core import database, kit_rows, kzh, pivot, report_book, versions
+from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import build as pq_build
 
 REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
@@ -87,6 +89,19 @@ def _model(connection: Any, kind: str, file_ids: list[int]) -> tuple[list[str], 
     columns, rows = pq_build(kind, connection, list(file_ids))
     return list(columns), [list(row) if not isinstance(row, dict) else
                            [row.get(name) for name in columns] for row in rows]
+
+
+def _type_rows(connection: Any, doc_type: str,
+               file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
+    """Колонки и строки книги типа документа.
+
+    У ВОР и СО строки — вывод модели (`core.pq_model`); у КЖ — канонический
+    состав журнала (`core.kzh`): 7 колонок в своём порядке, без прохода через
+    трубу и бирок (они остаются только в сохранённых данных документа).
+    """
+    if doc_type == CABLE_LOG:
+        return kzh.build(connection, file_ids)
+    return _model(connection, kit_rows.MODEL_BY_TYPE[doc_type], file_ids)
 
 
 def _write_data(sheet: Any, columns: list[str], rows: list[list[Any]],
@@ -199,13 +214,13 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     """Книга одного типа документа: `Метаданные`, `Данные`, `Ошибки`.
 
     Сводной у книги типа нет (ТЗ п. 6.5: сводная — у парного отчёта); суммы
-    одиночного ВОР и СО сверяются с объединённой книгой по её сводной.
+    одиночного ВОР и СО сверяются с объединённой книгой по её сводной. У КЖ
+    строки — канонический состав журнала (`core.kzh`).
     """
     import openpyxl
 
     ids = [int(i) for i in group["ids_by_type"].get(doc_type) or []]
-    kind = kit_rows.MODEL_BY_TYPE[doc_type]
-    columns, rows = _model(connection, kind, ids)
+    columns, rows = _type_rows(connection, doc_type, ids)
 
     book = openpyxl.Workbook()
     meta_sheet = book.active

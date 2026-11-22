@@ -1,8 +1,9 @@
 <#
 .SYNOPSIS
   Opens the given workbooks one after another in its own hidden Excel, refreshes all queries,
-  saves each book in place and closes it. Used by the "Сформировать запросы" button (mode ВОР+СО):
-  ВОР and СО first, then the book that reads them.
+  saves each book in place and closes it. Kept for the old query build (`build_queries`, mode ВОР+СО)
+  and parity stands: ВОР and СО first, then the book that reads them. The report button uses
+  refresh_pivots.ps1 instead — the Python-filled sheets are not recalculated.
 
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\refresh_books.ps1 -Books "C:\q\ВОР_1.xlsx|C:\q\СО_1.xlsx|C:\q\ВОР+СО_1.xlsx"

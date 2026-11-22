@@ -933,8 +933,8 @@ async function onBuildReportsFor(ids) {
     if (applied.status !== "ok") showError("Не все решения применены:\n" + applied.errors.join("\n"));
   }
   setStatus(state.forceUpdate
-    ? "Пересборка отчётов (книги по комплектам, обновление в Excel — до нескольких минут)..."
-    : "Формирование отчётов (книги по комплектам, обновление в Excel — до нескольких минут)...", null);
+    ? "Пересборка отчётов (книги по комплектам, сводная в Excel — до минуты)..."
+    : "Формирование отчётов (книги по комплектам, сводная в Excel — до минуты)...", null);
   const result = await api().build_reports(ids, state.forceUpdate);
   if (result.status !== "ok") {
     setStatus("Отчёты не сформированы", null);

@@ -107,8 +107,11 @@ def test_errors_sheet_is_filled_from_model(tmp_path, vor_so):
     assert sheet.tables["Ошибки"].ref == f"A1:{query_builder._col_letter(len(columns) - 1)}{len(expected) + 1}"
 
 
-def test_errors_sheet_without_data_keeps_only_header(tmp_path, vor_so):
-    """Документы без строк в БД: лист создаётся, но строк нет."""
+def test_errors_sheet_without_data_keeps_empty_row(tmp_path, vor_so):
+    """Документы без строк в БД: строк данных нет, но пустая строка остаётся.
+
+    Таблицу из одной шапки Excel не открывает, поэтому `fill_table` держит строку 2.
+    """
     db = str(tmp_path / "t.db")
     vor = _add(db, tmp_path, "a.docx", "ВОР", VOR_ROLES, [])
     so = _add(db, tmp_path, "b.doc", "СО", SO_ROLES, [])
@@ -117,8 +120,9 @@ def test_errors_sheet_without_data_keeps_only_header(tmp_path, vor_so):
     book = result["books"][-1]
     assert book["errors"] == 0
     sheet = openpyxl.load_workbook(book["path"])["Ошибки"]
-    assert sheet.max_row == 1
-    assert sheet.tables["Ошибки"].ref == f"A1:{query_builder._col_letter(len(sheets.ERROR_COLUMNS) - 1)}1"
+    last = query_builder._col_letter(len(sheets.ERROR_COLUMNS) - 1)
+    # пустая строка 2 без значений: openpyxl может не показать её в max_row, диапазон таблицы её держит
+    assert sheet.tables["Ошибки"].ref == f"A1:{last}2"
 
 
 def test_real_template_keeps_query_table_columns(tmp_path):

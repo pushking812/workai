@@ -253,7 +253,8 @@ def fill_table(
     """
     if not os.path.isfile(path):
         raise WorkbookError(f"Книга не найдена: {path}")
-    rows = list(rows)
+    # таблица из одной шапки: Excel такую книгу не открывает — держим одну пустую строку
+    rows = list(rows) or [{}]
     tmp = path + ".tmp"
     try:
         with zipfile.ZipFile(path) as src:
@@ -294,26 +295,70 @@ def _max_index(names: Iterable[str], pattern: str) -> int:
     return max(numbers or [0])
 
 
-def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> bool:
-    """Добавляет лист `sheet` с таблицей `table` (шапка `columns`, строк нет), если их нет.
+def _has_sheet(path: str, sheet: str) -> bool:
+    """Есть ли в книге лист `sheet`."""
+    with zipfile.ZipFile(path) as zf:
+        workbook_xml = zf.read("xl/workbook.xml").decode("utf-8")
+    return bool(re.search(r'<sheet\b[^>]*\bname="%s"' % re.escape(escape(sheet)), workbook_xml))
 
-    Возвращает True, если лист добавлен. Остальное в книге не меняется: запросы Power
-    Query, листы и таблицы остаются как есть. Нужно для листа `ДанныеДокументов`, который
-    читает Power Query вместо CSV (этап 4): шаблоны `*.xlsx` в `.gitignore`, поэтому лист
-    добавляется воспроизводимо этим кодом, а не руками в Excel.
+
+def _extend_empty_table(path: str, sheet: str, table: str) -> bool:
+    """Добавляет таблице `table` пустую строку, если в ней только шапка.
+
+    Книгу с таблицей из одной строки заголовка Excel не открывает (COM отдаёт
+    0x800A03EC «Невозможно получить свойство Open класса Workbooks»), поэтому в
+    таблице всегда есть хотя бы одна строка данных — пустая, пока её не заполнит Python.
+    """
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            sheet_file = sheet_path(src, sheet)
+            table_file = table_path(src, sheet_file, table)
+            table_xml = src.read(table_file).decode("utf-8")
+            header_row = table_header_row(table_xml)
+            ref = re.search(r'<table\b[^>]*?\bref="[A-Z]+(\d+):[A-Z]+(\d+)"', table_xml)
+            if not ref or int(ref.group(2)) > header_row:
+                return False
+            columns = table_columns(table_xml)
+            replaced = {
+                sheet_file: rewrite_sheet(src.read(sheet_file).decode("utf-8"), columns, header_row, [{}]),
+                table_file: rewrite_table(table_xml, columns, header_row, header_row + 1),
+            }
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename in replaced:
+                        data = replaced[info.filename].encode("utf-8")
+                    dst.writestr(info, data)
+        os.replace(tmp, path)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> bool:
+    """Добавляет лист `sheet` с таблицей `table` (шапка `columns` и пустая строка 2), если их нет.
+
+    Возвращает True, если лист добавлен или дополнен пустой строкой (таблицу из одной
+    шапки Excel не открывает). Остальное в книге не меняется: запросы Power Query, листы
+    и таблицы остаются как есть. Нужно для листа `ДанныеДокументов`, который читает Power
+    Query вместо CSV (этап 4): шаблоны `*.xlsx` в `.gitignore`, поэтому лист добавляется
+    воспроизводимо этим кодом, а не руками в Excel.
     """
     columns = list(columns)
     if not columns:
         raise WorkbookError("Не заданы столбцы нового листа")
     if not os.path.isfile(path):
         raise WorkbookError(f"Книга не найдена: {path}")
+    if _has_sheet(path, sheet):
+        # лист есть: следим, чтобы таблица не осталась из одной шапки
+        return _extend_empty_table(path, sheet, table)
     tmp = path + ".tmp"
     try:
         with zipfile.ZipFile(path) as src:
             names = src.namelist()
             workbook_xml = src.read("xl/workbook.xml").decode("utf-8")
-            if re.search(r'<sheet\b[^>]*\bname="%s"' % re.escape(escape(sheet)), workbook_xml):
-                return False
             sheet_no = _max_index(names, r"xl/worksheets/sheet%s\.xml$") + 1
             table_no = _max_index(names, r"xl/tables/table%s\.xml$") + 1
             sheet_file = f"xl/worksheets/sheet{sheet_no}.xml"
@@ -331,13 +376,14 @@ def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> b
 
             span = f'spans="1:{len(columns)}"'
             head = "".join(cell(f"{col_letter(i)}1", "text", name) for i, name in enumerate(columns))
-            last = f"{col_letter(len(columns) - 1)}1"
+            # строка 2 — пустая: таблицу из одной шапки Excel не открывает
+            last = f"{col_letter(len(columns) - 1)}2"
             new_sheet = (_XML_HEAD + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
                          ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
                          f'<dimension ref="A1:{last}"/>'
                          '<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
                          '<sheetFormatPr defaultRowHeight="15"/>'
-                         f'<sheetData><row r="1" {span}>{head}</row></sheetData>'
+                         f'<sheetData><row r="1" {span}>{head}</row><row r="2" {span}/></sheetData>'
                          '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
                          '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>'
                          '</worksheet>')

@@ -30,7 +30,7 @@ def main(argv: list[str]) -> int:
             print("ОШИБКА: %s: %s" % (book, exc))
             code = 1
             continue
-        print("%s: %s" % (book, "лист добавлен" if added else "лист уже есть"))
+        print("%s: %s" % (book, "лист добавлен/дополнен" if added else "лист уже есть"))
     return code
 
 

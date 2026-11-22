@@ -933,8 +933,8 @@ async function onBuildReportsFor(ids) {
     if (applied.status !== "ok") showError("Не все решения применены:\n" + applied.errors.join("\n"));
   }
   setStatus(state.forceUpdate
-    ? "Пересборка отчётов (книги по комплектам, сводная в Excel — до минуты)..."
-    : "Формирование отчётов (книги по комплектам, сводная в Excel — до минуты)...", null);
+    ? "Пересборка отчётов (книги по комплектам)..."
+    : "Формирование отчётов (книги по комплектам)...", null);
   const result = await api().build_reports(ids, state.forceUpdate);
   if (result.status !== "ok") {
     setStatus("Отчёты не сформированы", null);
@@ -952,11 +952,6 @@ async function onBuildReportsFor(ids) {
     (result.skipped_existing ? `, пропущено комплектов ${result.skipped_existing}` : ""), null);
 
   const notes = [];
-  if (result.refresh && result.refresh.status !== "ok" && result.refresh.status !== "unavailable") {
-    notes.push(result.refresh.status === "busy"
-      ? "Автообновление не выполнено: в системе открыт Excel. Закройте его и сформируйте отчёты заново."
-      : "Автообновление данных не удалось:\n" + (result.refresh.log || ""));
-  }
   const ambiguous = books.flatMap((b) => b.ambiguous_versions || []);
   if (ambiguous.length) {
     notes.push("Одна версия документа (шифр, номер и дата изменения) найдена в нескольких файлах. " +

@@ -405,23 +405,24 @@ class Controller:
 
     def _refresh_kit_books(self, groups: list[dict[str, Any]], books: list[dict[str, Any]],
                            refresher=None) -> dict[str, Any] | None:
-        """Обновление книг в Excel по комплекту: ВОР → СО → ВОР+СО."""
-        refresher = refresher or excel_refresh.refresh_books
+        """Обновляет сводную книг комплектов, где есть `ВОР+СО`.
+
+        Листы-результаты пишет Python (паритет с PQ сверен), поэтому Excel нужен только
+        для кэша сводной: передаётся одна книга `ВОР+СО` на комплект, ВОР и СО не
+        открываются (`scripts/refresh_pivots.ps1`). `refresher` подменяется в тестах.
+        """
+        refresher = refresher or excel_refresh.refresh_pivots
         results: list[dict[str, Any]] = []
         for group in groups:
             key = (group["code"], group["revision"], str(group["date"]))
-            kit_books = [
+            book = next((
                 book for book in books
-                if book.get("kit") and (book["kit"]["code"], book["kit"]["revision"],
-                                        str(book["kit"]["date"])) == key
-            ]
-            if not any(book.get("doc_type") == "ВОР+СО" for book in kit_books):
-                continue  # без общей книги обновлять нечего
-            order = [
-                book for name in ("ВОР", "СО", "ВОР+СО") for book in kit_books
-                if book.get("doc_type") == name
-            ]
-            results.append(refresher([book["path"] for book in order]))
+                if book.get("doc_type") == "ВОР+СО" and book.get("kit")
+                and (book["kit"]["code"], book["kit"]["revision"], str(book["kit"]["date"])) == key
+            ), None)
+            if book is None or not os.path.isfile(book["path"]):
+                continue
+            results.append(refresher([book["path"]]))
         if not results:
             return None
         failed = next((result for result in results if result.get("status") != "ok"), None)

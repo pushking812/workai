@@ -1,4 +1,5 @@
-"""Автообновление книг Power Query в собственном скрытом Excel (`scripts/refresh_books.ps1`)."""
+"""Обновление книг в собственном скрытом Excel: полный пересчёт (`scripts/refresh_books.ps1`)
+и сеанс сводной — модель и кэш (`scripts/refresh_pivots.ps1`)."""
 
 from __future__ import annotations
 
@@ -25,6 +26,31 @@ def refresh_books(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
     log = (proc.stdout or "").strip()
     status = {0: "ok", 2: "busy"}.get(proc.returncode, "error")
     return {"status": status, "log": log or (proc.stderr or "").strip(), "issues": parse_issues(log)}
+
+
+PIVOT_SCRIPT = os.path.join(os.path.dirname(SCRIPT), "refresh_pivots.ps1")
+
+
+def refresh_pivots(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
+    """Обновляет в книгах только модель данных и кэш сводной (`scripts/refresh_pivots.ps1`).
+
+    Строки листов уже посчитаны Python (паритет с PQ сверен), поэтому пересчитывать
+    query-таблицы не нужно: Excel нужен лишь для кэша сводной, который живёт в движке
+    модели. `status`: ok, busy (открыт Excel пользователя), error, unavailable.
+    """
+    if sys.platform != "win32" or not os.path.isfile(PIVOT_SCRIPT):
+        return {"status": "unavailable", "log": ""}
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PIVOT_SCRIPT,
+             "-Books", "|".join(os.path.abspath(p) for p in paths), "-TimeoutSec", str(timeout_sec)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=timeout_sec + 60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "error", "log": str(exc)}
+    log = (proc.stdout or "").strip()
+    status = {0: "ok", 2: "busy"}.get(proc.returncode, "error")
+    return {"status": status, "log": log or (proc.stderr or "").strip()}
 
 
 RECONCILE_SCRIPT = os.path.join(os.path.dirname(SCRIPT), "make_reconcile.py")

@@ -274,6 +274,46 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     assert calls and third["status"] == "ok" and not third.get("reused")
 
 
+def test_build_reports_refreshes_only_vor_so_pivot(tmp_path, monkeypatch):
+    """Сводную обновляет только книга `ВОР+СО`: ВОР и СО в Excel больше не открываются."""
+    ctl, db = _make(tmp_path)
+    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
+    so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so.docx", "СО")
+    calls: list[str] = []
+    monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path, calls))
+
+    def no_full_refresh(paths):
+        raise AssertionError("полный пересчёт книг в сборке не нужен")
+
+    monkeypatch.setattr(controller.excel_refresh, "refresh_books", no_full_refresh)
+    seen: list[list[str]] = []
+
+    def refresher(paths):
+        seen.append(list(paths))
+        return {"status": "ok", "log": ""}
+
+    result = ctl.build_reports([vor, so], refresher=refresher)
+    assert result["status"] == "ok" and result["refresh"]["status"] == "ok"
+    assert calls == ["ЕСТ-ПМ-80825-Р-1-СДС"]
+    assert len(seen) == 1, "на комплект — один сеанс сводной"
+    assert [os.path.basename(path) for path in seen[0]] == ["ВОР+СО.xlsx"]
+
+
+def test_build_reports_pivot_busy_reported(tmp_path, monkeypatch):
+    """Занятый Excel не мешает отчётам: книги собраны, статус обновления — `busy`."""
+    ctl, db = _make(tmp_path)
+    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
+    so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so.docx", "СО")
+    calls: list[str] = []
+    monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path, calls))
+
+    result = ctl.build_reports([vor, so], refresher=lambda paths: {
+        "status": "busy", "log": "EXCEL_BUSY: Excel is already running"})
+
+    assert result["status"] == "ok" and len(result["report_ids"]) == 3
+    assert result["refresh"]["status"] == "busy"
+
+
 def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
     ctl, db = _make(tmp_path)
     vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")

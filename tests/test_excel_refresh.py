@@ -1,5 +1,7 @@
 """Автообновление книг по кнопке «Сформировать» в режиме ВОР+СО (Excel подменяется)."""
 
+import os
+
 from api.controller import Controller
 from core import query_builder
 
@@ -54,6 +56,42 @@ def test_by_type_mode_does_not_refresh(tmp_path, monkeypatch):
     opened = []
     Controller(str(tmp_path / "db.sqlite")).build_queries([1], opener=opened.append, refresher=refresher)
     assert len(opened) == 3
+
+
+def test_refresh_pivots_maps_exit_codes(tmp_path, monkeypatch):
+    """`refresh_pivots` переводит код выхода скрипта в статус: 0 — ok, 2 — Excel занят, иначе error."""
+    from core import excel_refresh
+
+    script = tmp_path / "refresh_pivots.ps1"
+    script.write_text("# stub", encoding="utf-8")
+    monkeypatch.setattr(excel_refresh, "PIVOT_SCRIPT", str(script))
+    answer = {"code": 0}
+
+    class Done:
+        def __init__(self, code):
+            self.returncode = code
+            self.stdout = "OK ВОР+СО_1.xlsx model and pivots refreshed in 6.2 s\n"
+            self.stderr = ""
+
+    monkeypatch.setattr(excel_refresh.subprocess, "run", lambda args, **kwargs: Done(answer["code"]))
+    for code, status in ((0, "ok"), (2, "busy"), (1, "error")):
+        answer["code"] = code
+        assert excel_refresh.refresh_pivots(["a.xlsx"])["status"] == status
+
+
+def test_refresh_pivots_unavailable_without_script(tmp_path, monkeypatch):
+    from core import excel_refresh
+
+    monkeypatch.setattr(excel_refresh, "PIVOT_SCRIPT", str(tmp_path / "нет.ps1"))
+    assert excel_refresh.refresh_pivots(["a.xlsx"])["status"] == "unavailable"
+
+
+def test_pivot_script_is_in_scripts():
+    """Скрипт сеанса сводной лежит рядом с `refresh_books.ps1`."""
+    from core import excel_refresh
+
+    assert os.path.isfile(excel_refresh.PIVOT_SCRIPT)
+    assert os.path.basename(excel_refresh.PIVOT_SCRIPT) == "refresh_pivots.ps1"
 
 
 def test_make_reconcile_report_requires_books(tmp_path):

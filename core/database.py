@@ -14,7 +14,9 @@ from typing import Any, Iterable
 
 # Путь от корня проекта, а не от папки запуска: иначе из другой папки открывается чужая (пустая) БД.
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "app.db")
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
+# Версия, убравшая колонку files.csv_path: данные документа живут только в БД.
+SCHEMA_V10_VERSION = 10
 # Версия, добавившая данные документов и отчёты в БД (ТЗ на переработку workai).
 SCHEMA_V9_VERSION = 9
 # Версия, добавившая блок «Маркировка кабелей» (V7_KZH_NAMES).
@@ -49,7 +51,6 @@ CREATE TABLE IF NOT EXISTS files (
     variant_group   TEXT,
     is_current      INTEGER NOT NULL DEFAULT 1,
     schema_hash     TEXT,
-    csv_path        TEXT,
     meta_json       TEXT,
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(hash, path)
@@ -327,7 +328,6 @@ FILES_COLUMNS = (
     "variant_group",
     "is_current",
     "schema_hash",
-    "csv_path",
     "kit_id",
     "meta_json",
     "created_at",
@@ -385,6 +385,8 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     connection.commit()
     if previous_version < SCHEMA_V9_VERSION:
         migrate_v9(connection)
+    if previous_version < SCHEMA_V10_VERSION:
+        migrate_v10(connection)
     # Базовый справочник заполняется один раз — при миграции на версию 3,
     # чтобы удалённые пользователем синонимы не возвращались.
     if previous_version < SYNONYMS_SEED_VERSION:
@@ -413,6 +415,19 @@ def migrate_v9(connection: sqlite3.Connection) -> None:
         connection.execute(statement)
     for statement in CREATE_V9_INDEXES:
         connection.execute(statement)
+    connection.commit()
+
+
+def migrate_v10(connection: sqlite3.Connection) -> None:
+    """БД версии 9 -> 10: колонка `files.csv_path` удаляется.
+
+    CSV в пайплайне больше нет: данные документа читаются из `document_tables`,
+    книги запросов собираются из БД. Колонка удаляется, если она есть (новая БД
+    создаётся уже без неё).
+    """
+    existing = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
+    if "csv_path" in existing:
+        connection.execute("ALTER TABLE files DROP COLUMN csv_path")
     connection.commit()
 
 
@@ -589,14 +604,12 @@ def update_file_status(
     connection: sqlite3.Connection,
     file_id: int,
     status: str,
-    csv_path: str | None = None,
     error_message: str | None = None,
 ) -> None:
-    """Обновляет статус записи, путь к CSV и текст ошибки."""
+    """Обновляет статус записи и текст ошибки."""
     connection.execute(
-        "UPDATE files SET status = ?, csv_path = COALESCE(?, csv_path), "
-        "error_message = ? WHERE id = ?",
-        (status, csv_path, error_message, file_id),
+        "UPDATE files SET status = ?, error_message = ? WHERE id = ?",
+        (status, error_message, file_id),
     )
     connection.commit()
 

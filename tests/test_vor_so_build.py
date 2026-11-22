@@ -9,7 +9,7 @@ import openpyxl
 import pytest
 
 from api.controller import Controller
-from core import database, query_builder
+from core import database, documents_store, query_builder
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOR_TEMPLATE = os.path.join(ROOT, query_builder.TEMPLATES["ВОР"]["path"])
@@ -30,10 +30,12 @@ def _add(db, tmp_path, name, doc_type, headers):
              "revision_date": "2026-09-17", "stamp_date": "2026-09-17",
              "revision_date_source": "stamp", "stamp_status": "OK"},
         )
-        csv = tmp_path / f"h_{file_id}_table_1.csv"
-        csv.write_text(";".join(headers) + "\n" + ";".join("1" for _ in headers) + "\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv), file_id))
-        connection.commit()
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": list(headers),
+            "canonical_headers": ["" for _ in headers],
+            "rows": [{"row_index": 1, "cells": ["1" for _ in headers], "canonical": {}}],
+        }])
         return file_id
     finally:
         connection.close()
@@ -69,11 +71,11 @@ def test_vor_so_makes_three_books(tmp_path, vor_so):
     stamp = names[0][len("ВОР_"):]
     assert names == ["ВОР_" + stamp, "СО_" + stamp, "ВОР+СО_" + stamp]
     assert len({os.path.dirname(b["path"]) for b in result["books"]}) == 1
-    # списки CSV заполнены в книгах ВОР и СО
+    # списки заполнены в книгах ВОР и СО: одна строка на таблицу документа
     vor_rows = _rows(openpyxl.load_workbook(vor_book["path"])["СписокВОР"], "СписокВОР")
     so_rows = _rows(openpyxl.load_workbook(so_book["path"])["СписокСО"], "СписокСО")
     assert len(vor_rows) == 2 and len(so_rows) == 3
-    assert so_rows[1][3].value.endswith("_table_1.csv")
+    assert so_rows[1][3].value == f"{so1}_table_1"
     # общая книга: в «Параметры» имена двух других книг, строки 1 и 2 - шапка и значения
     params = openpyxl.load_workbook(book["path"])["Параметры"]
     assert [c.value for c in params[1]][:3] == ["Папка", "ФайлВОР", "ФайлСО"]

@@ -1,25 +1,26 @@
-"""«Сформировать запросы»: копия шаблона Power Query с таблицей списка CSV.
+"""«Сформировать запросы»: копия шаблона Power Query с листом данных документов.
 
 Для типа документа есть книга-шаблон (ВОР и СО). Из неё делается копия,
-и в таблицу-список (`СписокВОР` / `СписокСО` на одноимённом листе) записывается по строке
-на каждый CSV выбранных файлов: путь к CSV, метаданные штампа и сведения об
-исходном документе. Всё остальное в книге (запросы, остальные листы) не меняется:
+в таблицу-список (`СписокВОР` / `СписокСО` на одноимённом листе) записывается по строке
+на каждую таблицу выбранных файлов: ключ файла, метаданные штампа и сведения об
+исходном документе, а на лист `ДанныеДокументов` — строки таблиц из БД.
+Всё остальное в книге (запросы, остальные листы) не меняется:
 книга правится как архив, а не через openpyxl, который теряет блок Power Query.
 """
 
 from __future__ import annotations
 
-import csv
 import os
 import re
 import zipfile
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
 from core import database, documents_store, header_dictionary, kits, workbook
 from core.doc_types import SPEC, VOR
 from core.pq_model import sheets as pq_sheets
+from core.pq_model.common import table_key
 from core.transformer.fuzzy_matcher import find_best_match
 
 QUERIES_DIR = os.path.join("data", "queries")
@@ -74,7 +75,7 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("ШифрПроекта", "project_doc_code", "text"),
     ("НомИзмПроекта", "revision", "int"),
     ("ДатаИзм", "revision_date", "date"),
-    ("ПутьФайла", "csv_path", "text"),
+    ("КлючФайла", "key", "text"),
     ("Загружать", "load", "int"),
     ("ИмяФайла", "filename", "text"),
     ("ПутьИсходногоФайла", "path", "text"),
@@ -91,7 +92,6 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("ИдФайла", "file_id", "int"),
 )
 
-_TABLE_NO = re.compile(r"_table_(\d+)\.csv$", re.IGNORECASE)
 _DATE_STYLE = workbook.DATE_STYLE  # индекс стиля «дата» (им оформлен столбец ДатаИзм)
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 # Лист отчёта ВОР+СО, который заполняет Python, а не запрос книги.
@@ -119,10 +119,6 @@ def _col_letter(index: int) -> str:
     return workbook.col_letter(index)
 
 
-def _csv_list(joined: str | None) -> list[str]:
-    return [p.strip() for p in str(joined or "").split(";") if p.strip()]
-
-
 def _project_doc_code(row: dict[str, Any]) -> str:
     """Шифр без типа документа: `…-СС.ВОР` -> `…-СС` (как в шаблоне)."""
     code = row.get("doc_code") or ""
@@ -136,9 +132,10 @@ def _project_doc_code(row: dict[str, Any]) -> str:
 def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[dict[str, Any]]]:
     """Столбцы и строки листа `ДанныеДокументов`: по строке на строку таблиц документов.
 
-    Столбцы — служебные (`DATA_COLUMNS`) и шапки документов в порядке первого появления:
-    что в CSV лежало шапкой, здесь столбец книги. Значения не преобразуются, их разбирает
-    запрос (`fnReadTable`), поэтому вывод PQ совпадает с прежним чтением CSV.
+    Столбцы — служебные (`DATA_COLUMNS`) и шапки документов в порядке первого появления.
+    Значения не преобразуются, их разбирает запрос (`fnReadTable`), поэтому вывод PQ
+    совпадает с прежним чтением CSV. `КлючФайла` — `<ИдФайла>_table_<N>`: из него
+    запрос строит `ИдСтроки`.
     """
     columns = [name for name, _ in DATA_COLUMNS]
     service = set(columns)
@@ -148,11 +145,6 @@ def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[di
         if document is None:
             continue
         kit = kits.kit_info(document)
-        keys: dict[int, str] = {}
-        for path in _csv_list(document.get("csv_path")):
-            match = _TABLE_NO.search(path)
-            if match:
-                keys[int(match.group(1))] = os.path.basename(path)
         head = {
             "ИмяФайла": document.get("filename") or "",
             "ШифрПроекта": kit["kit_code"] or _project_doc_code(document),
@@ -170,7 +162,7 @@ def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[di
                     columns.append(name)
             for item in documents_store.load_rows(connection, int(table["id"])):
                 record = dict(head, Таблица=int(table["table_no"]),
-                              КлючФайла=keys.get(int(table["table_no"]), ""))
+                              КлючФайла=table_key(int(file_id), table["table_no"]))
                 for name, value in zip(headers, item.get("cells") or []):
                     if name:
                         record.setdefault(name, value)
@@ -178,14 +170,14 @@ def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[di
     return columns, rows
 
 
-def list_rows(file_row: dict[str, Any]) -> list[dict[str, Any]]:
-    """Строки списка для одного файла: по одной на каждый CSV (таблицу документа)."""
+def list_rows(connection: Any, file_row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Строки списка для одного файла: по одной на каждую таблицу документа в БД."""
     rows = []
     # Шифр, номер и дата изменения — комплекта (путь + дата изменения из штампа),
     # а не сырые значения штампа: так ВОР и СО одного комплекта дают один ключ связи.
     kit = kits.kit_info(file_row)
-    for csv_path in _csv_list(file_row.get("csv_path")):
-        match = _TABLE_NO.search(csv_path)
+    for table in documents_store.load_tables(connection, int(file_row["id"])):
+        table_no = int(table["table_no"])
         rows.append({
             **file_row,
             "file_id": file_row.get("id"),
@@ -194,8 +186,8 @@ def list_rows(file_row: dict[str, Any]) -> list[dict[str, Any]]:
             "revision": kit["kit_revision"] if kits.folder_kit(file_row.get("path") or "") else file_row.get("revision"),
             "revision_date": kit["kit_date"] or file_row.get("revision_date"),
             "kit_key": (kit["kit_code"], kit["kit_revision"], str(kit["kit_date"] or "")[:10]),
-            "csv_path": os.path.abspath(csv_path),
-            "table_no": int(match.group(1)) if match else None,
+            "key": table_key(int(file_row["id"]), table_no),
+            "table_no": table_no,
             "load": 1,
         })
     return rows
@@ -235,41 +227,39 @@ def _rewrite_sheet(xml: str, header_row: int, rows: list[dict[str, Any]], date_s
                                   date_style, _LIST_WIDTHS)
 
 
-def _read_csv_header(path: str) -> list[str]:
-    with open(path, encoding="utf-8-sig", newline="") as handle:
-        first = next(csv.reader(handle, delimiter=";"), [])
-    return [cell.strip() for cell in first if cell.strip()]
-
-
 def collect_variants(
     connection: Any,
-    csv_paths: list[str],
+    file_ids: list[int],
     roles: list[str],
     aliases: dict[str, str] | None = None,
 ) -> tuple[dict[str, list[str]], list[str]]:
-    """Варианты шапки по ролям: заголовки CSV, сопоставленные с каноническими именами.
+    """Варианты шапки по ролям: заголовки таблиц документов, сопоставленные с каноническими именами.
 
     Сопоставление делает Python (`find_best_match`: справочник синонимов, затем
     нечёткий поиск), Excel потом ищет в справочнике точное совпадение с шапкой
-    CSV. Возвращает {роль: [вариант, ...]} и список заголовков без роли.
+    документа. Возвращает {роль: [вариант, ...]} и список заголовков без роли.
     """
     aliases = aliases or {}
     ignored = header_dictionary.ignored_keys(connection)
     found: dict[str, list[str]] = {}
     unresolved: list[str] = []
     seen: dict[str, str | None] = {}
-    for path in csv_paths:
-        for header in _read_csv_header(path):
-            if database.synonym_key(header) in ignored:
-                continue  # решено игнорировать всегда: остаётся под сырым именем
-            if header not in seen:
-                seen[header] = _resolve_role(connection, header, roles, aliases)
-            role = seen[header]
-            if role is None:
-                if header not in unresolved:
-                    unresolved.append(header)
-            elif header not in found.setdefault(role, []):
-                found[role].append(header)
+    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
+        row = database.get_file_by_id(connection, int(file_id))
+        if row is None:
+            continue
+        for headers in _document_headers(connection, row):
+            for header in (str(cell or "").strip() for cell in headers):
+                if not header or database.synonym_key(header) in ignored:
+                    continue  # решено игнорировать всегда: остаётся под сырым именем
+                if header not in seen:
+                    seen[header] = _resolve_role(connection, header, roles, aliases)
+                role = seen[header]
+                if role is None:
+                    if header not in unresolved:
+                        unresolved.append(header)
+                elif header not in found.setdefault(role, []):
+                    found[role].append(header)
     return found, unresolved
 
 
@@ -287,18 +277,10 @@ def _looks_like_data_row(cells: list[str]) -> bool:
 
 
 def _document_headers(connection: Any, row: dict[str, Any]) -> list[list[str]]:
-    """Шапки таблиц документа: сначала из БД, иначе из CSV (для старых записей)."""
+    """Шапки таблиц документа из БД (`document_tables`)."""
     tables = documents_store.load_tables(connection, int(row["id"]))
-    headers = [list(table["headers"]) for table in tables if any(h.strip() for h in table["headers"])]
-    if headers:
-        return headers
-    result: list[list[str]] = []
-    for csv_path in _csv_list(row.get("csv_path")):
-        if not os.path.isfile(csv_path):
-            continue
-        with open(csv_path, encoding="utf-8-sig", newline="") as handle:
-            result.append([c.strip() for c in next(csv.reader(handle, delimiter=";"), [])])
-    return result
+    return [list(table["headers"]) for table in tables
+            if any(str(name or "").strip() for name in table["headers"])]
 
 
 def analyze_headers(
@@ -521,7 +503,7 @@ def collect_kit_rows(
     """Выделенные документы по комплектам.
 
     Возвращает список `{'kit_id', 'code', 'revision', 'date', 'by_type', 'ids_by_type',
-    'file_ids'}` и пропуски (нет данных/CSV). Типы без шаблона пропускаются молча.
+    'file_ids'}` и пропуски (нет данных в БД). Типы без шаблона пропускаются молча.
     """
     templates = templates or TEMPLATES
     groups: dict[tuple, dict[str, Any]] = {}
@@ -532,8 +514,7 @@ def collect_kit_rows(
             continue
         if row.get("doc_type") not in templates:
             continue
-        paths = _csv_list(row.get("csv_path"))
-        if not paths or not all(os.path.isfile(path) for path in paths):
+        if not documents_store.load_tables(connection, file_id):
             skipped.append({"id": file_id, "filename": row.get("filename"),
                             "reason": "нет сохранённых данных"})
             continue
@@ -549,7 +530,7 @@ def collect_kit_rows(
             group["kit_id"] = row.get("kit_id")
         group["file_ids"].append(int(file_id))
         group["ids_by_type"].setdefault(row["doc_type"], []).append(int(file_id))
-        for item in list_rows(row):
+        for item in list_rows(connection, row):
             group["by_type"].setdefault(row["doc_type"], []).append(item)
     return list(groups.values()), skipped
 
@@ -602,7 +583,7 @@ def build_queries(
     В книгу типа попадают документы всех выбранных комплектов. В режиме
     `MODE_VOR_SO` из ВОР и СО выбранных файлов собирается одна общая книга.
 
-    Файлы других типов, без CSV или с удалённым CSV пропускаются и попадают в
+    Файлы других типов и файлы без сохранённых данных пропускаются и попадают в
     `skipped` с причиной.
     """
     templates = templates or TEMPLATES
@@ -619,14 +600,12 @@ def build_queries(
             reason = None
             if row.get("doc_type") not in templates:
                 reason = "нет шаблона для типа «%s»" % (row.get("doc_type") or "не определён")
-            elif not _csv_list(row.get("csv_path")):
+            elif not documents_store.load_tables(connection, file_id):
                 reason = "у файла нет сохранённых данных (сначала «Сохранить»)"
-            elif not all(os.path.isfile(p) for p in _csv_list(row.get("csv_path"))):
-                reason = "файл данных не найден на диске"
             if reason:
                 skipped.append({"id": file_id, "filename": row.get("filename"), "reason": reason})
                 continue
-            for item in list_rows(row):
+            for item in list_rows(connection, row):
                 # Все документы типа — в одну книгу; комплект (шифр, изм., дата)
                 # остаётся в столбцах ШифрПроекта/НомИзмПроекта/ДатаИзм.
                 by_type.setdefault(row["doc_type"], []).append(item)
@@ -649,7 +628,7 @@ def build_queries(
 
 def _build_type_book(doc_type: str, rows: list[dict[str, Any]], templates: dict[str, dict[str, str]],
                      output: str, db_path: str | None) -> dict[str, Any]:
-    """Книга одного типа документа из его шаблона: список CSV и (если есть) справочник колонок."""
+    """Книга одного типа документа из его шаблона: список файлов и (если есть) справочник колонок."""
     spec = templates[doc_type]
     kit_keys = list(dict.fromkeys(r["kit_key"] for r in rows))
     reference, unresolved = None, []
@@ -676,7 +655,7 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
     vor_rows, so_rows = by_type.get(VOR, []), by_type.get(SPEC, [])
     missing = [name for name, rows in (("ВОР", vor_rows), ("СО", so_rows)) if not rows]
     if missing:
-        raise QueryBuildError("Для книги ВОР+СО ВОР+СО нужны выбранные файлы с CSV обоих типов; нет: " + ", ".join(missing))
+        raise QueryBuildError("Для книги ВОР+СО нужны выбранные файлы с данными обоих типов; нет: " + ", ".join(missing))
     paths = {doc_type: os.path.join(out_dir, f"{doc_type}_{stamp}.xlsx") for doc_type in (VOR, SPEC)}
     vor_book = _build_type_book(VOR, vor_rows, templates, paths[VOR], db_path)
     so_book = _build_type_book(SPEC, so_rows, templates, paths[SPEC], db_path)
@@ -794,14 +773,14 @@ def find_ambiguous_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def _reference_for(spec: dict[str, str], doc_type: str, rows: list[dict[str, Any]],
                    db_path: str | None) -> tuple[dict[str, Any], list[str]]:
-    """Варианты шапки для справочника колонок по CSV из списка."""
+    """Варианты шапки для справочника колонок по таблицам документов из списка."""
     template_roles = _template_roles(spec)
-    paths = list(dict.fromkeys(r["csv_path"] for r in rows))
+    file_ids = list(dict.fromkeys(r["file_id"] for r in rows))
     connection = database.init_db(db_path)
     try:
         extra = [r for r in header_dictionary.user_roles(connection) if r not in template_roles]
         variants, unresolved = collect_variants(
-            connection, paths, template_roles + extra, ROLE_ALIASES.get(doc_type))
+            connection, file_ids, template_roles + extra, ROLE_ALIASES.get(doc_type))
     finally:
         connection.close()
     return {"sheet": spec["ref_sheet"], "table": spec["ref_table"], "variants": variants,

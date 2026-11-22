@@ -62,11 +62,6 @@ def _add(db, tmp_path, name, doc_type, roles, rows):
                 for number, row in enumerate(rows, 1)
             ],
         }])
-        # CSV — только путь для списка книги (этап 4 ещё не убрал его из пайплайна).
-        csv = tmp_path / f"h_{file_id}_table_1.csv"
-        csv.write_text(";".join(roles) + "\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv), file_id))
-        connection.commit()
         return file_id
     finally:
         connection.close()

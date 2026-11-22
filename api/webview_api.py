@@ -143,9 +143,6 @@ class Api:
     def restore_files(self, file_ids) -> dict[str, Any]:
         return controller.restore_files(file_ids)
 
-    def open_csv(self, file_id) -> dict[str, Any]:
-        return controller.open_csv(file_id)
-
     def open_document(self, path) -> dict[str, Any]:
         return controller.open_document(path)
 

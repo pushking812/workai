@@ -109,7 +109,6 @@ def _meta(connection: Any, document: dict[str, Any], kit: dict[str, Any] | None,
     add("Обработка", "Схема шапки", document.get("schema_hash"))
     add("Обработка", "Таблиц", len(tables))
     add("Обработка", "Строк", sum(table.get("rows_count") or 0 for table in tables))
-    add("Обработка", "Временный CSV", document.get("csv_path"))
     add("Обработка", "Ошибка обработки", document.get("error_message"))
 
     if schema:

@@ -1,4 +1,4 @@
-"""Парсер DOCX: извлечение таблиц, сборка шапки и экспорт в CSV (Этап 1.3).
+"""Парсер DOCX: извлечение таблиц и сборка шапки (Этап 1.3).
 
 Особенности реальных ВОР:
 * шапка бывает многострочной, внутри одной ячейки заголовок разбит на
@@ -10,8 +10,6 @@
 
 from __future__ import annotations
 
-import csv
-import os
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -255,27 +253,3 @@ def extract_headers(table: list[list[str]]) -> tuple[list[str], int]:
     """
     scan = scan_headers(table)
     return [join_levels(scan, index) for index in range(scan.width)], scan.data_start
-
-
-def save_table_to_csv(
-    table_data: list[list[str]],
-    output_path: str,
-    headers: list[str] | None = None,
-    data_start: int | None = None,
-) -> str:
-    """Сохраняет таблицу в CSV в кодировке utf-8-sig (для Excel)."""
-    parent = os.path.dirname(os.path.abspath(output_path))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-
-    rows = table_data
-    if data_start is not None:
-        rows = table_data[data_start:]
-
-    with open(output_path, "w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.writer(file, delimiter=";")
-        if headers is not None:
-            writer.writerow(headers)
-        for row in rows:
-            writer.writerow(row)
-    return output_path

@@ -31,9 +31,6 @@ def _document(tmp_path):
          "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
         status="SAVED",
     )
-    csv_path = str(tmp_path / "31b3910abb811d07_table_1.csv")
-    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (csv_path, file_id))
-    connection.commit()
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
@@ -84,7 +81,7 @@ def test_vor_identity_and_roles_from_db(tmp_path):
     # заголовок раздела удалён, пустая строка не занимает номер: остались три строки данных
     assert len(rows) == 3
     first = dict(zip(header, rows[0]))
-    assert first["ИдСтроки"] == "31b3910abb811d07_table_1.csv|2"
+    assert first["ИдСтроки"] == f"{file_id}_table_1|2"
     assert first["ШифрПроекта"] == "ЕСТ-ПМ-80825-Р-1-АПС"
     assert first["НомИзмПроекта"] == 1
     assert first["ДатаИзм"] == 46162  # 2026-05-20 серийным номером Excel
@@ -96,7 +93,7 @@ def test_vor_identity_and_roles_from_db(tmp_path):
     assert (first["КолВо"], first["ЕдИзм"], first["ДопКолВО"]) == (1, "шт.", "")
     second = dict(zip(header, rows[1]))
     assert (second["NПП"], second["Строка"]) == ("2", 3)  # пустая строка номер не занимает
-    assert second["ИдСтроки"] == "31b3910abb811d07_table_1.csv|3"
+    assert second["ИдСтроки"] == f"{file_id}_table_1|3"
     assert second["Раздел"] == "Оборудование"
     third = dict(zip(header, rows[2]))
     assert (third["NПП"], third["Строка"]) == ("3", 4)
@@ -232,9 +229,6 @@ def test_numbering_row_is_dropped_like_pq(tmp_path):
          "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
         status="SAVED",
     )
-    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
-                       (str(tmp_path / "b_table_1.csv"), file_id))
-    connection.commit()
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
@@ -254,7 +248,7 @@ def test_numbering_row_is_dropped_like_pq(tmp_path):
     assert len(rows) == 1  # нумерация граф и заголовок раздела в данные не идут
     first = dict(zip(header, rows[0]))
     assert first["NПП"] == "4"
-    assert (first["Строка"], first["ИдСтроки"]) == (2, "b_table_1.csv|2")
+    assert (first["Строка"], first["ИдСтроки"]) == (2, f"{file_id}_table_1|2")
     assert first["Раздел"] == "Оборудование"
 
 
@@ -318,9 +312,6 @@ def test_vor_sheets_and_spec_numbers_from_references(tmp_path):
          "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
         status="SAVED",
     )
-    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
-                       (str(tmp_path / "c_table_1.csv"), file_id))
-    connection.commit()
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
@@ -369,9 +360,6 @@ def test_vor_warning_column_only_when_needed(tmp_path):
              "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
             status="SAVED",
         )
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
-                           (str(tmp_path / (letter + "_table_1.csv")), file_id))
-        connection.commit()
         documents_store.save_document_tables(connection, file_id, [{
             "table_no": 1,
             "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
@@ -497,9 +485,6 @@ def test_so_build_skips_section_rows(tmp_path):
          "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
         status="SAVED",
     )
-    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
-                       (str(tmp_path / "f_table_1.csv"), file_id))
-    connection.commit()
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": ["Поз.", "Наименование и техническая характеристика",
@@ -560,9 +545,6 @@ def _so_document(tmp_path, rows, db_name="fold.db"):
          "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
         status="SAVED",
     )
-    connection.execute("UPDATE files SET csv_path = ? WHERE id = ?",
-                       (str(tmp_path / "99999999_table_1.csv"), file_id))
-    connection.commit()
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": SO_HEADERS,
@@ -652,7 +634,7 @@ def test_so_fold_key_ignores_row_fields():
 
     folded = so_table.fold_repeats(header, [
         row(),
-        row(ИдСтроки="b_table_1.csv|2", Строка=2, КолВо="2", РазделНПП="7"),
+        row(ИдСтроки="12_table_1|2", Строка=2, КолВо="2", РазделНПП="7"),
     ])
     assert len(folded) == 1
     assert (folded[0][header.index("Строка")], folded[0][header.index("КолВо")]) == (1, "3")

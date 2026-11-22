@@ -99,7 +99,7 @@ function dirName(path) {
 function effectiveStatus(row, hit) {
   if (row.status === "HIDDEN") return "HIDDEN";
   if (row.status === "SAVED") {
-    if (row.has_data || row.csv_path) return "SAVED_CSV";
+    if (row.has_data) return "SAVED_CSV";
     if (hit && (hit.ui_status === "FOUND" || hit.ui_status === "VARIANTS")) return hit.ui_status;
   }
   return row.status;
@@ -997,7 +997,7 @@ async function openDocument(row) {
 }
 
 async function openCsv(row) {
-  if (!row.has_data && !row.csv_path) {
+  if (!row.has_data) {
     setStatus("У файла нет сохранённых данных", null);
     return;
   }
@@ -1022,7 +1022,7 @@ async function onClearDb() {
   state.selected.clear();
   state.hiddenMode = false;
   await refresh();
-  setStatus(`База очищена: записей ${result.records}, CSV ${result.csv_deleted}`, null);
+  setStatus(`База очищена: записей ${result.records}`, null);
 }
 
 // ---------- Комплекты поиска и типы документов (настройки) ----------

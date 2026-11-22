@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import (database, doc_types, documents_import, documents_store, excel_refresh, exports,
+from core import (database, doc_types, documents_store, excel_refresh,
                   header_dictionary, kits, query_builder, reference_exchange, reference_store,
                   report_merge)
 from core.statuses import FileStatus
@@ -253,7 +253,6 @@ class Controller:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
         if mode is None:
             mode = self._auto_mode(file_ids)
-        self._ensure_csv(file_ids)
         try:
             result = query_builder.build_queries(file_ids, self.db_path, mode=mode)
         except query_builder.QueryBuildError as exc:
@@ -294,7 +293,6 @@ class Controller:
         """
         if not file_ids:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
-        self._ensure_csv(file_ids)
         connection = database.init_db(self.db_path)
         try:
             groups, skipped = query_builder.collect_kit_rows(connection, file_ids)
@@ -472,22 +470,6 @@ class Controller:
                         )
             connection.commit()
             return ids
-        finally:
-            connection.close()
-
-    def _ensure_csv(self, file_ids: list[int]) -> None:
-        """CSV для книги запросов: если его нет, собирается из данных БД.
-
-        Переходное решение до этапа 4: книга тогда будет читать БД напрямую.
-        """
-        exports_dir = exports.exports_dir_for(self.db_path or database.DB_PATH, exports.EXPORTS_ROOT)
-        os.makedirs(exports_dir, exist_ok=True)
-        connection = database.init_db(self.db_path)
-        try:
-            for file_id in dict.fromkeys(int(i) for i in file_ids):
-                document = database.get_file_by_id(connection, file_id)
-                if document is not None:
-                    documents_import.ensure_csv(document, connection, exports_dir)
         finally:
             connection.close()
 
@@ -746,25 +728,6 @@ class Controller:
             connection.close()
         return {"status": "ok", "changed": changed}
 
-    def open_csv(self, file_id: int, opener=None) -> dict[str, Any]:
-        """Временное решение: двойной щелчок по сохранённому файлу открывает его CSV."""
-        opener = opener or _open_in_system
-        connection = database.init_db(self.db_path)
-        try:
-            row = database.get_file_by_id(connection, int(file_id))
-        finally:
-            connection.close()
-        joined = (row or {}).get("csv_path") or ""
-        paths = [p.strip() for p in str(joined).split(";") if p.strip()]
-        if not paths:
-            return {"status": "error", "message": "У файла нет сохранённого CSV"}
-        existing = [p for p in paths if os.path.isfile(p)]
-        if not existing:
-            return {"status": "error", "message": "CSV не найден на диске: " + paths[0]}
-        for path in existing:
-            opener(os.path.abspath(path))
-        return {"status": "ok", "opened": existing}
-
     def open_document(self, path: str, opener=None) -> dict[str, Any]:
         """Открывает исходный документ (.doc/.docx) в Word (программа по умолчанию)."""
         opener = opener or _open_in_system
@@ -777,21 +740,15 @@ class Controller:
         return {"status": "ok", "opened": path}
 
     def clear_database(self) -> dict[str, Any]:
-        """Удаляет все записи о файлах, данные документов, отчёты и старые CSV.
+        """Удаляет все записи о файлах, данные документов и отчёты.
 
         Справочник синонимов и схемы таблиц не трогаем. Во время поиска или
         обработки очистка отклоняется.
         """
         if self.search.get_status().get("running") or self.tasks.is_running():
             return {"status": "busy", "message": "Дождитесь окончания поиска и обработки"}
-        db_path = self.db_path or database.DB_PATH
-        csv_files: set[str] = set()
         connection = database.init_db(self.db_path)
         try:
-            for (joined,) in connection.execute(
-                "SELECT csv_path FROM files WHERE csv_path IS NOT NULL AND csv_path <> ''"
-            ).fetchall():
-                csv_files.update(p.strip() for p in str(joined).split(";") if p.strip())
             # Схема v9: данные документа и отчёты лежат в отдельных таблицах.
             for table in ("document_rows", "document_tables", "report_sources", "reports",
                           "links", "resolutions", "kits"):
@@ -800,19 +757,8 @@ class Controller:
             connection.commit()
         finally:
             connection.close()
-        folder = exports.exports_dir_for(db_path)
-        if os.path.isdir(folder):
-            for current, _dirs, names in os.walk(folder):
-                csv_files.update(os.path.join(current, n) for n in names if n.lower().endswith(".csv"))
-        deleted = 0
-        for path in csv_files:
-            try:
-                os.remove(path)
-                deleted += 1
-            except OSError:
-                pass
         self.registrar.clear()
-        return {"status": "ok", "records": removed, "csv_deleted": deleted}
+        return {"status": "ok", "records": removed}
 
 
 def _open_in_system(path: str) -> None:
@@ -904,10 +850,6 @@ def restore_files(file_ids) -> dict[str, Any]:
 
 def clear_database() -> dict[str, Any]:
     return get_controller().clear_database()
-
-
-def open_csv(file_id) -> dict[str, Any]:
-    return get_controller().open_csv(file_id)
 
 
 def open_document(path) -> dict[str, Any]:

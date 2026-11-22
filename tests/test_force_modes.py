@@ -31,7 +31,7 @@ def _tables(rows: int = 1) -> list[dict]:
 
 
 def _saver(calls: list[int] | None = None):
-    def save(document, connection, exports_dir):
+    def save(document, connection):
         if calls is not None:
             calls.append(int(document["id"]))
         documents_store.save_document_tables(connection, document["id"], _tables())
@@ -66,7 +66,7 @@ def _add(db, name, status="SAVED", doc_type="ВОР"):
 
 
 def _add_with_csv(db, tmp_path, name, doc_type="ВОР"):
-    """Документ комплекта с CSV на диске (как после «Сохранить»)."""
+    """Документ комплекта с данными таблиц в БД (как после «Сохранить»)."""
     connection = database.init_db(db)
     try:
         file_id = database.add_file(
@@ -74,10 +74,7 @@ def _add_with_csv(db, tmp_path, name, doc_type="ВОР"):
             {"doc_code": f"{KIT}.{doc_type}", "doc_type": doc_type, "revision": "0",
              "revision_date_source": "stamp", "stamp_date": "2026-09-17"},
         )
-        csv_path = tmp_path / f"{name}.csv"
-        csv_path.write_text("a;b\n1;2\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv_path), file_id))
-        connection.commit()
+        documents_store.save_document_tables(connection, file_id, _tables())
         return file_id
     finally:
         connection.close()
@@ -193,7 +190,6 @@ def test_build_reports_force_drops_stale_report(tmp_path, monkeypatch):
         connection.close()
 
     monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path))
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
 
     # Без force: старый отчёт на неполный набор источников остаётся, новый добавляется.
     first_run = ctl.build_reports([first, second], refresher=lambda paths: {"status": "ok"})
@@ -231,7 +227,6 @@ def test_force_keeps_report_of_unselected_document(tmp_path, monkeypatch):
         connection.close()
 
     monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path))
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
     result = ctl.build_reports([first], force=True, refresher=lambda paths: {"status": "ok"})
     assert result["status"] == "ok"
 

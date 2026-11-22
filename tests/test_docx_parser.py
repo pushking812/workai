@@ -1,18 +1,15 @@
-"""Парсер таблиц DOCX, шапки и CSV (Этап 1, пп. 8–10, 12)."""
+"""Парсер таблиц DOCX и шапки (Этап 1, пп. 8–10, 12)."""
 
 from __future__ import annotations
 
-import csv
-
 import pytest
 
-from core import database
+from core import database, documents_store
 from core.parsers.docx_parser import (
     clean_cell_text,
     extract_headers,
     extract_tables_from_docx,
     is_numbering_row,
-    save_table_to_csv,
 )
 
 
@@ -160,22 +157,7 @@ def test_extract_headers_empty_table():
     assert extract_headers([]) == ([], 0)
 
 
-# --- CSV -------------------------------------------------------------------
-
-
-def test_save_table_to_csv_utf8_sig(tmp_path):
-    table = [["№", "Наименование"], ["1", "Кабель; «КВВГ»"], ["2", "Труба"]]
-    target = tmp_path / "out" / "t.csv"
-    headers, start = extract_headers(table)
-    save_table_to_csv(table, str(target), headers=headers, data_start=start)
-
-    raw = target.read_bytes()
-    assert raw.startswith(b"\xef\xbb\xbf")
-    with open(target, encoding="utf-8-sig", newline="") as file:
-        rows = list(csv.reader(file, delimiter=";"))
-    assert rows[0] == ["№", "Наименование"]
-    assert rows[1] == ["1", "Кабель; «КВВГ»"]
-    assert len(rows) == 3
+# --- Разбор папки ----------------------------------------------------------
 
 
 # --- Интеграция ------------------------------------------------------------
@@ -246,35 +228,31 @@ def test_extract_tables_from_generated_docx(tmp_path):
     assert tables[0][2][1] == "Камера видеонаблюдения"
 
 
-def test_process_folder_saves_record_and_csv(tmp_path, monkeypatch):
+def test_process_folder_saves_record_and_tables(tmp_path, monkeypatch):
     from scripts import process_folder as pf
 
     folder = tmp_path / "docs"
     folder.mkdir()
     build_docx(str(folder / "doc.docx"))
-    monkeypatch.setattr(pf, "EXPORTS_DIR", str(tmp_path / "exports"))
     monkeypatch.setattr(pf, "CONVERTED_DIR", str(tmp_path / "converted"))
     db_path = str(tmp_path / "app.db")
 
     rows = pf.process_folder(str(folder), db_path)
     assert len(rows) == 1
     assert rows[0]["status"] == "SAVED"
+    assert (rows[0]["tables"], rows[0]["rows"]) == (1, 2)
 
     connection = database.init_db(db_path)
     try:
         records = database.list_files(connection)
+        tables = documents_store.load_tables(connection, records[0]["id"])
+        data = documents_store.load_rows(connection, tables[0]["id"])
     finally:
         connection.close()
     assert len(records) == 1
     assert records[0]["status"] == "SAVED"
-    csv_path = records[0]["csv_path"]
-    assert csv_path and csv_path.endswith(".csv")
-    with open(csv_path, "rb") as file:
-        assert file.read(3) == b"\xef\xbb\xbf"
-    with open(csv_path, encoding="utf-8-sig", newline="") as file:
-        content = list(csv.reader(file, delimiter=";"))
-    assert content[0] == ["№ п/п", "Наименование", "Кол-во"]
-    assert content[1] == ["1", "Камера видеонаблюдения", "4"]
+    assert tables[0]["headers"] == ["№ п/п", "Наименование", "Кол-во"]
+    assert data[0]["cells"] == ["1", "Камера видеонаблюдения", "4"]
 
     # Повторный запуск ничего не меняет.
     pf.process_folder(str(folder), db_path)

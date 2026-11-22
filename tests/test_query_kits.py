@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from core import database, query_builder
+from core import database, documents_store, query_builder
 
 TEMPLATE = query_builder.TEMPLATES["ВОР"]["path"]
 pytestmark = pytest.mark.skipif(not os.path.isfile(TEMPLATE), reason="нет шаблона ВОР")
@@ -23,10 +23,12 @@ def _add(db, tmp_path, rel, doc_code, revision, stamp_date, doc_type="ВОР"):
              "revision_date": "2026-06-01", "stamp_date": stamp_date,
              "revision_date_source": "stamp", "stamp_status": "OK"},
         )
-        csv = tmp_path / f"h_{file_id}_table_1.csv"
-        csv.write_text("a;b\n1;2\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv), file_id))
-        connection.commit()
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": ["a", "b"],
+            "canonical_headers": ["", ""],
+            "rows": [{"row_index": 1, "cells": ["1", "2"], "canonical": {}}],
+        }])
         return file_id
     finally:
         connection.close()

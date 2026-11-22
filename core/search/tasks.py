@@ -5,9 +5,8 @@
 или `ERROR`.
 
 Разбор (`core/documents_import.store_document`) пишет строки документа в
-`document_tables` / `document_rows`. CSV пока выгружается параллельно: книгу
-«Сформировать запросы» до этапа 4 собирает `core/query_builder` по CSV, и без
-него кнопка сломается. После этапа 4 CSV из этого места убирается.
+`document_tables` / `document_rows`; книги запросов и отчёты собираются из БД,
+промежуточных файлов разбор не создаёт.
 
 Ошибка одного файла пишется в `error_message`, поток идёт к следующему.
 Соединение SQLite открывается внутри рабочего потока.
@@ -20,34 +19,20 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from core import database, exports
+from core import database
 from core.statuses import FileStatus
 
 KIND_SAVE = "save"
 
-# saver(document, connection, exports_dir) -> {'tables', 'rows', 'csv_path'?, 'message'?}
-Saver = Callable[[dict[str, Any], Any, str], dict[str, Any]]
+# saver(document, connection) -> {'tables', 'rows', 'message'?}
+Saver = Callable[[dict[str, Any], Any], dict[str, Any]]
 
 
-def default_saver(document: dict[str, Any], connection: Any, exports_dir: str) -> dict[str, Any]:
-    """Разбор документа: данные в БД, плюс временный CSV для книги запросов."""
-    from core.doc_converter import read_doc_stamp_source
-    from core.documents_import import CONVERTED_DIR, store_document
-    from scripts.process_folder import export_tables
+def default_saver(document: dict[str, Any], connection: Any) -> dict[str, Any]:
+    """Разбор документа: данные в БД."""
+    from core.documents_import import store_document
 
-    summary = store_document(document, connection)
-    if summary.get("rows"):
-        # TODO этап 4: убрать, когда query_builder начнёт читать данные из БД.
-        source = document.get("path") or ""
-        try:
-            # `.doc` конвертируется тем же кэшем, что и разбор, иначе CSV не собрать.
-            source = read_doc_stamp_source(source, CONVERTED_DIR)
-        except OSError:
-            pass
-        summary["csv_path"] = export_tables(
-            source, document.get("hash") or "", exports_dir, connection
-        )
-    return summary
+    return store_document(document, connection)
 
 
 def _already_saved(connection: Any, document: dict[str, Any] | None) -> bool:
@@ -152,9 +137,6 @@ class TaskManager:
 
     def _worker(self) -> None:
         connection = database.init_db(self.db_path)
-        exports_dir = exports.exports_dir_for(
-            self.db_path or database.DB_PATH, exports.EXPORTS_ROOT
-        )
         try:
             while True:
                 if self._stop.is_set():
@@ -167,7 +149,7 @@ class TaskManager:
                         self._thread = None
                         return
                 try:
-                    self._save(connection, file_id, exports_dir)
+                    self._save(connection, file_id)
                 except Exception as error:  # noqa: BLE001
                     self._fail(connection, file_id, error)
                 finally:
@@ -198,14 +180,14 @@ class TaskManager:
         except Exception:  # noqa: BLE001
             pass
 
-    def _save(self, connection: Any, file_id: int, exports_dir: str) -> None:
+    def _save(self, connection: Any, file_id: int) -> None:
         from core import documents_store
 
         document = database.get_file_by_id(connection, file_id)
         if document is None:
             raise LookupError("файл не найден в базе")
         database.update_file_status(connection, file_id, FileStatus.PROCESSING.value)
-        summary = self.saver(document, connection, exports_dir) or {}
+        summary = self.saver(document, connection) or {}
         if not summary.get("rows"):
             raise ValueError(summary.get("message") or "таблицы не извлечены")
         documents_store.link_file_to_kit(connection, file_id)
@@ -213,7 +195,6 @@ class TaskManager:
             connection,
             file_id,
             FileStatus.SAVED.value,
-            summary.get("csv_path") or "",
-            summary.get("message"),
+            error_message=summary.get("message"),
         )
 

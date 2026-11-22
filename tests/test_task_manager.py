@@ -49,12 +49,12 @@ def _tables_data(rows=2):
     }]
 
 
-def _saver(rows=2, csv_path="", message=None, fail_on=None):
-    def save(document, connection, exports_dir):
+def _saver(rows=2, message=None, fail_on=None):
+    def save(document, connection):
         if fail_on and document["filename"].endswith(fail_on):
             raise RuntimeError("boom")
         documents_store.save_document_tables(connection, document["id"], _tables_data(rows))
-        return {"tables": 1, "rows": rows, "csv_path": csv_path, "message": message}
+        return {"tables": 1, "rows": rows, "message": message}
     return save
 
 
@@ -82,7 +82,7 @@ def test_save_writes_data_and_continues_after_error(tmp_path, monkeypatch):
 def test_save_without_tables_is_error(tmp_path, monkeypatch):
     db = _db(tmp_path, monkeypatch)
     file_id = _add(db, "empty")
-    manager = TaskManager(db, lambda document, connection, exports_dir: {"rows": 0})
+    manager = TaskManager(db, lambda document, connection: {"rows": 0})
     manager.save_files([file_id])
     assert manager.wait(10)
     row = _row(db, file_id)

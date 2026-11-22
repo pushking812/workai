@@ -7,7 +7,7 @@ import os
 import pytest
 
 from api.controller import Controller
-from core import database, header_dictionary, query_builder
+from core import database, documents_store, header_dictionary, query_builder
 
 TEMPLATE = query_builder.TEMPLATES["ВОР"]["path"]
 pytestmark = pytest.mark.skipif(not os.path.isfile(TEMPLATE), reason="нет шаблона ВОР")
@@ -22,10 +22,13 @@ def _file(db, tmp_path, name, header_line):
              "doc_type": "ВОР", "revision": "1", "revision_date": "2026-05-07",
              "sheet": 1, "sheets_total": 1, "stamp_status": "OK"},
         )
-        csv = tmp_path / f"h_{name}_table_1.csv"
-        csv.write_text(header_line + "\n1;2\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv), file_id))
-        connection.commit()
+        headers = header_line.split(";")
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": headers,
+            "canonical_headers": ["" for _ in headers],
+            "rows": [{"row_index": 1, "cells": ["1", "2"], "canonical": {}}],
+        }])
         return file_id
     finally:
         connection.close()

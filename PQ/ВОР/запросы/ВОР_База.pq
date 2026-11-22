@@ -12,7 +12,7 @@ let
             измНом = if Record.HasFields(_, "НомИзмПроекта") then _[НомИзмПроекта] else null,
             измДата = if Record.HasFields(_, "ДатаИзм") and _[ДатаИзм] <> null then Date.From(_[ДатаИзм]) else null,
             r = try fnReadTable(имя, таблица),
-            // Ключ строки: имя CSV (<хэш>_table_N.csv, уникально) + номер строки в нём
+            // Ключ строки: ключ таблицы документа (<ИдФайла>_table_<N>, уникален в книге) + номер строки
             Ключи = (т as table) as table =>
                 let
                     п1 = Table.AddIndexColumn(т, "NСтроки", 1, 1),

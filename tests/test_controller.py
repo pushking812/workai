@@ -29,9 +29,7 @@ def _make(tmp_path, delay=0.0):
         }
 
     registrar = FileRegistrar(db, reader)
-    tasks = TaskManager(db, saver=lambda document, connection, exports_dir: {
-        "tables": 1, "rows": 1, "csv_path": "x.csv",
-    })
+    tasks = TaskManager(db, saver=lambda document, connection: {"tables": 1, "rows": 1})
     return Controller(db, SearchManager(), tasks, registrar), db
 
 
@@ -182,26 +180,6 @@ def test_queries_mode_is_chosen_by_document_types(tmp_path, monkeypatch):
     assert seen == [query_builder.MODE_VOR_SO, query_builder.MODE_BY_TYPE]
 
 
-def test_build_queries_recreates_missing_csv(tmp_path, monkeypatch):
-    ctl, db = _make(tmp_path)
-    connection = database.init_db(db)
-    try:
-        file_id = database.add_file(connection, "i" * 64, "/x/d.docx", "d.docx", {"doc_type": "ВОР"})
-        documents_store.save_document_tables(connection, file_id, [{
-            "table_no": 1, "headers": ["№ п/п"], "canonical_headers": ["NПП"],
-            "rows": [{"row_index": 1, "row_no_original": "1", "cells": ["1"], "canonical": {"NПП": "1"}}],
-        }])
-    finally:
-        connection.close()
-    csv_dir = tmp_path / "csv"
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *args, **kwargs: str(csv_dir))
-    monkeypatch.setattr(controller.query_builder, "build_queries",
-                        lambda *args, **kwargs: {"books": [], "skipped": []})
-    ctl.build_queries([file_id], opener=lambda path: None)
-    created = list(csv_dir.glob("*.csv"))
-    assert created, "CSV должен собираться из данных БД, иначе книга запросов пропустит файл"
-
-
 def test_get_files_reports_data_counts(tmp_path):
     ctl, db = _make(tmp_path)
     connection = database.init_db(db)
@@ -219,7 +197,7 @@ def test_get_files_reports_data_counts(tmp_path):
 
 
 def _add_with_csv(db, tmp_path, kit_code, name, doc_type):
-    """Документ комплекта с CSV на диске (как после «Сохранить»)."""
+    """Документ комплекта с данными таблиц в БД (как после «Сохранить»)."""
     connection = database.init_db(db)
     try:
         file_id = database.add_file(
@@ -227,10 +205,12 @@ def _add_with_csv(db, tmp_path, kit_code, name, doc_type):
             {"doc_code": f"{kit_code}.{doc_type}", "doc_type": doc_type, "revision": "0",
              "revision_date_source": "stamp", "stamp_date": "2026-09-17"},
         )
-        csv_path = tmp_path / f"{name}.csv"
-        csv_path.write_text("a;b\n1;2\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv_path), file_id))
-        connection.commit()
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": ["a", "b"],
+            "canonical_headers": ["", ""],
+            "rows": [{"row_index": 1, "cells": ["1", "2"], "canonical": {}}],
+        }])
         return file_id
     finally:
         connection.close()
@@ -268,7 +248,6 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(controller.query_builder, "build_kit_books",
                         _fake_kit_books(tmp_path, calls))
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
 
     result = ctl.build_reports([first, first_so, second, second_so],
                                refresher=lambda paths: {"status": "ok"})
@@ -302,7 +281,6 @@ def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(controller.query_builder, "build_kit_books",
                         _fake_kit_books(tmp_path, calls))
-    monkeypatch.setattr(controller.exports, "exports_dir_for", lambda *a, **k: str(tmp_path / "csv"))
     result = ctl.build_reports([vor, cable], refresher=lambda paths: {"status": "ok"})
     assert result["status"] == "ok"
     connection = database.init_db(db)

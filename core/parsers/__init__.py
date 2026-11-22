@@ -5,7 +5,6 @@ from core.parsers.docx_parser import (
     extract_headers,
     extract_tables_from_docx,
     is_numbering_row,
-    save_table_to_csv,
 )
 from core.parsers.stamp_parser import (
     parse_doc_code,
@@ -18,7 +17,6 @@ __all__ = [
     "extract_headers",
     "extract_tables_from_docx",
     "is_numbering_row",
-    "save_table_to_csv",
     "parse_doc_code",
     "parse_revision_date",
     "parse_stamp",

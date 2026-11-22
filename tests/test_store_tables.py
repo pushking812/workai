@@ -47,37 +47,6 @@ def test_table_payload_keeps_empty_rows_and_number_issues(tmp_path):
     assert payload["rows"][2]["number_issue"] == "2)"
 
 
-def test_ensure_csv_builds_files_from_db(tmp_path):
-    from pathlib import Path
-
-    con = _con(tmp_path)
-    file_id = _file(con)
-    documents_store.save_document_tables(con, file_id, [{
-        "table_no": 1,
-        "headers": ["№ п/п", "Наименование работ"],
-        "canonical_headers": ["NПП", "НаименованиеРабот"],
-        "rows": [
-            {"row_index": 1, "row_no_original": "1", "cells": ["1", "Работа"],
-             "canonical": {"NПП": "1"}},
-            {"row_index": 2, "cells": [], "canonical": {}, "is_empty": True},
-        ],
-    }])
-    document = database.get_file_by_id(con, file_id)
-    joined = documents_import.ensure_csv(document, con, str(tmp_path / "csv"))
-
-    files = joined.split(";")
-    assert files and all(Path(path).is_file() for path in files)
-    lines = Path(files[0]).read_text(encoding="utf-8-sig").splitlines()
-    assert lines[0] == "№ п/п;Наименование работ"
-    assert lines[1] == "1;Работа"
-    assert lines[2].strip() == ""  # пустая строка сохраняется как пустая
-    assert database.get_file_by_id(con, file_id)["csv_path"] == joined
-
-    # второй вызов ничего не пересобирает: файл уже на диске
-    assert documents_import.ensure_csv(database.get_file_by_id(con, file_id), con,
-                                       str(tmp_path / "csv")) == joined
-
-
 def _patch_parser(monkeypatch, tables):
     monkeypatch.setattr(documents_import, "extract_tables_from_docx", lambda path: tables)
     monkeypatch.setattr(

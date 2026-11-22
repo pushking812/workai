@@ -40,7 +40,7 @@ def build(key, work):
             print("копия:", f.name)
     db = str(work / "x.db")
     rows = process_folder(str(docs), db_path=db, errors=[])
-    ids = [r["file_id"] for r in rows if r["status"] == "SAVED" or r["csv_path"]]
+    ids = [r["file_id"] for r in rows if r["status"] == "SAVED"]
     connection = database.init_db(db)
     try:
         groups, skipped = query_builder.collect_kit_rows(connection, ids)

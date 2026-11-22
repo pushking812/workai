@@ -8,7 +8,7 @@ import os
 import openpyxl
 import pytest
 
-from core import database, query_builder
+from core import database, documents_store, query_builder
 
 TEMPLATE = query_builder.TEMPLATES["СО"]["path"]
 VOR_TEMPLATE = query_builder.TEMPLATES["ВОР"]["path"]
@@ -34,10 +34,12 @@ def _add(db, tmp_path, rel, doc_type, headers):
              "revision_date": "2026-09-17", "stamp_date": "2026-09-17",
              "revision_date_source": "stamp", "stamp_status": "OK"},
         )
-        csv = tmp_path / f"h_{file_id}_table_1.csv"
-        csv.write_text(";".join(headers) + "\n" + ";".join("1" for _ in headers) + "\n", encoding="utf-8-sig")
-        connection.execute("UPDATE files SET csv_path = ? WHERE id = ?", (str(csv), file_id))
-        connection.commit()
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1,
+            "headers": list(headers),
+            "canonical_headers": ["" for _ in headers],
+            "rows": [{"row_index": 1, "cells": ["1" for _ in headers], "canonical": {}}],
+        }])
         return file_id
     finally:
         connection.close()

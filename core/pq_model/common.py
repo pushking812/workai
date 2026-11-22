@@ -5,22 +5,20 @@
 и канонические роли документа. Вычисляемые поля PQ (Раздел, Проверка, КлючСО,
 ЛистыРД, NППРДСО…) добавляются в модулях типов по мере переноса шагов `.pq`.
 
-Нумерация `Строка`/`ИдСтроки` повторяет `fnReadCsv` шаблонов: пустые строки
-удаляются до нумерации (`БезПустых`), поэтому в CSV-эталоне они не занимают номер.
+Нумерация `Строка`/`ИдСтроки` повторяет `fnReadTable` шаблонов: пустые строки
+удаляются до нумерации (`БезПустых`), поэтому они не занимают номер. Ключ таблицы
+документа — `<ИдФайла>_table_<N>` (пишется в `КлючФайла` листа `ДанныеДокументов`),
+номера строк уникальны в книге.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import os
-import re
 from typing import Any
 
 from core import database, documents_store, kits
 
 IDENTITY = ("ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка")
-
-_TABLE_NO = re.compile(r"_table_(\d+)\.csv$", re.IGNORECASE)
 
 
 def excel_serial(value: Any) -> int | None:
@@ -43,20 +41,19 @@ def excel_date(value: Any) -> str:
     return (dt.date(1899, 12, 30) + dt.timedelta(days=days)).isoformat()
 
 
-def _csv_for_table(csv_path: str | None, table_no: int) -> str:
-    """Имя CSV (без папки) для таблицы документа: `<hash>_table_<N>.csv`."""
-    for path in str(csv_path or "").split(";"):
-        path = path.strip()
-        match = _TABLE_NO.search(path)
-        if path and match and int(match.group(1)) == int(table_no):
-            return os.path.basename(path)
-    return ""
+def table_key(file_id: int, table_no: int) -> str:
+    """Ключ таблицы документа для `ИдСтроки`: `<ИдФайла>_table_<N>`.
+
+    Пишется в `КлючФайла` листа `ДанныеДокументов`; запросы PQ строят из него
+    `ИдСтроки` (`КлючФайла & "|" & NСтроки`), поэтому Python обязан брать тот же ключ.
+    """
+    return "%d_table_%d" % (int(file_id), int(table_no))
 
 
 def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
     """Строки документа: идентификация + канонические роли.
 
-    Пустые строки отбрасываются до нумерации, как `БезПустых` в `fnReadCsv`, а
+    Пустые строки отбрасываются до нумерации, как `БезПустых` в `fnReadTable`, а
     первая строка таблицы, где все значения — числа (`1;3;4;5`), считается
     нумерацией граф (`ЭтоНумерация`) и тоже не попадает в данные. Поэтому
     `Строка` и `ИдСтроки` совпадают с номерами строк таблицы в книге запросов.
@@ -68,10 +65,9 @@ def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
     code = info.get("kit_code") or ""
     revision = info.get("kit_revision")
     revision_date = excel_serial(info.get("kit_date") or document.get("revision_date"))
-    csv_path = document.get("csv_path")
     rows: list[dict[str, Any]] = []
     for table in documents_store.load_tables(connection, int(file_id)):
-        csv_name = _csv_for_table(csv_path, table["table_no"])
+        key = table_key(int(file_id), table["table_no"])
         headers = list(table.get("canonical_headers") or [])
         position = 0
         first_row = True
@@ -85,7 +81,7 @@ def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
                     continue  # PQ пропускает строку нумерации граф
             position += 1
             rows.append({
-                "ИдСтроки": f"{csv_name}|{position}" if csv_name else "",
+                "ИдСтроки": f"{key}|{position}",
                 "ШифрПроекта": code,
                 "НомИзмПроекта": revision,
                 "ДатаИзм": revision_date,

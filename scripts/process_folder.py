@@ -5,7 +5,8 @@
 
 Для каждого документа папки разбирается штамп, считается SHA-256,
 определяется, новый это документ / новая версия / второй вариант, и всё
-пишется в `data/app.db`. В конце печатается таблица со всеми реквизитами
+пишется в `data/app.db` (данные таблиц — в `document_tables`/`document_rows`).
+В конце печатается таблица со всеми реквизитами
 штампа.
 Кроме TSV пишется `_report_<папка>.xlsx`; ход работы и итог - как в остальных
 скриптах (см. scripts/README.md), проблемные файлы перечислены с причиной.
@@ -20,13 +21,10 @@ import sys
 
 from core import database, exports
 from core.doc_converter import is_doc_file, read_doc_stamp_source
+from core.documents_import import store_document
 from core.hasher import process_file_entry
-from core.parsers.docx_parser import extract_tables_from_docx, save_table_to_csv
-from core.parsers.header_profiles import parse_table
-from core.parsers.numbering_fix import numbering_fixed
 from core.parsers.stamp_parser import parse_stamp
 from core.statuses import FileStatus
-from core.transformer.schema_analyzer import analyze_and_save_schema
 
 CONVERTED_DIR = os.path.join("data", "converted")
 EXPORTS_DIR = os.path.join("data", "exports")
@@ -46,56 +44,8 @@ def collect_documents(folder: str) -> list[str]:
     return sorted(paths, key=lambda path: os.path.basename(path).lower())
 
 
-def export_tables(
-    source_path: str, file_hash: str, exports_dir: str, connection=None
-) -> str:
-    """Сохраняет таблицы документа в CSV и возвращает пути через `;`.
-
-    С `connection` схема первой таблицы с заголовками пишется в БД
-    (`files.schema_hash` у файла одна, по главной таблице документа).
-    """
-    paths: list[str] = []
-    schema_done = False
-    first_headers: list | None = None
-    first_parsed = None
-    try:
-        with numbering_fixed(source_path) as readable_path:
-            tables = extract_tables_from_docx(readable_path)
-    except Exception:  # noqa: BLE001
-        return ""
-    for index, table in enumerate(tables, start=1):
-        if not table:
-            continue
-        parsed = parse_table(table, like=first_parsed)
-        if any(parsed.headers):
-            if first_headers is None:
-                first_headers = list(parsed.headers)
-                first_parsed = parsed
-            elif list(parsed.headers) != first_headers:
-                # Следующая таблица с другой шапкой не обрабатывается.
-                continue
-        if connection is not None and not schema_done and any(parsed.headers):
-            analyze_and_save_schema(connection, parsed.headers, file_hash)
-            if parsed.stage_codes:
-                # Шифры П/Р из шапки СВОР уходят в метаданные файла.
-                database.update_file_meta(
-                    connection, file_hash, {"stage_codes": parsed.stage_codes}
-                )
-            schema_done = True
-        if connection is not None and parsed.number_issues:
-            # Скобка в `№ п/п` — сбой разбора: файл помечается как проблемный.
-            database.update_file_meta(
-                connection, file_hash, {"number_issues": parsed.number_issues[:20]}
-            )
-        target = os.path.join(exports_dir, "%s_table_%d.csv" % (file_hash[:16], index))
-        # Таблица-продолжение без шапки: пустую строку заголовков не пишем.
-        csv_headers = parsed.headers if any(parsed.headers) else None
-        paths.append(save_table_to_csv(parsed.rows, target, headers=csv_headers))
-    return ";".join(paths)
-
-
-def _process_one(path: str, connection, exports_dir: str) -> dict:
-    """Один документ: штамп, хэш/версия, запись в БД, CSV. Возвращает строку отчёта."""
+def _process_one(path: str, connection) -> dict:
+    """Один документ: штамп, хэш/версия, запись в БД и данные таблиц."""
     stamp_path = read_doc_stamp_source(path, CONVERTED_DIR)
     stamp = parse_stamp(stamp_path)
     if is_doc_file(path) and stamp_path == path:
@@ -103,23 +53,24 @@ def _process_one(path: str, connection, exports_dir: str) -> dict:
         stamp["stamp_status"] = "UNSUPPORTED"
     result = process_file_entry(path, connection, stamp=stamp)
 
-    csv_path = export_tables(stamp_path, result["hash"], exports_dir, connection)
     document = database.get_file_by_id(connection, result["file_id"]) or {}
-    if csv_path:
-        database.update_file_status(connection, result["file_id"], STATUS_SAVED, csv_path)
+    summary = store_document(document, connection)
+    if summary.get("rows"):
+        database.update_file_status(connection, result["file_id"], STATUS_SAVED)
     else:
         database.update_file_status(
             connection,
             result["file_id"],
             STATUS_ERROR,
-            error_message="таблицы не извлечены",
+            error_message=summary.get("message") or "таблицы не извлечены",
         )
     return {
         **stamp,
         **result,
         "file": os.path.basename(path),
-        "status": STATUS_SAVED if csv_path else STATUS_ERROR,
-        "csv_path": csv_path,
+        "status": STATUS_SAVED if summary.get("rows") else STATUS_ERROR,
+        "tables": int(summary.get("tables") or 0),
+        "rows": int(summary.get("rows") or 0),
         "variant_group": document.get("variant_group"),
         "stage_codes": json.loads(document.get("meta_json") or "{}").get("stage_codes", {}),
     }
@@ -138,7 +89,6 @@ def process_folder(
     добавляется (имя файла, причина), в строки он не попадает.
     """
     connection = database.init_db(db_path)
-    exports_dir = exports.exports_dir_for(db_path or database.DB_PATH, EXPORTS_DIR)
     rows: list[dict] = []
     try:
         documents = collect_documents(folder)
@@ -147,7 +97,7 @@ def process_folder(
                 print("[%d/%d] %s ..." % (number, len(documents), os.path.basename(path)),
                       end=" ", file=sys.stderr, flush=True)
             try:
-                row = _process_one(path, connection, exports_dir)
+                row = _process_one(path, connection)
             except Exception as error:  # noqa: BLE001
                 if errors is None:
                     raise
@@ -157,8 +107,7 @@ def process_folder(
                 continue
             rows.append(row)
             if progress:
-                csv_path = row["csv_path"]
-                print("%s, CSV: %d" % (row["result"], len(csv_path.split(";")) if csv_path else 0),
+                print("%s, таблиц: %d, строк: %d" % (row["result"], row["tables"], row["rows"]),
                       file=sys.stderr, flush=True)
     finally:
         connection.close()
@@ -180,7 +129,7 @@ HEADER = (
     "результат",
     "текущая",
     "id",
-    "csv",
+    "таблиц",
     "шифр П",
     "шифр Р",
 )
@@ -203,7 +152,7 @@ def _row_values(row: dict) -> tuple:
         row["result"],
         row["is_current"],
         row["file_id"],
-        len(row["csv_path"].split(";")) if row["csv_path"] else 0,
+        row["tables"],
         (row.get("stage_codes") or {}).get("П", "-"),
         (row.get("stage_codes") or {}).get("Р", "-"),
     )
@@ -243,79 +192,15 @@ def write_report_xlsx(rows: list[dict], problems: list, path: str) -> str:
     return write_workbook(path, [sheet])
 
 
-def run_maintenance(args: argparse.Namespace, db_path: str) -> int:
-    """--prune и --drop-db: обслуживание связки «БД -> папка CSV»."""
-    if not os.path.isfile(db_path):
-        print("нет БД: " + db_path, file=sys.stderr)
-        return 2
-    if args.prune and args.drop_db:
-        print("--prune и --drop-db вместе не используются", file=sys.stderr)
-        return 2
-
-    if args.prune:
-        result = exports.prune_exports(db_path, EXPORTS_DIR, apply=args.apply)
-        print("Папка CSV: %s (в БД ссылок: %d)" % (result["folder"], result["referenced"]))
-        print("Сироты (CSV без записи в БД): %d" % len(result["orphans"]))
-        for path in result["orphans"]:
-            print("  " + path)
-        print("Битые ссылки (CSV в БД есть, файла нет): %d" % len(result["missing"]))
-        for file_id, path in result["missing"]:
-            print("  id %d: %s" % (file_id, path))
-        if result["outside"]:
-            print("CSV этой БД вне её папки (старая общая папка): %d" % len(result["outside"]))
-        if result["legacy"]:
-            print("CSV в корне %s, не нужные ни одной БД рядом: %d" % (EXPORTS_DIR, len(result["legacy"])))
-        if args.apply:
-            if result["legacy_moved"]:
-                print("Остатки старой общей папки перенесены в %s: %d"
-                      % (os.path.join(EXPORTS_DIR, exports.LEGACY_DIR), result["legacy_moved"]))
-            copies = sum(1 for _, _, a in result["migrated"] if a == "copy")
-            print("Перенесено в папку БД: %d (из них скопировано, т.к. нужны другой БД: %d)"
-                  % (len(result["migrated"]), copies))
-            print("Перенесено в _orphans: %d" % len(result["moved"]))
-        elif result["orphans"] or result["outside"] or result["legacy"]:
-            print("Ничего не перенесено; для переноса добавьте --apply")
-        return 0
-
-    result = exports.drop_database(
-        db_path, EXPORTS_DIR, archive=not args.no_archive, dry_run=args.dry_run
-    )
-    prefix = "[пробный запуск] " if args.dry_run else ""
-    action = "в архив" if result["archive_dir"] else "удалено"
-    print("%sCSV из БД %s: %d" % (prefix, action, len(result["csv_done"])))
-    print("%sПрочие файлы папки %s: %d" % (prefix, action, len(result["leftovers"])))
-    if result["csv_missing"]:
-        print("%sCSV из БД уже нет на диске: %d" % (prefix, len(result["csv_missing"])))
-    if result["csv_foreign"]:
-        print("%sНе тронуты CSV вне папки этой БД (могут быть нужны другим базам): %d"
-              % (prefix, len(result["csv_foreign"])))
-    print("%sБД %s: %s" % (prefix, action, ", ".join(result["db"]) or "-"))
-    if result["archive_dir"] and not args.dry_run:
-        print("Архив: " + result["archive_dir"])
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Разбор штампов папки в БД")
     parser.add_argument("folder", nargs="?", default="ВОР", help="папка с документами")
     parser.add_argument("--db", default=None, help="путь к файлу БД")
     parser.add_argument("--verbose", action="store_true",
                         help="напечатать таблицу реквизитов штампа в stdout")
-    parser.add_argument("--prune", action="store_true",
-                        help="сверить БД и её папку CSV, показать сирот и битые ссылки (папка не обрабатывается)")
-    parser.add_argument("--apply", action="store_true",
-                        help="вместе с --prune: перенести сирот в _orphans/")
-    parser.add_argument("--drop-db", action="store_true",
-                        help="удалить БД: сначала её CSV, потом сам файл БД (по умолчанию — в архив data/archive)")
-    parser.add_argument("--no-archive", action="store_true",
-                        help="вместе с --drop-db: удалить насовсем, без архива")
-    parser.add_argument("--dry-run", action="store_true",
-                        help="вместе с --drop-db: только показать, что будет сделано")
     args = parser.parse_args(argv)
 
     db_path = args.db or database.DB_PATH
-    if args.prune or args.drop_db:
-        return run_maintenance(args, db_path)
 
     if not os.path.isdir(args.folder):
         print("нет папки: " + args.folder, file=sys.stderr)
@@ -326,7 +211,7 @@ def main(argv: list[str] | None = None) -> int:
     print("Папка к обработке:\n  %s (файлов: %d)" % (args.folder, len(collect_documents(args.folder))),
           file=sys.stderr)
     print("БД: %s" % os.path.abspath(db_path), file=sys.stderr)
-    print("Папка результата (CSV и отчёты): %s" % os.path.abspath(exports_dir), file=sys.stderr, flush=True)
+    print("Папка результата (отчёты): %s" % os.path.abspath(exports_dir), file=sys.stderr, flush=True)
 
     failed: list[tuple[str, str]] = []
     rows = process_folder(args.folder, args.db, progress=True, errors=failed)
@@ -348,7 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     total = len(rows) + len(failed)
     print("Файлов: %d (%s)" % (len(rows), ", ".join("%s: %d" % item for item in sorted(counts.items()))))
     print("Обработано: %d из %d" % (len(rows) - sum(1 for r in rows if r["status"] == STATUS_ERROR), total))
-    print("CSV: %s" % exports_dir)
+    print("Папка отчётов: %s" % exports_dir)
     print("Отчёт по штампам: %s" % report_path)
     print("Отчёт по штампам (xlsx): %s" % xlsx_result)
     if errors:

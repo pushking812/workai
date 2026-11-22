@@ -94,6 +94,42 @@ def test_pivot_script_is_in_scripts():
     assert os.path.basename(excel_refresh.PIVOT_SCRIPT) == "refresh_pivots.ps1"
 
 
+def test_refresh_merged_pivots_maps_exit_codes(tmp_path, monkeypatch):
+    """Сводная объединённой книги: 0 — ok, 2 — Excel занят, иначе error."""
+    from core import excel_refresh
+
+    script = tmp_path / "merged_pivot.ps1"
+    script.write_text("# stub", encoding="utf-8")
+    monkeypatch.setattr(excel_refresh, "MERGED_PIVOT_SCRIPT", str(script))
+    answer = {"code": 0}
+
+    class Done:
+        def __init__(self, code):
+            self.returncode = code
+            self.stdout = "OK ВОР+СО_1.xlsx merged pivot built in 4.1 s\n"
+            self.stderr = ""
+
+    monkeypatch.setattr(excel_refresh.subprocess, "run", lambda args, **kwargs: Done(answer["code"]))
+    for code, status in ((0, "ok"), (2, "busy"), (1, "error")):
+        answer["code"] = code
+        assert excel_refresh.refresh_merged_pivots(["a.xlsx"])["status"] == status
+
+
+def test_refresh_merged_pivots_unavailable_without_script(tmp_path, monkeypatch):
+    from core import excel_refresh
+
+    monkeypatch.setattr(excel_refresh, "MERGED_PIVOT_SCRIPT", str(tmp_path / "нет.ps1"))
+    assert excel_refresh.refresh_merged_pivots(["a.xlsx"])["status"] == "unavailable"
+
+
+def test_merged_pivot_script_is_in_scripts():
+    """Скрипт сводной объединённой книги лежит рядом с `refresh_pivots.ps1`."""
+    from core import excel_refresh
+
+    assert os.path.isfile(excel_refresh.MERGED_PIVOT_SCRIPT)
+    assert os.path.basename(excel_refresh.MERGED_PIVOT_SCRIPT) == "merged_pivot.ps1"
+
+
 def test_make_reconcile_report_requires_books(tmp_path):
     """Скрипт сверки остаётся dev-утилитой: кнопки в окне больше нет."""
     from core import excel_refresh

@@ -31,18 +31,13 @@ def refresh_books(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
 PIVOT_SCRIPT = os.path.join(os.path.dirname(SCRIPT), "refresh_pivots.ps1")
 
 
-def refresh_pivots(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
-    """Обновляет в книгах только модель данных и кэш сводной (`scripts/refresh_pivots.ps1`).
-
-    Строки листов уже посчитаны Python (паритет с PQ сверен), поэтому пересчитывать
-    query-таблицы не нужно: Excel нужен лишь для кэша сводной, который живёт в движке
-    модели. `status`: ok, busy (открыт Excel пользователя), error, unavailable.
-    """
-    if sys.platform != "win32" or not os.path.isfile(PIVOT_SCRIPT):
+def _run_refresh(script: str, paths: list[str], timeout_sec: int) -> dict[str, Any]:
+    """Запуск скрипта обновления книг: код 0 — ok, 2 — Excel занят, иначе error."""
+    if sys.platform != "win32" or not os.path.isfile(script):
         return {"status": "unavailable", "log": ""}
     try:
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", PIVOT_SCRIPT,
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script,
              "-Books", "|".join(os.path.abspath(p) for p in paths), "-TimeoutSec", str(timeout_sec)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=timeout_sec + 60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -51,6 +46,29 @@ def refresh_pivots(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
     log = (proc.stdout or "").strip()
     status = {0: "ok", 2: "busy"}.get(proc.returncode, "error")
     return {"status": status, "log": log or (proc.stderr or "").strip()}
+
+
+def refresh_pivots(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
+    """Обновляет в книгах только модель данных и кэш сводной (`scripts/refresh_pivots.ps1`).
+
+    Строки листов уже посчитаны Python (паритет с PQ сверен), поэтому пересчитывать
+    query-таблицы не нужно: Excel нужен лишь для кэша сводной, который живёт в движке
+    модели. `status`: ok, busy (открыт Excel пользователя), error, unavailable.
+    """
+    return _run_refresh(PIVOT_SCRIPT, paths, timeout_sec)
+
+
+MERGED_PIVOT_SCRIPT = os.path.join(os.path.dirname(SCRIPT), "merged_pivot.ps1")
+
+
+def refresh_merged_pivots(paths: list[str], timeout_sec: int = 900) -> dict[str, Any]:
+    """Строит модель данных и сводную объединённой книги (`scripts/merged_pivot.ps1`).
+
+    Лист `Данные` объединённой книги `ВОР+СО` — таблица связи, которую пишет Python;
+    DAX-меры и пивот без Excel не собрать (`docs/rework.md` п. 3.1).
+    `status`: ok, busy (открыт Excel пользователя), error, unavailable.
+    """
+    return _run_refresh(MERGED_PIVOT_SCRIPT, paths, timeout_sec)
 
 
 RECONCILE_SCRIPT = os.path.join(os.path.dirname(SCRIPT), "make_reconcile.py")

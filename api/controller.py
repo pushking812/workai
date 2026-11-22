@@ -16,8 +16,8 @@ from collections.abc import Iterable
 from typing import Any
 
 from core import (database, doc_types, documents_store, excel_refresh,
-                  header_dictionary, kits, query_builder, reference_exchange, reference_store,
-                  report_merge)
+                  header_dictionary, kit_report, kit_rows, kits, query_builder,
+                  reference_exchange, reference_store, report_merge)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -287,8 +287,10 @@ class Controller:
         Уже сформированные отчёты пропускаются (если не `force`), книги не
         открываются — открытие по ссылке в дереве (ТЗ п. 1.4).
 
-        Excel не участвует: листы-результаты и сводную считает Python
-        (`core/pq_model`, `core/pivot`), модель данных из книги снимается.
+        Excel и шаблоны Power Query не участвуют: книги собирает Python с нуля
+        (`core.kit_report`), поэтому запросов, соединений и M-кода в отчётах нет.
+        Отчёты прежней сборки (копии шаблонов) считаются неготовыми и
+        пересобираются сами (`_plan_reports_ready`).
 
         `force` — лёгкий force-режим: отчёты пересобираются из данных БД,
         устаревшие записи по этим документам удаляются.
@@ -297,7 +299,7 @@ class Controller:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
         connection = database.init_db(self.db_path)
         try:
-            groups, skipped = query_builder.collect_kit_rows(connection, file_ids)
+            groups, skipped = kit_rows.collect_groups(connection, file_ids)
         finally:
             connection.close()
         if not groups:
@@ -319,8 +321,8 @@ class Controller:
                     "skipped_existing": skipped_existing, "reused": True}
 
         try:
-            books = query_builder.build_kit_books(pending, db_path=self.db_path)
-        except query_builder.QueryBuildError as exc:
+            books = kit_report.build_kit_reports(pending, db_path=self.db_path)
+        except kit_report.KitReportError as exc:
             return {"status": "error", "message": str(exc), "skipped": skipped}
         if not books:
             return {"status": "error", "books": [], "skipped": skipped,
@@ -340,13 +342,18 @@ class Controller:
              "source_document_ids": sorted(group["ids_by_type"].get(doc_type, []))}
             for doc_type in types
         ]
-        if query_builder.VOR in types and query_builder.SPEC in types:
-            plan.append({"report_type": "ВОР+СО", "kit_id": group.get("kit_id"),
+        if doc_types.VOR in types and doc_types.SPEC in types:
+            plan.append({"report_type": kit_rows.LINKED_TYPE, "kit_id": group.get("kit_id"),
                          "source_document_ids": sorted(group["file_ids"])})
         return [item for item in plan if item["source_document_ids"]]
 
     def _plan_reports_ready(self, plan: list[dict[str, Any]]) -> bool:
-        """Все отчёты комплекта уже в БД, и файлы на диске существуют."""
+        """Все отчёты комплекта уже в БД, и файлы на диске — книги Python-сборки.
+
+        Книги прежней сборки (копии шаблонов Power Query) готовыми не считаются:
+        их пересобирает `core.kit_report`, иначе после обновления в дереве
+        остались бы старые книги с запросами.
+        """
         if not plan:
             return False
         connection = database.init_db(self.db_path)
@@ -357,6 +364,8 @@ class Controller:
                 )
                 path = (report or {}).get("file_path") or ""
                 if not report or not path or not os.path.isfile(path):
+                    return False
+                if not kit_report.is_python_book(path):
                     return False
             return True
         finally:

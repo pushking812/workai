@@ -216,6 +216,18 @@ def _add_with_csv(db, tmp_path, kit_code, name, doc_type):
         connection.close()
 
 
+def _fake_book(path):
+    """Минимальная книга Python-сборки: по ней `_plan_reports_ready` считает отчёт готовым."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active.title = "Метаданные"
+    book.create_sheet("Данные")
+    book.create_sheet("Ошибки")
+    book.save(path)
+    book.close()
+
+
 def _fake_kit_books(tmp_path, calls):
     def fake_build(groups, **kwargs):
         books = []
@@ -227,7 +239,7 @@ def _fake_kit_books(tmp_path, calls):
             names = ["ВОР", "СО", "ВОР+СО"] if both else list(group["by_type"])
             for name in names:
                 path = folder / f"{name}.xlsx"
-                path.write_bytes(b"book")
+                _fake_book(path)
                 books.append({
                     "doc_type": name, "path": str(path), "rows": 1,
                     "kit": {"code": group["code"], "revision": group["revision"],
@@ -246,7 +258,7 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     second_so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СОУЭ", "so2.docx", "СО")
 
     calls: list[str] = []
-    monkeypatch.setattr(controller.query_builder, "build_kit_books",
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports",
                         _fake_kit_books(tmp_path, calls))
 
     result = ctl.build_reports([first, first_so, second, second_so])
@@ -278,7 +290,7 @@ def test_build_reports_does_not_touch_excel(tmp_path, monkeypatch):
     vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
     so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so.docx", "СО")
     calls: list[str] = []
-    monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path, calls))
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports", _fake_kit_books(tmp_path, calls))
 
     def no_excel(*args, **kwargs):
         raise AssertionError("Excel в сборке отчётов не участвует")
@@ -293,12 +305,12 @@ def test_build_reports_does_not_touch_excel(tmp_path, monkeypatch):
     assert calls == ["ЕСТ-ПМ-80825-Р-1-СДС"]
 
 
-def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
+def test_build_reports_skips_types_without_model(tmp_path, monkeypatch):
     ctl, db = _make(tmp_path)
     vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
     cable = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "kzh.docx", "КЖ")
     calls: list[str] = []
-    monkeypatch.setattr(controller.query_builder, "build_kit_books",
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports",
                         _fake_kit_books(tmp_path, calls))
     result = ctl.build_reports([vor, cable])
     assert result["status"] == "ok"
@@ -327,7 +339,7 @@ def test_build_reports_records_versions(tmp_path, monkeypatch):
                                   "date": group["date"]}})
         return books
 
-    monkeypatch.setattr(controller.query_builder, "build_kit_books", fake_build)
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports", fake_build)
     result = ctl.build_reports([vor])
     assert result["status"] == "ok"
     connection = database.init_db(db)

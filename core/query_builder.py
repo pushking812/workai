@@ -1,5 +1,10 @@
 """«Сформировать запросы»: копия шаблона Power Query с готовыми данными отчёта.
 
+Модуль — стенд сверки Python ↔ Power Query (`docs/pq_parity.md`): книга-копия
+шаблона несёт запросы, соединения и M-код, а листы-результаты заполняет модель
+Python. Продуктовые отчёты комплекта собирает `core.kit_report` — книги с нуля,
+без шаблонов и запросов; сюда он не обращается.
+
 Для типа документа есть книга-шаблон (ВОР и СО). Из неё делается копия,
 в таблицу-список (`СписокВОР` / `СписокСО` на одноимённом листе) записывается по строке
 на каждую таблицу выбранных файлов: ключ файла, метаданные штампа и сведения об
@@ -20,7 +25,8 @@ from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
-from core import database, documents_store, header_dictionary, kits, pivot, versions, workbook
+from core import (database, documents_store, header_dictionary, kit_rows, kits, pivot,
+                  versions, workbook)
 from core.doc_types import SPEC, VOR
 from core.pq_model import build as pq_build
 from core.pq_model import sheets as pq_sheets
@@ -139,12 +145,7 @@ def _col_letter(index: int) -> str:
 
 def _project_doc_code(row: dict[str, Any]) -> str:
     """Шифр без типа документа: `…-СС.ВОР` -> `…-СС` (как в шаблоне)."""
-    code = row.get("doc_code") or ""
-    doc_type = row.get("doc_type") or ""
-    suffix = "." + doc_type
-    if doc_type and code.upper().endswith(suffix.upper()):
-        code = code[: -len(suffix)]
-    return code
+    return kit_rows.project_doc_code(row)
 
 
 def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[dict[str, Any]]]:
@@ -497,60 +498,24 @@ def _add_date_style(styles_xml: str) -> tuple[str, int]:
     return workbook.add_date_style(styles_xml)
 
 
-def _safe_folder(name: Any) -> str:
-    cleaned = re.sub(r'[\\/:*?"<>|]+', "_", str(name or "")).strip(" .")
-    return cleaned or "без-шифра"
-
-
 def kit_folder_name(code: Any, revision: Any = 0, kit_date: Any = "") -> str:
     """Папка книг комплекта: `<шифр>_Изм<N>_<дата>` (ТЗ на переработку, этап 4)."""
-    try:
-        number = int(str(revision).strip() or 0)
-    except ValueError:
-        number = 0
-    parts = [_safe_folder(code or "без-шифра"), f"Изм{number}"]
-    date = str(kit_date or "")[:10]
-    if date:
-        parts.append(_safe_folder(date))
-    return "_".join(parts)
+    return kit_rows.kit_folder_name(code, revision, kit_date)
 
 
 def collect_kit_rows(
     connection: Any, file_ids: list[int], templates: dict[str, dict[str, str]] | None = None
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Выделенные документы по комплектам.
+    """Выделенные документы по комплектам (стенд: строки списков из БД).
 
     Возвращает список `{'kit_id', 'code', 'revision', 'date', 'by_type', 'ids_by_type',
     'file_ids'}` и пропуски (нет данных в БД). Типы без шаблона пропускаются молча.
+    Группировка — общая с продуктовой сборкой (`core.kit_rows.collect_groups`),
+    `by_type` дополнительно заполняется строками списков для книг стенда.
     """
     templates = templates or TEMPLATES
-    groups: dict[tuple, dict[str, Any]] = {}
-    skipped: list[dict[str, Any]] = []
-    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
-        row = database.get_file_by_id(connection, file_id)
-        if row is None:
-            continue
-        if row.get("doc_type") not in templates:
-            continue
-        if not documents_store.load_tables(connection, file_id):
-            skipped.append({"id": file_id, "filename": row.get("filename"),
-                            "reason": "нет сохранённых данных"})
-            continue
-        info = kits.kit_info(row)
-        key = (info.get("kit_code") or "", int(info.get("kit_revision") or 0),
-               str(info.get("kit_date") or ""))
-        group = groups.setdefault(key, {
-            "kit_id": row.get("kit_id"),
-            "code": key[0], "revision": key[1], "date": key[2],
-            "by_type": {}, "ids_by_type": {}, "file_ids": [],
-        })
-        if group["kit_id"] is None:
-            group["kit_id"] = row.get("kit_id")
-        group["file_ids"].append(int(file_id))
-        group["ids_by_type"].setdefault(row["doc_type"], []).append(int(file_id))
-        for item in list_rows(connection, row):
-            group["by_type"].setdefault(row["doc_type"], []).append(item)
-    return list(groups.values()), skipped
+    return kit_rows.collect_groups(connection, file_ids, supported=set(templates),
+                                   row_builder=list_rows)
 
 
 def _template_paths(types: set[str], templates: dict[str, dict[str, str]],
@@ -590,7 +555,11 @@ def build_kit_books(
     now: datetime | None = None,
     vor_so: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Книги по комплектам: папка на комплект, книги на тип и общая `ВОР+СО`."""
+    """Книги по комплектам: папка на комплект, книги на тип и общая `ВОР+СО`.
+
+    Стенд сверки с Power Query: книги — копии шаблонов с запросами и M-кодом.
+    Продуктовые отчёты комплекта (без запросов) собирает `core.kit_report`.
+    """
     templates = templates or TEMPLATES
     vor_so = vor_so or VOR_SO_TEMPLATE
     required: dict[str, str] = {}
@@ -876,28 +845,13 @@ def set_parameters(template: str, output: str, sheet: str, values: dict[str, str
             os.remove(tmp)
 
 
-def _kit_label(kit_key: tuple) -> str:
-    """Часть имени книги: шифр_Изм<N>_<дата> без символов, запрещённых в именах файлов."""
-    code, revision, date_text = kit_key
-    label = f"{code}_Изм{revision}" + (f"_{str(date_text)[:10]}" if date_text else "")
-    return re.sub(r'[\\/:*?"<>|\s]+', "_", label).strip("_") or "комплект"
-
-
 def find_ambiguous_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Файлы с одинаковой версией (шифр, номер изменения, дата изменения).
 
     По такой тройке ВОР связывается с СО; если у неё больше одного файла, связь
     неоднозначна: пользователь должен выбрать нужный файл или убрать лишний.
     """
-    groups: dict[tuple, dict[int, str]] = {}
-    for r in rows:
-        key = (r.get("project_doc_code") or "", str(r.get("revision") or ""), str(r.get("revision_date") or "")[:10])
-        groups.setdefault(key, {})[r["file_id"]] = r.get("filename") or ""
-    return [
-        {"doc_code": k[0], "revision": k[1], "revision_date": k[2],
-         "files": [{"id": i, "filename": n} for i, n in files.items()]}
-        for k, files in groups.items() if len(files) > 1
-    ]
+    return kit_rows.find_ambiguous_versions(rows)
 
 
 def _reference_for(spec: dict[str, str], doc_type: str, rows: list[dict[str, Any]],

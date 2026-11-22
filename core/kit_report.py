@@ -1,0 +1,308 @@
+"""Одиночные отчёты комплекта: книги на тип документа и общая `ВОР+СО` (ТЗ §6).
+
+Книги собираются openpyxl с нуля — шаблон Power Query не копируется, поэтому ни
+запросов, ни соединений, ни M-кода в отчёте нет. Состав и вид листов — как у
+объединённых отчётов (`core.report_merge`): `Метаданные`, `Данные`, `Ошибки`;
+у `ВОР+СО` ещё `Сводная` и листы диагностики связи `Пересечение`,
+`Только_в_СО`, `Только_в_ВОР`.
+
+`Данные` — вывод модели Python (`core.pq_model`, сверен с запросами,
+`docs/pq_parity.md`): `vor` и `so` — таблица `ФайлBinary` шаблонов, `link` —
+таблица `Связь_ВОР_СО` (34 колонки). Сводная считается по строкам связи
+(`core.pivot`), даты и числа пишутся значениями (локаль ru_RU).
+
+Книги лежат в `data/reports/kits/<шифр>_Изм<N>_<дата>/`; `data/queries` — папка
+стенда сверки (`core.query_builder`), где книги остаются копиями шаблонов.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import zipfile
+from typing import Any
+
+from core import database, kit_rows, pivot, report_book, versions
+from core.doc_types import SPEC, VOR
+from core.pq_model import build as pq_build
+
+REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
+# Имя таблицы-списка листа `Данные`: Excel не даёт таблице имя, занятое листом.
+DATA_TABLE = "ДанныеОтчета"
+# Листы диагностики связи `ВОР+СО`: лист -> вид модели -> имя таблицы-списка.
+LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
+    ("Пересечение", "crossing", "ПересечениеДанные"),
+    ("Только_в_СО", "only_so", "ТолькоВСОДанные"),
+    ("Только_в_ВОР", "only_vor", "ТолькоВВОРДанные"),
+)
+# Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
+META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
+ERRORS_HEADER = ("Документ", "Замечание")
+
+
+class KitReportError(Exception):
+    """Книгу комплекта собрать нельзя: нет документов с моделью отчёта и т. п."""
+
+
+def book_name(doc_type: str, stamp: str) -> str:
+    """Имя книги в папке комплекта: `<тип>_<штамп>.xlsx` (как у книг стенда)."""
+    return "%s_%s.xlsx" % (doc_type, stamp)
+
+
+def report_folder(root: str, group: dict[str, Any]) -> str:
+    """Папка книг комплекта: `<шифр>_Изм<N>_<дата>`."""
+    return os.path.join(root, kit_rows.kit_folder_name(
+        group.get("code"), group.get("revision"), group.get("date")))
+
+
+def kit_label(group: dict[str, Any]) -> str:
+    """Метка комплекта для листа `Метаданные`: шифр, номер изменения и дата."""
+    parts = [group.get("code") or ""]
+    if group:
+        parts.append("изм. %s" % group.get("revision"))
+        if group.get("date"):
+            parts.append(str(group["date"])[:10])
+    return ", ".join(part for part in parts if part)
+
+
+def is_python_book(path: str) -> bool:
+    """Книга собрана этим модулем: листы отчёта есть, слоя Power Query нет."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if any(name.startswith("xl/queryTables/") or name == "xl/connections.xml"
+                   for name in names):
+                return False
+            work = archive.read("xl/workbook.xml").decode("utf-8")
+    except (OSError, KeyError, zipfile.BadZipFile):
+        return False
+    return all('name="%s"' % sheet in work
+               for sheet in (report_book.SHEET_META, report_book.SHEET_DATA,
+                             report_book.SHEET_ERRORS))
+
+
+def _model(connection: Any, kind: str, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
+    """Колонки и строки таблицы модели Python (`core.pq_model.build`)."""
+    columns, rows = pq_build(kind, connection, list(file_ids))
+    return list(columns), [list(row) if not isinstance(row, dict) else
+                           [row.get(name) for name in columns] for row in rows]
+
+
+def _write_data(sheet: Any, columns: list[str], rows: list[list[Any]],
+                table: str) -> int:
+    """Лист `Данные`: шапка, значения, таблица-список и форматы; возвращает строки.
+
+    Модель отдаёт дату серийным номером Excel (как запросы PQ), а количества —
+    числами: даты пишутся датами `DD.MM.YYYY`, числа — числами. Пустой лист
+    держит одну пустую строку: таблицу из одной шапки Excel не открывает.
+    """
+    header = list(columns)
+    sheet.append(header)
+    for row in rows:
+        sheet.append([report_book.model_value(name, value)
+                      for name, value in zip(header, row)])
+    if not rows:
+        sheet.append([None] * len(header))
+    report_book.add_data_table(sheet, len(header), max(len(rows), 1), table)
+    report_book.apply_model_formats(sheet, header, max(len(rows), 1))
+    sheet.freeze_panes = "A2"
+    return len(rows)
+
+
+def _write_meta(sheet: Any, connection: Any, group: dict[str, Any], doc_type: str,
+                file_ids: list[int], path: str, created: str) -> None:
+    """Лист `Метаданные`: комплект, тип отчёта, документы-источники и файл книги."""
+    label = kit_label(group)
+    book_path = os.path.abspath(path)
+    sheet.append(list(META_HEADER))
+    for file_id in file_ids:
+        document = database.get_file_by_id(connection, int(file_id)) or {}
+        sheet.append([label, doc_type, document.get("filename") or "", book_path, created])
+
+
+def _write_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
+    """Лист `Ошибки` книг ВОР и СО: замечания по документам; возвращает число строк."""
+    rows = kit_rows.document_errors(connection, file_ids)
+    sheet.append(list(ERRORS_HEADER))
+    for row in rows:
+        sheet.append(row)
+    if not rows:
+        sheet.append(["", report_book.NO_ERRORS])
+    return len(rows)
+
+
+def _write_model_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
+    """Лист `Ошибки` книги `ВОР+СО`: диагностика связи модели (12 колонок)."""
+    columns, rows = _model(connection, "errors", file_ids)
+    sheet.append(columns)
+    for row in rows:
+        sheet.append([report_book.model_value(name, value)
+                      for name, value in zip(columns, row)])
+    if not rows:
+        sheet.append([None] * len(columns))
+    report_book.apply_model_formats(sheet, columns, max(len(rows), 1))
+    sheet.freeze_panes = "A2"
+    return len(rows)
+
+
+def _unresolved_headers(connection: Any, file_ids: list[int]) -> list[str]:
+    """Заголовки без канонической роли по документам книги (предупреждение в окне)."""
+    names: list[str] = []
+    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
+        document = database.get_file_by_id(connection, int(file_id)) or {}
+        try:
+            meta = json.loads(document.get("meta_json") or "{}")
+        except ValueError:
+            meta = {}
+        for header in meta.get("mapping_unresolved") or []:
+            if header not in names:
+                names.append(header)
+    return names
+
+
+def _book(connection: Any, group: dict[str, Any], doc_type: str, path: str, rows: int,
+          source_ids: list[int], check_ids: list[int] | None = None,
+          **extra: Any) -> dict[str, Any]:
+    """Словарь книги для `Controller` — те же ключи, что у книг стенда.
+
+    `check_ids` — документы для проверки версий и заголовков без роли (по умолчанию
+    все источники книги). У книги `ВОР+СО` источники разных типов, поэтому проверка
+    не делается: штатная пара ВОР/СО одного комплекта выглядела бы неоднозначной.
+    """
+    ids = [int(i) for i in source_ids]
+    checked = ids if check_ids is None else [int(i) for i in check_ids]
+    book = {
+        "doc_type": doc_type,
+        "path": os.path.abspath(path),
+        "kits": [{"code": group.get("code"), "revision": group.get("revision"),
+                  "date": group.get("date")}],
+        "files": len(set(ids)),
+        "rows": rows,
+        "data_rows": kit_rows.document_rows(connection, ids),
+        "unresolved_headers": _unresolved_headers(connection, checked),
+        "ambiguous_versions": kit_rows.find_ambiguous_versions(
+            kit_rows.version_rows(connection, checked)),
+        "algorithm_version": versions.algorithm_version(doc_type),
+        "template_version": versions.PYTHON_BOOK,
+        "kit_id": group.get("kit_id"),
+        "kit_folder": os.path.dirname(os.path.abspath(path)),
+        "kit": {"code": group.get("code"), "revision": group.get("revision"),
+                "date": group.get("date")},
+    }
+    book.update(extra)
+    return book
+
+
+def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
+                     path: str, created: str) -> dict[str, Any]:
+    """Книга одного типа документа: `Метаданные`, `Данные`, `Ошибки`.
+
+    Сводной у книги типа нет (ТЗ п. 6.5: сводная — у парного отчёта); суммы
+    одиночного ВОР и СО сверяются с объединённой книгой по её сводной.
+    """
+    import openpyxl
+
+    ids = [int(i) for i in group["ids_by_type"].get(doc_type) or []]
+    kind = kit_rows.MODEL_BY_TYPE[doc_type]
+    columns, rows = _model(connection, kind, ids)
+
+    book = openpyxl.Workbook()
+    meta_sheet = book.active
+    meta_sheet.title = report_book.SHEET_META
+    _write_meta(meta_sheet, connection, group, doc_type, ids, path, created)
+    data_sheet = book.create_sheet(report_book.SHEET_DATA)
+    _write_data(data_sheet, columns, rows, DATA_TABLE)
+    errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
+    errors = _write_errors(errors_sheet, connection, ids)
+    sheets = [meta_sheet, data_sheet, errors_sheet]
+    for sheet in sheets:
+        report_book.bold_header(sheet)
+    book.save(path)
+    book.close()
+    return _book(connection, group, doc_type, path, len(rows), ids,
+                 errors=errors, pivot_rows=0)
+
+
+def _build_link_book(connection: Any, group: dict[str, Any], path: str,
+                     created: str) -> dict[str, Any]:
+    """Книга `ВОР+СО`: `Метаданные`, `Данные` (связь), `Сводная` и диагностика связи.
+
+    `Данные` — таблица связи `Связь_ВОР_СО` под именем `Данные` (34 колонки),
+    сводная считается по её строкам с ключом комплекта, поэтому два комплекта
+    одного шифра не сливаются в одну ветку.
+    """
+    import openpyxl
+
+    ids = [int(i) for i in group["file_ids"]]
+    link_type = kit_rows.LINKED_TYPE
+    columns, rows = _model(connection, "link", ids)
+
+    book = openpyxl.Workbook()
+    meta_sheet = book.active
+    meta_sheet.title = report_book.SHEET_META
+    _write_meta(meta_sheet, connection, group, link_type, ids, path, created)
+    data_sheet = book.create_sheet(report_book.SHEET_DATA)
+    _write_data(data_sheet, columns, rows, DATA_TABLE)
+    pivot_sheet = book.create_sheet(report_book.SHEET_PIVOT)
+    pivot_rows = pivot.write_openpyxl_sheet(
+        pivot_sheet, pivot.build(rows, columns, key_columns=pivot.KIT_KEY))
+    sheets = [meta_sheet, data_sheet]
+    for title, kind, table in LINK_SHEETS:
+        columns_of, rows_of = _model(connection, kind, ids)
+        sheet = book.create_sheet(title)
+        _write_data(sheet, columns_of, rows_of, table)
+        sheets.append(sheet)
+    errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
+    errors = _write_model_errors(errors_sheet, connection, ids)
+    sheets.append(errors_sheet)
+    for sheet in sheets:
+        report_book.bold_header(sheet)
+    book.save(path)
+    book.close()
+    return _book(connection, group, link_type, path, len(rows), ids, check_ids=[],
+                 rows_by_type={doc_type: kit_rows.document_tables(
+                     connection, group["ids_by_type"].get(doc_type) or [])
+                     for doc_type in (VOR, SPEC)},
+                 errors=errors, pivot_rows=pivot_rows)
+
+
+def build_kit_reports(
+    groups: list[dict[str, Any]],
+    out_dir: str | None = None,
+    db_path: str | None = None,
+    now: dt.datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Книги комплектов: папка на комплект, книга на тип и общая `ВОР+СО`.
+
+    Заменяет сборку копий шаблонов Power Query в приложении: книги пишет Python,
+    запросов и M-кода в них нет. Возвращает список словарей с теми же ключами,
+    что и `core.query_builder.build_kit_books` (им пользуется стенд сверки).
+    """
+    root = out_dir or REPORTS_KITS_ROOT
+    created_at = now or dt.datetime.now()
+    stamp = created_at.strftime("%Y%m%d_%H%M%S")
+    created = created_at.strftime("%Y-%m-%d %H:%M:%S")
+    books: list[dict[str, Any]] = []
+    connection = database.init_db(db_path)
+    try:
+        for group in groups:
+            types = [name for name in kit_rows.BOOK_ORDER if group["ids_by_type"].get(name)]
+            if not types:
+                raise KitReportError("в комплекте %s нет документов с моделью отчёта"
+                                     % (group.get("code") or "без шифра"))
+            folder = report_folder(root, group)
+            os.makedirs(folder, exist_ok=True)
+            for doc_type in types:
+                if doc_type == kit_rows.LINKED_TYPE:
+                    continue
+                books.append(_build_type_book(
+                    connection, group, doc_type,
+                    os.path.join(folder, book_name(doc_type, stamp)), created))
+            if {VOR, SPEC} <= set(types):
+                books.append(_build_link_book(
+                    connection, group,
+                    os.path.join(folder, book_name(kit_rows.LINKED_TYPE, stamp)), created))
+    finally:
+        connection.close()
+    return books

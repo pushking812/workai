@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "review-team": {
+      "source": "cline/skills",
+      "sourceType": "github",
+      "skillPath": "skills/review-team/SKILL.md",
+      "computedHash": "8219351854f57ba2a5ded1b5063dac220b6b836f8051264dcdbc148e1f682c5b"
+    }
+  }
+}

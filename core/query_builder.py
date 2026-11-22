@@ -98,6 +98,19 @@ _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 ERRORS_SHEET = "Ошибки"
 
 
+# Лист книги с данными документов: Power Query читает его вместо CSV (этап 4).
+DATA_SHEET = "ДанныеДокументов"
+# Служебные столбцы листа и вид значения: ключ строки эталона, файл, таблица и метаданные комплекта.
+DATA_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("КлючФайла", "text"),
+    ("ИмяФайла", "text"),
+    ("Таблица", "int"),
+    ("ШифрПроекта", "text"),
+    ("НомИзмПроекта", "int"),
+    ("ДатаИзм", "date"),
+)
+
+
 class QueryBuildError(Exception):
     pass
 
@@ -118,6 +131,51 @@ def _project_doc_code(row: dict[str, Any]) -> str:
     if doc_type and code.upper().endswith(suffix.upper()):
         code = code[: -len(suffix)]
     return code
+
+
+def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[dict[str, Any]]]:
+    """Столбцы и строки листа `ДанныеДокументов`: по строке на строку таблиц документов.
+
+    Столбцы — служебные (`DATA_COLUMNS`) и шапки документов в порядке первого появления:
+    что в CSV лежало шапкой, здесь столбец книги. Значения не преобразуются, их разбирает
+    запрос (`fnReadTable`), поэтому вывод PQ совпадает с прежним чтением CSV.
+    """
+    columns = [name for name, _ in DATA_COLUMNS]
+    service = set(columns)
+    rows: list[dict[str, Any]] = []
+    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
+        document = database.get_file_by_id(connection, int(file_id))
+        if document is None:
+            continue
+        kit = kits.kit_info(document)
+        keys: dict[int, str] = {}
+        for path in _csv_list(document.get("csv_path")):
+            match = _TABLE_NO.search(path)
+            if match:
+                keys[int(match.group(1))] = os.path.basename(path)
+        head = {
+            "ИмяФайла": document.get("filename") or "",
+            "ШифрПроекта": kit["kit_code"] or _project_doc_code(document),
+            # Как в списке файлов: шифр, номер и дата изменения — комплекта, если документ в папке комплекта.
+            "НомИзмПроекта": kit["kit_revision"] if kits.folder_kit(document.get("path") or "") else document.get("revision"),
+            "ДатаИзм": kit["kit_date"] or document.get("revision_date"),
+        }
+        for table in documents_store.load_tables(connection, int(file_id)):
+            headers = [str(name or "").strip() for name in (table.get("headers") or [])]
+            for name in headers:
+                if name in service:
+                    raise QueryBuildError("шапка «%s» совпадает со служебным столбцом листа «%s»"
+                                          % (name, DATA_SHEET))
+                if name and name not in columns:
+                    columns.append(name)
+            for item in documents_store.load_rows(connection, int(table["id"])):
+                record = dict(head, Таблица=int(table["table_no"]),
+                              КлючФайла=keys.get(int(table["table_no"]), ""))
+                for name, value in zip(headers, item.get("cells") or []):
+                    if name:
+                        record.setdefault(name, value)
+                rows.append(record)
+    return columns, rows
 
 
 def list_rows(file_row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -598,9 +656,11 @@ def _build_type_book(doc_type: str, rows: list[dict[str, Any]], templates: dict[
     if spec.get("ref_sheet"):
         reference, unresolved = _reference_for(spec, doc_type, rows, db_path)
     fill_template(spec["path"], output, rows, spec["sheet"], spec["table"], reference)
+    data_rows = _fill_data_sheet(output, rows, db_path)
     return {"doc_type": doc_type, "path": os.path.abspath(output),
             "kits": [{"code": k[0], "revision": k[1], "date": k[2]} for k in kit_keys],
             "files": len({r["file_id"] for r in rows}), "rows": len(rows),
+            "data_rows": data_rows,
             "unresolved_headers": unresolved,
             "ambiguous_versions": find_ambiguous_versions(rows)}
 
@@ -634,6 +694,26 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
                      "errors": errors,
                      "unresolved_headers": [], "ambiguous_versions": []}
     return [vor_book, so_book, vor_so_book]
+
+
+def _fill_data_sheet(book: str, rows: list[dict[str, Any]], db_path: str | None) -> int:
+    """Лист `ДанныеДокументов` книги: строки документов, которые читают запросы PQ.
+
+    Заменяет переходные CSV: запросы берут шапку и значения из таблицы книги. Лист
+    добавляется, если его в шаблоне нет (`workbook.ensure_table`). Возвращает число строк.
+    """
+    connection = database.init_db(db_path)
+    try:
+        columns, data = data_table(connection, [int(r["file_id"]) for r in rows])
+    finally:
+        connection.close()
+    kinds = {name: kind for name, kind in DATA_COLUMNS}
+    try:
+        workbook.ensure_table(book, DATA_SHEET, DATA_SHEET, columns)
+        workbook.fill_table(book, DATA_SHEET, DATA_SHEET, columns, data, kinds=kinds)
+    except workbook.WorkbookError as exc:
+        raise QueryBuildError(f"лист «{DATA_SHEET}»: {exc}") from exc
+    return len(data)
 
 
 def _fill_errors_sheet(book: str, file_ids: list[int], db_path: str | None) -> int:

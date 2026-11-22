@@ -280,3 +280,105 @@ def fill_table(
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+SHEET_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+TABLE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
+SHEET_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
+TABLE_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.table+xml"
+_XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+
+
+def _max_index(names: Iterable[str], pattern: str) -> int:
+    """Наибольший номер по шаблону `pattern` (в нём одна группа для номера) среди файлов архива."""
+    regex = re.compile(pattern % r"(\d+)")
+    numbers = [int(match.group(1)) for name in names if (match := regex.match(name))]
+    return max(numbers or [0])
+
+
+def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> bool:
+    """Добавляет лист `sheet` с таблицей `table` (шапка `columns`, строк нет), если их нет.
+
+    Возвращает True, если лист добавлен. Остальное в книге не меняется: запросы Power
+    Query, листы и таблицы остаются как есть. Нужно для листа `ДанныеДокументов`, который
+    читает Power Query вместо CSV (этап 4): шаблоны `*.xlsx` в `.gitignore`, поэтому лист
+    добавляется воспроизводимо этим кодом, а не руками в Excel.
+    """
+    columns = list(columns)
+    if not columns:
+        raise WorkbookError("Не заданы столбцы нового листа")
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            names = src.namelist()
+            workbook_xml = src.read("xl/workbook.xml").decode("utf-8")
+            if re.search(r'<sheet\b[^>]*\bname="%s"' % re.escape(escape(sheet)), workbook_xml):
+                return False
+            sheet_no = _max_index(names, r"xl/worksheets/sheet%s\.xml$") + 1
+            table_no = _max_index(names, r"xl/tables/table%s\.xml$") + 1
+            sheet_file = f"xl/worksheets/sheet{sheet_no}.xml"
+            table_file = f"xl/tables/table{table_no}.xml"
+            sheet_rels = "xl/worksheets/_rels/%s.rels" % os.path.basename(sheet_file)
+            table_ids = [int(x) for x in re.findall(r'<table\b[^>]*?\bid="(\d+)"', "".join(
+                src.read(name).decode("utf-8") for name in names
+                if re.match(r"xl/tables/table\d+\.xml$", name)))]
+            table_id = max(table_ids or [0]) + 1
+            workbook_ids = [int(x) for x in re.findall(r'<sheet\b[^>]*?\bsheetId="(\d+)"', workbook_xml)]
+            sheet_id = max(workbook_ids or [0]) + 1
+            rels_xml = src.read("xl/_rels/workbook.xml.rels").decode("utf-8")
+            rel_ids = [int(x) for x in re.findall(r'\bId="rId(\d+)"', rels_xml)]
+            rel_id = "rId%d" % (max(rel_ids or [0]) + 1)
+
+            span = f'spans="1:{len(columns)}"'
+            head = "".join(cell(f"{col_letter(i)}1", "text", name) for i, name in enumerate(columns))
+            last = f"{col_letter(len(columns) - 1)}1"
+            new_sheet = (_XML_HEAD + '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+                         ' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                         f'<dimension ref="A1:{last}"/>'
+                         '<sheetViews><sheetView workbookViewId="0"/></sheetViews>'
+                         '<sheetFormatPr defaultRowHeight="15"/>'
+                         f'<sheetData><row r="1" {span}>{head}</row></sheetData>'
+                         '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>'
+                         '<tableParts count="1"><tablePart r:id="rId1"/></tableParts>'
+                         '</worksheet>')
+            table_columns = "".join(
+                '<tableColumn id="%d" name="%s"/>' % (i, escape(name, {chr(34): "&quot;"}))
+                for i, name in enumerate(columns, 1))
+            new_table = (_XML_HEAD + '<table xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+                         f' id="{table_id}" name="{escape(table)}" displayName="{escape(table)}"'
+                         f' ref="A1:{last}" totalsRowShown="0"><autoFilter ref="A1:{last}"/>'
+                         f'<tableColumns count="{len(columns)}">{table_columns}</tableColumns>'
+                         '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0"'
+                         ' showRowStripes="1" showColumnStripes="0"/></table>')
+            new_sheet_rels = (_XML_HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/'
+                               f'relationships"><Relationship Id="rId1" Type="{TABLE_REL}"'
+                               f' Target="../tables/table{table_no}.xml"/></Relationships>')
+            replaced = {
+                "xl/workbook.xml": workbook_xml.replace(
+                    "</sheets>",
+                    f'<sheet name="{escape(sheet)}" sheetId="{sheet_id}" r:id="{rel_id}"/></sheets>', 1),
+                "xl/_rels/workbook.xml.rels": rels_xml.replace(
+                    "</Relationships>",
+                    f'<Relationship Id="{rel_id}" Type="{SHEET_REL}"'
+                    f' Target="worksheets/sheet{sheet_no}.xml"/></Relationships>', 1),
+                "[Content_Types].xml": src.read("[Content_Types].xml").decode("utf-8").replace(
+                    "</Types>",
+                    f'<Override PartName="/{sheet_file}" ContentType="{SHEET_CT}"/>'
+                    f'<Override PartName="/{table_file}" ContentType="{TABLE_CT}"/></Types>', 1),
+            }
+            added = {sheet_file: new_sheet.encode("utf-8"), table_file: new_table.encode("utf-8"),
+                     sheet_rels: new_sheet_rels.encode("utf-8")}
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename in replaced:
+                        data = replaced[info.filename].encode("utf-8")
+                    dst.writestr(info, data)
+                for name, data in added.items():
+                    dst.writestr(name, data)
+        os.replace(tmp, path)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+

@@ -101,6 +101,11 @@
 
 `build` собирает книги так же, как приложение (`collect_kit_rows` + `build_kit_books`), поэтому они лежат в `books/<шифр>_Изм<N>_<дата>/`, а лист `Ошибки` книги ВОР+СО уже заполнен моделью Python. `refresh` и `report` ищут книги в подпапках `books/` (`books_of`, покрыт `tests/test_kit_books_lookup.py`).
 
+### make_data_sheet.py
+Добавляет в шаблоны книг лист `ДанныеДокументов` (таблица с тем же именем) — его читает Power Query вместо CSV (этап 4). Лист и таблица создаются как части zip (`core/workbook.ensure_table`), шаблоны `*.xlsx` в `.gitignore`, поэтому шаг воспроизводимый; повторный запуск ничего не меняет.
+- `python -X utf8 scripts/make_data_sheet.py` - оба шаблона из `core.query_builder.TEMPLATES` (ВОР и СО).
+- `python -X utf8 scripts/make_data_sheet.py "<книга>.xlsx"` - конкретная книга.
+
 ### make_so_template.py и make_vor_so_template.py
 Сборка шаблонов `PQ/СО/шаблон СО.xlsx` (из шаблона ВОР) и `PQ/ВОР+СО/шаблон ВОР+СО.xlsx`. **`make_vor_so_template.py` не запускать на рабочем шаблоне: он стирает модель данных и сводную**, которые пользователь добавил вручную. Правки запросов вносят в `.pq` и загружают в шаблон через `pq_sync.py import`.
 

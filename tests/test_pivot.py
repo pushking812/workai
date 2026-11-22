@@ -1,9 +1,9 @@
 """Лист `Сводная` без сводной таблицы (`core/pivot.py`).
 
-Проверяется то, ради чего сводная переведена на Python: объём ВОР стоит один раз
-в строке работы (а не в каждой строке материала, как было в пивоте на модели),
-объём СО — в материалах и строках СО, меры совпадают с DAX, а группировка строк
-пишется «Структурой» Excel (`outlineLevel`) без самого Excel.
+Проверяется то, ради чего сводная переведена на Python: объём ВОР и `СуммаСО`
+работы стоят в одной строке работы, объём СО — в материалах и строках СО,
+значения — числа (не текст DAX), группы строк разделяются по комплектам, а
+группировка пишется «Структурой» Excel (`outlineLevel`) без самого Excel.
 """
 
 from __future__ import annotations
@@ -42,8 +42,8 @@ def _link(work, material, vor=0.0, so=0.0, npp="1.1", status="единствен
     return row
 
 
-def test_vor_volume_on_work_and_so_on_material():
-    """`СуммаВОР` — объём пункта ВОР (в строке работы), `СуммаСО` — у материала."""
+def test_vor_and_so_volumes_are_in_the_work_row():
+    """`СуммаВОР` и `СуммаСО` работы — в одной строке работы, не текстом."""
     rows = [
         _link("Работа", "Материал A", vor=2, so=2),
         _link("Работа", "Материал B", vor=3, so=0, npp="", status="нет аналога (другая единица)",
@@ -51,9 +51,10 @@ def test_vor_volume_on_work_and_so_on_material():
     ]
     work = pivot.build(rows)[0]["Работы"][0]
     assert work["НаименованиеРабот"] == "Работа"
-    assert work["СуммаВОР"] == "5"
+    assert work["СуммаВОР"] == 5
+    assert work["СуммаСО"] == 2  # подытог работы: только материалы со сравнением
     assert [item["СО_НаименованиеИТехХар"] for item in work["Материалы"]] == ["Материал A", "Материал B"]
-    assert [item["СуммаСО"] for item in work["Материалы"]] == ["2", ""]
+    assert [item["СуммаСО"] for item in work["Материалы"]] == [2.0, None]
 
 
 def test_share_rows_become_details():
@@ -63,7 +64,7 @@ def test_share_rows_become_details():
         _link("Работа", "Кабель", vor=0, so=40, npp="2.2", so_row=6),
     ]
     material = pivot.build(rows)[0]["Работы"][0]["Материалы"][0]
-    assert material["СуммаСО"] == "100"
+    assert material["СуммаСО"] == 100
     assert [item["СО_NПП"] for item in material["Детали"]] == ["2.1", "2.2"]
     assert "ПунктыСО" not in pivot.HEADERS
 
@@ -75,7 +76,7 @@ def test_reference_volume_counted_once_per_so_row():
         _link("Работа", "Герметик", vor=1, so=0, npp="2.12", reference=0.5, so_row=4),
     ]
     material = pivot.build(rows)[0]["Работы"][0]["Материалы"][0]
-    assert material["СправочноСО"] == " 0,5"
+    assert material["СправочноСО"] == 0.5
     assert material["СтатусСвязи"] == "единственная"
 
 
@@ -91,35 +92,39 @@ def test_statuses_are_distinct():
     assert len(material["Детали"]) == 3
 
 
-@pytest.mark.parametrize("value, number, text", [
-    (17235.0, "17 235", "17 235"),
-    (10, "10", "10"),
-    (4.5, "4,5", "4,5"),
-    (0.0035, "0,0035", " 0,0035"),
-    (9876.0335, "9 876,033499999999549", "9 876,033499999999549"),
-    (None, "", ""),
-])
-def test_number_text_like_dax_format(value, number, text):
-    """Числа — текстом как DAX `FORMAT`: пробел в группах, запятая в дробях.
+def test_kit_key_splits_kits_of_one_project():
+    """Разные комплекты одного шифра не сливаются, когда ключ группы — комплект."""
+    rows = [
+        _link("Работа", "Материал", vor=1, so=1, project="П-1"),
+        {**_link("Работа", "Материал", vor=2, so=2, project="П-1"),
+         "НомИзмПроекта": 0, "ДатаИзм": "2023-06-19"},
+    ]
+    assert len(pivot.build(rows)) == 1  # по умолчанию ключ — шифр
+    groups = pivot.build(rows, key_columns=pivot.KIT_KEY)
+    assert [group["Группа"] for group in groups] == ["П-1, изм. 0, 19.06.2023",
+                                                     "П-1, изм. 1, 20.05.2026"]
+    assert [group["Работы"][0]["СуммаВОР"] for group in groups] == [2.0, 1.0]
 
-    У меры к числам меньше единицы добавляется ведущий пробел: сводная Excel
-    показывала их так (`" 0,0035"`), в маске `"# ##0.###############"` он остаётся
-    от отброшенной группы тысяч.
-    """
-    assert pivot.format_number(value) == number
-    assert pivot.measure_text(value) == text
+
+def test_numbers_are_values_not_text():
+    """Количества — числа с форматом `# ##0.############`, а не текст DAX."""
+    assert pivot.as_number("1 234,5") == 1234.5
+    values = pivot.sheet_rows(pivot.build([_link("Работа", "Материал", vor=0.0035, so=1)]))
+    work = values[1]["cells"]
+    assert work[1] == ("number", 0.0035, "work_amount")
+    assert work[2] == ("number", 1.0, "work_amount_int")
 
 
 def test_sheet_rows_levels_for_one_project():
-    """Один шифр: работа — уровень 0, материал — 1, строка СО — 2."""
+    """Один комплект: работа — уровень 0, материал — 1, строка СО — 2."""
     rows = [_link("Работа", "Материал", vor=1, so=1)]
     values = pivot.sheet_rows(pivot.build(rows))
     assert [cell[1] for cell in values[0]["cells"]] == list(pivot.HEADERS)
     assert [row.get("level") or 0 for row in values[1:]] == [0, 1, 2]
 
 
-def test_sheet_rows_adds_project_level_for_many_projects():
-    """Несколько шифров: проект — уровень 0, работа — 1, материал — 2, строка СО — 3."""
+def test_sheet_rows_adds_group_level_for_many_groups():
+    """Несколько шифров: группа — уровень 0, работа — 1, материал — 2, строка СО — 3."""
     rows = [
         _link("Работа", "Материал", vor=1, so=1, project="П-1"),
         _link("Работа", "Материал", vor=2, so=2, project="П-2"),
@@ -129,8 +134,20 @@ def test_sheet_rows_adds_project_level_for_many_projects():
     assert [values[1]["cells"][0][1], values[5]["cells"][0][1]] == ["П-1", "П-2"]
 
 
+def test_sheet_rows_flat_sum_by_row():
+    """ВОР/СО без пары: одна строка на наименование, сумма в нужной колонке сводной."""
+    groups = pivot.build_flat([{"Группа": "П-1", "Строка": "Материал", "Объём": "2"},
+                               {"Группа": "П-1", "Строка": "Материал", "Объём": 1.5}])
+    values = pivot.sheet_rows_flat(groups, 2)
+    assert [cell[1] for cell in values[0]["cells"]] == list(pivot.HEADERS)
+    assert values[1]["cells"] == [("text", "Материал", "material"),
+                                  ("text", "", None),
+                                  ("number", 3.5, "number")]
+    assert values[1]["level"] == 0
+
+
 def test_write_book_fills_sheet_with_outline(tmp_path):
-    """`write_book` пишет лист значениями и уровнями «Структуры» в обычной книге."""
+    """`write_book` пишет лист значениями, числами и уровнями «Структуры»."""
     path = str(tmp_path / "book.xlsx")
     book = openpyxl.Workbook()
     book.active.title = pivot.SHEET
@@ -143,8 +160,10 @@ def test_write_book_fills_sheet_with_outline(tmp_path):
     book = openpyxl.load_workbook(path)
     sheet = book[pivot.SHEET]
     assert [cell.value for cell in sheet[1]] == list(pivot.HEADERS)
-    assert (sheet["A2"].value, sheet["B2"].value) == ("Работа", "1")
-    assert sheet["C3"].value == "1"
+    assert (sheet["A2"].value, sheet["B2"].value, sheet["C2"].value) == ("Работа", 1, 1)
+    assert sheet["C3"].value == 1
+    assert sheet["B2"].number_format == pivot.INTEGER_FORMAT
+    assert sheet["C2"].number_format == pivot.INTEGER_FORMAT
     assert sheet.row_dimensions[3].outline_level == 1
     assert sheet.row_dimensions[4].outline_level == 2
     assert book.sheetnames == [pivot.SHEET, "ДанныеДокументов"]
@@ -152,7 +171,9 @@ def test_write_book_fills_sheet_with_outline(tmp_path):
 
     with zipfile.ZipFile(path) as archive:
         xml = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        styles = archive.read("xl/styles.xml").decode("utf-8")
     assert 'outlinePr summaryBelow="0"' in xml
+    assert pivot.NUMBER_FORMAT in styles
 
 
 def test_drop_data_model_keeps_queries(tmp_path):
@@ -182,4 +203,3 @@ def test_drop_data_model_keeps_queries(tmp_path):
     book = openpyxl.load_workbook(target)
     assert pivot.SHEET in book.sheetnames
     book.close()
-

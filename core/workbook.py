@@ -16,6 +16,15 @@ from typing import Any, Iterable, Mapping, Sequence
 from xml.sax.saxutils import escape, unescape
 
 DATE_STYLE = 1  # индекс стиля «дата» в шаблонах (им оформлен столбец ДатаИзм)
+# Код формата даты. В файле книги коды только латиницей: проверено на Excel 2016
+# (ru-RU) — код «ДД.ММ.ГГГГ» выводится буквально («ДД46162,ММ,ГГГГ»), а
+# ``DD.MM.YYYY`` даёт 20.05.2026. Локаль проекта — только ru_RU.
+DATE_FORMAT = "DD.MM.YYYY"
+# Числовые форматы (локаль ru_RU): у дробей запятая и пробел между группами.
+# Целым нужен отдельный код: с дробной частью Excel оставляет запятую на конце
+# (проверено на Excel 2016: формат `#,##0.###` и число 10 дают «10,»).
+NUMBER_FORMAT = "#,##0.############"
+INTEGER_FORMAT = "#,##0"
 _BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _ROW = re.compile(r'<row\b[^>]*\br="(\d+)"[^>]*?(?:/>|>.*?</row>)', re.DOTALL)
 _TABLE_COLUMN = re.compile(r"<tableColumn\b[^>]*/>")
@@ -146,17 +155,54 @@ def table_header_row(table_xml: str) -> int:
     return int(match.group(1))
 
 
+_NUM_FMTS = re.compile(r'<numFmts count="(\d+)"([^>]*)>(.*?)</numFmts>', re.S)
+_NUM_FMT = re.compile(r'<numFmt\b[^>]*?numFmtId="(\d+)"[^>]*?formatCode="([^"]*)"[^>]*/>')
+_STYLE_SHEET = re.compile(r"<styleSheet\b[^>]*>")
+
+
+def register_number_format(styles_xml: str, code: str) -> tuple[str, int]:
+    """Регистрирует код формата в `xl/styles.xml` и возвращает (xml, numFmtId).
+
+    Свои коды начинаются с 164 (0–163 — встроенные). Если код уже есть, берётся
+    его идентификатор: лист, который пишется несколько раз, не плодит форматы.
+    """
+    match = _NUM_FMTS.search(styles_xml)
+    if not match:
+        # openpyxl пишет пустой блок парным тегом без содержимого: `<numFmts count="0"/>`
+        empty = re.search(r'<numFmts count="0"\s*/>', styles_xml)
+        block = f'<numFmts count="1"><numFmt numFmtId="164" formatCode="{escape(code)}"/></numFmts>'
+        if empty:
+            return styles_xml[:empty.start()] + block + styles_xml[empty.end():], 164
+        head = _STYLE_SHEET.search(styles_xml)
+        if not head:
+            raise WorkbookError("В книге нет блока стилей (xl/styles.xml)")
+        return styles_xml[:head.end()] + block + styles_xml[head.end():], 164
+    for fmt_id, fmt_code in _NUM_FMT.findall(match.group(3)):
+        if unescape(fmt_code) == code:
+            return styles_xml, int(fmt_id)
+    same = [int(fmt_id) for fmt_id, _code in _NUM_FMT.findall(match.group(3))]
+    new_id = max([163] + same) + 1
+    item = f'<numFmt numFmtId="{new_id}" formatCode="{escape(code)}"/>'
+    block = (f'<numFmts count="{int(match.group(1)) + 1}"{match.group(2)}>'
+             f'{match.group(3)}{item}</numFmts>')
+    return styles_xml[:match.start()] + block + styles_xml[match.end():], new_id
+
+
 def add_date_style(styles_xml: str) -> tuple[str, int]:
-    """Добавляет в стили книги формат «дата» и возвращает (xml, индекс нового стиля).
+    """Добавляет в стили книги формат даты `DATE_FORMAT`; возвращает (xml, индекс стиля).
 
     Шаблон после пересохранения в Excel может потерять свой стиль даты или
     иметь на этом индексе другой формат, поэтому свой стиль добавляем всегда.
+    Код формата — русскими буквами: латинский в русском Excel выводится текстом.
     """
     match = re.search(r'<cellXfs count="(\d+)"\s*>(.*?)</cellXfs>', styles_xml, re.S)
     if not match:
         return styles_xml, DATE_STYLE
+    styles_xml, fmt_id = register_number_format(styles_xml, DATE_FORMAT)
+    match = re.search(r'<cellXfs count="(\d+)"\s*>(.*?)</cellXfs>', styles_xml, re.S)
     count = int(match.group(1))
-    xf = '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+    xf = (f'<xf numFmtId="{fmt_id}" fontId="0" fillId="0" borderId="0" xfId="0" '
+          'applyNumberFormat="1"/>')
     return (styles_xml[:match.start()] + f'<cellXfs count="{count + 1}">' + match.group(2) + xf
             + "</cellXfs>" + styles_xml[match.end():]), count
 
@@ -609,12 +655,14 @@ _STYLES_XFS = re.compile(r'<cellXfs count="(\d+)"([^>]*)>(.*?)</cellXfs>', re.S)
 def add_style(styles_xml: str, *, bold: bool = False, italic: bool = False,
               fill: str | None = None, horizontal: str | None = None,
               indent: int = 0, vertical: str = "top",
-              color: str | None = None) -> tuple[str, int]:
-    """Добавляет в `xl/styles.xml` шрифт, заливку и выравнивание; возвращает (xml, индекс).
+              color: str | None = None,
+              num_fmt: str | None = None) -> tuple[str, int]:
+    """Добавляет в `xl/styles.xml` шрифт, заливку, выравнивание и формат числа.
 
-    Нужно листу, который Python пишет значениями (`write_values_sheet`): книгу
-    правим как zip, поэтому оформление добавляем сами, а не через openpyxl.
-    `fill` — цвет RGB вида `FFDDEBF7` (заливка сплошная), `color` — цвет текста.
+    Возвращает (xml, индекс стиля). Нужно листу, который Python пишет значениями
+    (`write_values_sheet`): книгу правим как zip, поэтому оформление добавляем
+    сами, а не через openpyxl. `fill` — цвет RGB вида `FFDDEBF7` (заливка
+    сплошная), `color` — цвет текста, `num_fmt` — код числового формата.
     """
     tone = ('<color rgb="%s"/>' % color) if color else '<color theme="1"/>'
     font = ("<font>%s%s<sz val=\"11\"/>%s<name val=\"Calibri\"/><family val=\"2\"/></font>"
@@ -639,6 +687,9 @@ def add_style(styles_xml: str, *, bold: bool = False, italic: bool = False,
                       + f'<fills count="{fill_id + 1}"{match.group(2)}>{match.group(3)}{new_fill}</fills>'
                       + styles_xml[match.end():])
 
+    num_fmt_id = 0
+    if num_fmt:
+        styles_xml, num_fmt_id = register_number_format(styles_xml, num_fmt)
     match = _STYLES_XFS.search(styles_xml)
     if not match:
         raise WorkbookError("В книге нет блока форматов ячеек (xl/styles.xml)")
@@ -651,9 +702,9 @@ def add_style(styles_xml: str, *, bold: bool = False, italic: bool = False,
         if indent:
             parts.append(f'indent="{indent}"')
         alignment = "<alignment %s/>" % " ".join(parts)
-    xf = ('<xf numFmtId="0" fontId="%d" fillId="%d" borderId="0" xfId="0"'
-          ' applyFont="1" applyFill="%d" applyAlignment="1">%s</xf>'
-          % (font_id, fill_id, 1 if fill else 0, alignment))
+    xf = ('<xf numFmtId="%d" fontId="%d" fillId="%d" borderId="0" xfId="0"'
+          ' applyFont="1" applyFill="%d" applyNumberFormat="%d" applyAlignment="1">%s</xf>'
+          % (num_fmt_id, font_id, fill_id, 1 if fill else 0, 1 if num_fmt else 0, alignment))
     styles_xml = (styles_xml[:match.start()]
                   + f'<cellXfs count="{style_id + 1}"{match.group(2)}>{match.group(3)}{xf}</cellXfs>'
                   + styles_xml[match.end():])

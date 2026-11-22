@@ -6,19 +6,23 @@
 
 from __future__ import annotations
 
+import datetime as dt
+
 import openpyxl
 
 from api import controller
 from api.controller import Controller
 from core import database, documents_store, pivot, report_merge
+from core import workbook as core_workbook
 from core.pq_model import link_table
 
 
-def _add_file(connection, name, doc_type, cells, canonical):
+def _add_file(connection, name, doc_type, cells, canonical, revision="0",
+              revision_date="2026-05-20"):
     file_id = database.add_file(
         connection, "h_" + name, f"/x/{doc_type}/{name}", name,
         {"doc_code": "ЕСТ-ПМ-80825-Р-1-АПС", "doc_type": doc_type,
-         "revision": "0", "revision_date": "2026-05-20"},
+         "revision": revision, "revision_date": revision_date},
     )
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
@@ -29,16 +33,17 @@ def _add_file(connection, name, doc_type, cells, canonical):
     return file_id
 
 
-def _vor_so_report(connection, name, npp="1.11"):
+def _vor_so_report(connection, name, npp="1.11", revision="0", revision_date="2026-05-20"):
     """Отчёт ВОР+СО: пара «по наименованию» — в связи будет одна строка на отчёт."""
     vor_id = _add_file(connection, f"vor_{name}.docx", "ВОР",
                        ["1.8", "Речевой автоинформатор настенный", "шт.", "1", ""],
                        {"NПП": "1.8", "НаименованиеРабот": "Речевой автоинформатор настенный",
-                        "ЕдИзм": "шт.", "КолВо": "1", "NППРДСО": ""})
+                        "ЕдИзм": "шт.", "КолВо": "1", "NППРДСО": ""},
+                       revision, revision_date)
     so_id = _add_file(connection, f"so_{name}.docx", "СО",
                       [npp, "Речевой автоинформатор", "шт.", "1"],
                       {"NПП": npp, "НаименованиеИТехХар": "Речевой автоинформатор",
-                       "ЕдИзм": "шт.", "КолВо": "1"})
+                       "ЕдИзм": "шт.", "КолВо": "1"}, revision, revision_date)
     return documents_store.add_report(connection, "ВОР+СО", [vor_id, so_id], file_path=None)
 
 
@@ -51,7 +56,7 @@ def _merge(db, report_ids, root):
 
 
 def test_merged_vor_so_uses_link_table_with_source(tmp_path):
-    """`Данные` книги ВОР+СО — таблица связи (34 + `Источник`), лист `Сводная` есть."""
+    """`Данные` книги ВОР+СО — таблица связи (34 + `Источник`) с типами, сводная — Python."""
     db = str(tmp_path / "t.db")
     connection = database.init_db(db)
     try:
@@ -75,16 +80,49 @@ def test_merged_vor_so_uses_link_table_with_source(tmp_path):
     assert {row[0] for row in rows} == {f"Отчет {first}", f"Отчет {second}"}
     table = sheet.tables[report_merge.DATA_TABLE]
     assert table.ref == f"A1:AI{len(rows) + 1}"
+    # ДатаИзм — дата с форматом ДД.ММ.ГГГГ, количества — числа с запятой в дробях
+    date_column = header.index("ДатаИзм") + 1
+    assert isinstance(sheet.cell(row=2, column=date_column).value, dt.date)
+    assert sheet.cell(row=2, column=date_column).number_format == core_workbook.DATE_FORMAT
+    amount_column = header.index("КолВо") + 1
+    assert sheet.cell(row=2, column=amount_column).value == 1
+    assert (sheet.cell(row=2, column=amount_column).number_format
+            == core_workbook.INTEGER_FORMAT)
     meta = list(workbook["Метаданные"].iter_rows(values_only=True))
     assert {row[0] for row in meta[1:]} == {f"Отчет {first}", f"Отчет {second}"}
     pivot_sheet = workbook["Сводная"]
     assert [cell.value for cell in pivot_sheet[1]] == list(pivot.HEADERS)
     assert pivot_sheet["A2"].value == "Речевой автоинформатор настенный"
-    assert pivot_sheet["B2"].value == "2"  # объём ВОР по работе, не по материалам
-    assert pivot_sheet["C3"].value == "2"  # учтённый объём СО по материалу
+    assert pivot_sheet["B2"].value == 2  # объём ВОР по работе, не по материалам
+    assert pivot_sheet["C2"].value == 2  # СуммаСО работы — в строке СуммаВОР
+    assert pivot_sheet["C3"].value == 2  # учтённый объём СО по материалу
+    assert pivot_sheet["C2"].number_format == core_workbook.INTEGER_FORMAT
     assert pivot_sheet.row_dimensions[3].outline_level == 1
     assert pivot_sheet.row_dimensions[4].outline_level == 2
     workbook.close()
+
+
+def test_merged_vor_so_splits_kits_of_one_project(tmp_path):
+    """Два комплекта одного шифра в объединённой ВОР+СО — отдельные ветки сводной."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        first = _vor_so_report(connection, "a")
+        second = _vor_so_report(connection, "b", revision="1", revision_date="2026-09-17")
+    finally:
+        connection.close()
+
+    result = _merge(db, [first, second], str(tmp_path / "merged"))
+    book = next(b for b in result["books"] if b["report_type"] == "ВОР+СО")
+    merged = openpyxl.load_workbook(book["path"])
+    sheet = merged["Сводная"]
+    labels = [sheet.cell(row=number, column=1).value
+              for number in range(2, sheet.max_row + 1)]
+    assert {"ЕСТ-ПМ-80825-Р-1-АПС, изм. 0, 20.05.2026",
+            "ЕСТ-ПМ-80825-Р-1-АПС, изм. 1, 17.09.2026"} <= set(labels)
+    assert sheet.row_dimensions[2].outline_level == 0  # комплект — уровень строк
+    assert sheet.row_dimensions[3].outline_level == 1  # работа
+    merged.close()
 
 
 def test_merged_vor_so_without_rows_keeps_empty_table_row(tmp_path, monkeypatch):
@@ -109,8 +147,8 @@ def test_merged_vor_so_without_rows_keeps_empty_table_row(tmp_path, monkeypatch)
     workbook.close()
 
 
-def test_merged_vor_keeps_document_rows_and_three_sheets(tmp_path):
-    """ВОР без пары: прежняя книга — строки документов и три листа, сводной нет."""
+def test_merged_vor_has_document_rows_and_pivot(tmp_path):
+    """ВОР без пары: строки документов, четыре листа (ТЗ §7) и сводная по работам ВОР."""
     db = str(tmp_path / "t.db")
     connection = database.init_db(db)
     try:
@@ -123,13 +161,22 @@ def test_merged_vor_keeps_document_rows_and_three_sheets(tmp_path):
 
     result = _merge(db, [report_id], str(tmp_path / "merged"))
     book = result["books"][0]
-    assert book["pivot"] is False
-    workbook = openpyxl.load_workbook(book["path"])
-    assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
-    header = [cell.value for cell in workbook["Данные"][1]]
+    assert book["pivot"] is True
+    merged = openpyxl.load_workbook(book["path"])
+    assert merged.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+    header = [cell.value for cell in merged["Данные"][1]]
     assert header[:4] == ["Источник", "Документ", "Файл", "Пусто"]
     assert "НаименованиеРабот" in header
-    workbook.close()
+    assert report_merge.DATA_TABLE in merged["Данные"].tables
+    amount_column = header.index("КолВо") + 1
+    assert merged["Данные"].cell(row=2, column=amount_column).value == 1
+    assert (merged["Данные"].cell(row=2, column=amount_column).number_format
+            == core_workbook.INTEGER_FORMAT)
+    pivot_sheet = merged["Сводная"]
+    assert [cell.value for cell in pivot_sheet[1]] == list(pivot.HEADERS)
+    assert (pivot_sheet["A2"].value, pivot_sheet["B2"].value) == ("Работа", 1)
+    assert pivot_sheet["C2"].value is None  # СуммаСО пуста: пары в отчёте нет
+    merged.close()
 
 
 def _reports_for_controller(db):

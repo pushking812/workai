@@ -1,29 +1,25 @@
 """Лист `Сводная` без сводной таблицы: значения считает Python.
 
 Структура повторяет сводную на модели данных (`scripts/merged_pivot.ps1`), но без
-дублей объёмов (решение 2026-11-22):
+дублей объёмов:
 
-  работа (пункт ВОР)        `СуммаВОР` — объём ВОР, один раз на работу;
+  работа (пункт ВОР)        `СуммаВОР` и `СуммаСО` работы — один раз на работу;
   ├ материал (позиция СО)   `СуммаСО` — учтённый объём СО, статус пары, справочно;
   └ строка СО (пункт СО)    учтённый объём этой строки СО.
 
-`ШифрПроекта` становится первым уровнем, только если в книге больше одного шифра
-(объединённая книга): в книге комплекта шифр один и уровня нет. Группировка строк —
-Excel «Структура» (`outlineLevel`), поэтому сводная таблица, модель данных и сам
-Excel при сборке не нужны.
+Ключ группы строк — `key_columns`: в книге комплекта это шифр (`PROJECT_KEY`), в
+объединённой книге — комплект (`KIT_KEY`: шифр, номер изменения, дата), иначе
+комплекты одного шифра сливались бы в одну ветку. Уровень группы пишется, только
+когда групп больше одной. Группировка строк — Excel «Структура» (`outlineLevel`),
+поэтому сводная таблица, модель данных и сам Excel при сборке не нужны.
 
-Меры считаются по правилам DAX из `docs/vor_so.md`:
-- `СуммаВОР` = сумма `КолВо × ВОР_УчтеноОдинРаз` по строкам работы;
-- `СуммаСО` = сумма `СО_КолВо × СО_УчтеноОдинРаз`, пусто, если `Сумма(Сравнимо) = 0`;
-- `СтатусСвязи` = различные `СтатусПары` через `" | "`;
-- `СправочноСО` = полный объём СО для статуса «операция над тем же материалом»
-  (`СО_Справочно`), по одной строке СО: дубли по `(СО_ИмяФайла, СО_Строка)` не считаются.
-Текст чисел — как у DAX `FORMAT`: пробел между группами, запятая в дробях, у чисел
-меньше единицы ведущий пробел (так их показывает сводная Excel).
+Значения — числа, а не текст: формат `NUMBER_FORMAT` (пробел в группах, запятая в
+дробях; локаль проекта — только ru_RU) показывает их как в исходных документах.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any, Iterable, Mapping, Sequence
 
 from core import workbook
@@ -32,24 +28,39 @@ SHEET = "Сводная"
 HEADERS = ("Названия строк", "СуммаВОР", "СуммаСО", "СтатусСвязи", "СправочноСО")
 WIDTHS = (62, 16, 16, 34, 16)
 HEADER_HEIGHT = 30
+NUMBER_FORMAT = workbook.NUMBER_FORMAT
+INTEGER_FORMAT = workbook.INTEGER_FORMAT
 # Имена ключей строки связи (`core.pq_model.link_table.COLUMNS`).
 COL_WORK = "НаименованиеРабот"
 COL_MATERIAL = "СО_НаименованиеИТехХар"
 COL_PROJECT = "ШифрПроекта"
+COL_REVISION = "НомИзмПроекта"
+COL_DATE = "ДатаИзм"
+# Ключ группы строк: книга комплекта — шифр, объединённая книга — комплект.
+PROJECT_KEY = (COL_PROJECT,)
+KIT_KEY = (COL_PROJECT, COL_REVISION, COL_DATE)
 STYLE_PLAN = {
     "header": {"bold": True, "color": "FFFFFFFF", "fill": "FF1F4E78",
                "horizontal": "center", "vertical": "center"},
     "project": {"bold": True, "fill": "FF9DC3E6", "vertical": "top"},
     "work": {"bold": True, "fill": "FFDDEBF7", "vertical": "top"},
-    "work_amount": {"bold": True, "fill": "FFDDEBF7", "horizontal": "right", "vertical": "top"},
     "material": {"indent": 1, "vertical": "top"},
-    "number": {"horizontal": "right", "vertical": "top"},
     "detail": {"italic": True, "indent": 2, "vertical": "top"},
+}
+# Числовые стили в двух вариантах: целым — формат без дробной части (`INTEGER_FORMAT`),
+# иначе Excel оставляет на конце запятую («10,»).
+NUMBER_STYLES = {
+    "work_amount": {"bold": True, "fill": "FFDDEBF7", "horizontal": "right",
+                    "vertical": "top"},
+    "number": {"horizontal": "right", "vertical": "top"},
     "detail_number": {"italic": True, "horizontal": "right", "vertical": "top"},
 }
+for _name, _plan in NUMBER_STYLES.items():
+    STYLE_PLAN[_name] = dict(_plan, num_fmt=NUMBER_FORMAT)
+    STYLE_PLAN[_name + "_int"] = dict(_plan, num_fmt=INTEGER_FORMAT)
 
 
-def _number(value: Any) -> float | None:
+def as_number(value: Any) -> float | None:
     """Число из значения ссылки: пусто, число или текст с пробелами и запятой."""
     if value is None or value == "":
         return None
@@ -63,25 +74,48 @@ def _number(value: Any) -> float | None:
         return None
 
 
-def format_number(value: float | None) -> str:
-    """Число как DAX `FORMAT(s; "# ##0.###############")`: пробел в группах, запятая в дробях."""
+def as_date(value: Any) -> dt.date | None:
+    """Дата из значения: дата, серийный номер Excel или строка «гггг-мм-дд»."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    if isinstance(value, (int, float)):
+        return dt.date(1899, 12, 30) + dt.timedelta(days=int(value))
+    try:
+        return dt.date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
+
+
+def number_style(base: str, value: Any) -> str:
+    """Имя числового стиля: целому — вариант без дробей (иначе Excel пишет «10,»)."""
     if value is None:
+        return base
+    try:
+        return base + "_int" if float(value).is_integer() else base
+    except (TypeError, ValueError):
+        return base
+
+
+def _key_text(name: str, value: Any) -> str:
+    """Часть метки группы: номер изменения — с «изм.», дата — дд.мм.гггг."""
+    if value is None or value == "":
         return ""
-    if abs(value - round(value)) < 1e-15:
-        return "{:,}".format(int(round(value))).replace(",", " ")
-    text = "{:.15f}".format(value).rstrip("0").rstrip(".")
-    whole, _, fraction = text.partition(".")
-    whole = "{:,}".format(int(whole)).replace(",", " ")
-    return whole + "," + fraction
+    if name == COL_REVISION:
+        return "изм. %s" % value
+    if name == COL_DATE:
+        day = as_date(value)
+        return day.strftime("%d.%m.%Y") if day else str(value)[:10]
+    return str(value)
 
 
-def measure_text(value: float | None, blank: bool = False) -> str:
-    """Значение меры: пусто (BLANK) или текст; у чисел меньше единицы ведущий пробел."""
-    if value is None or blank:
-        return ""
-    text = format_number(value)
-    return " " + text if 0 < abs(value) < 1 else text
-
+def _key_label(key_columns: Sequence[str], item: Mapping[str, Any]) -> str:
+    """Метка группы строк по `key_columns` (пустые части отбрасываются)."""
+    parts = [_key_text(name, item.get(name)) for name in key_columns]
+    return ", ".join(part for part in parts if part)
 
 def _rows_as_dicts(rows: Iterable[Any], columns: Sequence[str] | None) -> list[dict[str, Any]]:
     """Строки связи словарями: списки раскладываются по `columns` (`link_table.COLUMNS`)."""
@@ -115,104 +149,131 @@ def _so_details(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "СО_КолВо": 0.0,
             "СО_Справочно": None,
         })
-        entry["СО_КолВо"] += ((_number(item.get("СО_КолВо")) or 0.0)
-                              * (_number(item.get("СО_УчтеноОдинРаз")) or 0.0))
-        reference = _number(item.get("СО_Справочно"))
+        entry["СО_КолВо"] += ((as_number(item.get("СО_КолВо")) or 0.0)
+                              * (as_number(item.get("СО_УчтеноОдинРаз")) or 0.0))
+        reference = as_number(item.get("СО_Справочно"))
         if reference is not None and (entry["СО_Справочно"] is None
                                       or reference > entry["СО_Справочно"]):
             entry["СО_Справочно"] = reference
     return list(details.values())
 
 
-def build(rows: Iterable[Any], columns: Sequence[str] | None = None) -> list[dict[str, Any]]:
-    """Сводная из строк связи: проект → работы → материалы → строки СО.
+def build(rows: Iterable[Any], columns: Sequence[str] | None = None,
+          key_columns: Sequence[str] = PROJECT_KEY) -> list[dict[str, Any]]:
+    """Сводная из строк связи: группа (комплект или шифр) → работы → материалы → строки СО.
 
     `rows` — строки таблицы `Связь_ВОР_СО` словарями или списками (тогда нужен
-    `columns` — шапка `core.pq_model.link_table.COLUMNS`). Возвращает список
-    проектов; если шифр один, он тоже попадает в результат (уровень строк
-    добавляет `sheet_rows`, только когда проектов больше одного).
+    `columns` — шапка `core.pq_model.link_table.COLUMNS`). `key_columns` — ключ
+    группы строк: `PROJECT_KEY` для книги комплекта, `KIT_KEY` для объединённой,
+    чтобы комплекты одного шифра не сливались. Возвращает список групп; уровень
+    строки группы добавляет `sheet_rows`, только когда групп больше одной.
     """
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
     for item in _rows_as_dicts(rows, columns):
-        key = (str(item.get(COL_PROJECT) or ""), str(item.get(COL_WORK) or ""),
+        key = (_key_label(key_columns, item), str(item.get(COL_WORK) or ""),
                str(item.get(COL_MATERIAL) or ""))
         groups.setdefault(key, []).append(item)
 
-    projects: dict[str, dict[str, dict[str, Any]]] = {}
-    for (project, work, material), items in groups.items():
-        sum_vor = sum((_number(i.get("КолВо")) or 0.0) * (_number(i.get("ВОР_УчтеноОдинРаз")) or 0.0)
+    collected: dict[str, dict[str, dict[str, Any]]] = {}
+    for (group, work, material), items in groups.items():
+        sum_vor = sum((as_number(i.get("КолВо")) or 0.0) * (as_number(i.get("ВОР_УчтеноОдинРаз")) or 0.0)
                       for i in items)
-        sum_so = sum((_number(i.get("СО_КолВо")) or 0.0) * (_number(i.get("СО_УчтеноОдинРаз")) or 0.0)
+        sum_so = sum((as_number(i.get("СО_КолВо")) or 0.0) * (as_number(i.get("СО_УчтеноОдинРаз")) or 0.0)
                      for i in items)
-        comparable = sum(_number(i.get("Сравнимо")) or 0.0 for i in items)
+        comparable = sum(as_number(i.get("Сравнимо")) or 0.0 for i in items)
         statuses: list[str] = []
         for item in items:
             status = item.get("СтатусПары")
-            if status not in (None, "", ) and status not in statuses:
+            if status not in (None, "") and status not in statuses:
                 statuses.append(str(status))
         reference: dict[tuple[Any, Any], float] = {}
         for item in items:
             key_so = (item.get("СО_ИмяФайла"), item.get("СО_Строка"))
-            value = _number(item.get("СО_Справочно"))
+            value = as_number(item.get("СО_Справочно"))
             if value is not None and (key_so not in reference or value > reference[key_so]):
                 reference[key_so] = value
         reference_sum = sum(reference.values()) if reference else None
 
-        works = projects.setdefault(project, {})
-        entry = works.setdefault(work, {"НаименованиеРабот": work, "vor": 0.0, "Материалы": []})
-        entry["vor"] += sum_vor
+        works = collected.setdefault(group, {})
+        entry = works.setdefault(work, {"НаименованиеРабот": work, "СуммаВОР": 0.0,
+                                        "СуммаСО": 0.0, "ЕстьСО": False, "Материалы": []})
+        entry["СуммаВОР"] += sum_vor
+        if comparable:
+            entry["СуммаСО"] += sum_so
+            entry["ЕстьСО"] = True
         entry["Материалы"].append({
             "СО_НаименованиеИТехХар": material,
-            "СуммаСО": measure_text(sum_so, blank=not comparable),
+            "СуммаСО": sum_so if comparable else None,
             "СтатусСвязи": " | ".join(statuses),
-            "СправочноСО": measure_text(reference_sum, blank=reference_sum is None),
+            "СправочноСО": reference_sum,
             "Детали": _so_details(items),
         })
 
     result = []
-    for project in sorted(projects):
+    for group in sorted(collected):
         works = []
-        for work in sorted(projects[project], key=str.lower):
-            entry = projects[project][work]
+        for work in sorted(collected[group], key=str.lower):
+            entry = collected[group][work]
             entry["Материалы"].sort(key=lambda item: item["СО_НаименованиеИТехХар"].lower())
             works.append({"НаименованиеРабот": work,
-                          "СуммаВОР": measure_text(entry["vor"]),
+                          "СуммаВОР": entry["СуммаВОР"],
+                          "СуммаСО": entry["СуммаСО"] if entry["ЕстьСО"] else None,
                           "Материалы": entry["Материалы"]})
-        result.append({"ШифрПроекта": project, "Работы": works})
+        result.append({"Группа": group, "Работы": works})
     return result
 
-    return " " + text if 0 < abs(value) < 1 else text
+def build_flat(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Сводная одного уровня: группа → строки → сумма.
+
+    Нужна объединённым книгам `ВОР` и `СО`: там строки не делятся на материалы и
+    строки СО, поэтому каждая строка — работа ВОР или материал СО. `records` —
+    `{"Группа": метка комплекта, "Строка": наименование, "Объём": значение}`.
+    """
+    sums: dict[str, dict[str, float]] = {}
+    for record in records:
+        group = str(record.get("Группа") or "")
+        name = str(record.get("Строка") or "")
+        value = as_number(record.get("Объём")) or 0.0
+        rows = sums.setdefault(group, {})
+        rows[name] = rows.get(name, 0.0) + value
+    return [{"Группа": group,
+             "Строки": [(name, sums[group][name]) for name in sorted(sums[group], key=str.lower)]}
+            for group in sorted(sums)]
 
 
-
-def sheet_rows(projects: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def sheet_rows(groups: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """Строки листа `Сводная`: шапка, работы, материалы, строки СО и уровни структуры.
 
-    Уровни: работа — 0 (или 1, если проект стал уровнем строк), материал — +1,
+    Уровни: работа — 0 (или 1, если группа стала уровнем строк), материал — +1,
     строка СО — +2. Заголовок группы стоит выше строк группы (`summaryBelow="0"`).
     """
-    multi = len(projects) > 1
+    multi = len(groups) > 1
     rows: list[dict[str, Any]] = [
         {"cells": [("text", name, "header") for name in HEADERS], "height": HEADER_HEIGHT},
     ]
-    for project in projects:
+    for group in groups:
         base = 0
         if multi:
-            rows.append({"cells": [("text", project["ШифрПроекта"], "project")], "level": 0})
+            rows.append({"cells": [("text", group["Группа"], "project")], "level": 0})
             base = 1
-        for work in project["Работы"]:
+        for work in group["Работы"]:
             rows.append({
                 "cells": [("text", work["НаименованиеРабот"], "work"),
-                          ("text", work["СуммаВОР"], "work_amount")],
+                          ("number", work["СуммаВОР"],
+                           number_style("work_amount", work["СуммаВОР"])),
+                          ("number", work["СуммаСО"],
+                           number_style("work_amount", work["СуммаСО"]))],
                 "level": base,
             })
             for material in work["Материалы"]:
                 rows.append({
                     "cells": [("text", material["СО_НаименованиеИТехХар"], "material"),
                               ("text", "", None),
-                              ("text", material["СуммаСО"], "number"),
+                              ("number", material["СуммаСО"],
+                               number_style("number", material["СуммаСО"])),
                               ("text", material["СтатусСвязи"], None),
-                              ("text", material["СправочноСО"], "number")],
+                              ("number", material["СправочноСО"],
+                               number_style("number", material["СправочноСО"]))],
                     "level": base + 1,
                 })
                 for detail in material["Детали"]:
@@ -222,26 +283,50 @@ def sheet_rows(projects: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
                     rows.append({
                         "cells": [("text", label, "detail"),
                                   ("text", "", None),
-                                  ("text", measure_text(detail["СО_КолВо"]), "detail_number"),
+                                  ("number", detail["СО_КолВо"],
+                                   number_style("detail_number", detail["СО_КолВо"])),
                                   ("text", detail["СтатусПары"], None),
-                                  ("text", measure_text(detail["СО_Справочно"],
-                                                        blank=detail["СО_Справочно"] is None),
-                                   "detail_number")],
+                                  ("number", detail["СО_Справочно"],
+                                   number_style("detail_number", detail["СО_Справочно"]))],
                         "level": base + 2,
                     })
     return rows
 
 
+def sheet_rows_flat(groups: Sequence[Mapping[str, Any]], column: int = 1) -> list[dict[str, Any]]:
+    """Строки листа `Сводная` одного уровня: группа → строки, сумма в колонке `column`.
+
+    Колонка 1 — `СуммаВОР` (работы ВОР), колонка 2 — `СуммаСО` (материалы СО).
+    Остальные колонки шапки остаются пустыми: пары нет, статуса и справочного
+    объёма у одиночного отчёта не бывает.
+    """
+    multi = len(groups) > 1
+    rows: list[dict[str, Any]] = [
+        {"cells": [("text", name, "header") for name in HEADERS], "height": HEADER_HEIGHT},
+    ]
+    for group in groups:
+        base = 0
+        if multi:
+            rows.append({"cells": [("text", group["Группа"], "project")], "level": 0})
+            base = 1
+        for name, value in group["Строки"]:
+            cells = [("text", "", None) for _ in range(column)]
+            cells[0] = ("text", name, "material")
+            cells.append(("number", value, number_style("number", value)))
+            rows.append({"cells": cells, "level": base})
+    return rows
+
+
 def write_book(path: str, rows: Iterable[Any], columns: Sequence[str] | None = None,
-               sheet: str = SHEET) -> int:
+               sheet: str = SHEET, key_columns: Sequence[str] = PROJECT_KEY) -> int:
     """Пишет лист `Сводная` книги значениями; возвращает число заполненных строк.
 
     Книга правится как zip (`core.workbook.write_values_sheet`), поэтому запросы,
     таблицы и остальные листы остаются как есть. `rows` — строки связи словарями
     или списками с шапкой `columns` (`link_table.COLUMNS`).
     """
-    projects = build(rows, columns)
-    values = sheet_rows(projects)
+    groups = build(rows, columns, key_columns)
+    values = sheet_rows(groups)
     workbook.write_values_sheet(path, sheet, values, style_plan=STYLE_PLAN,
                                 widths=WIDTHS, header_height=HEADER_HEIGHT)
     return len(values) - 1
@@ -261,21 +346,23 @@ def _openpyxl_style(name: str) -> tuple[Any, Any, Any]:
     return font, fill, alignment
 
 
-def write_openpyxl_sheet(sheet: Any, projects: Sequence[Mapping[str, Any]]) -> int:
-    """То же на листе openpyxl (объединённая книга собирается openpyxl); возвращает число строк."""
-    values = sheet_rows(projects)
+def write_openpyxl_rows(sheet: Any, values: Sequence[Mapping[str, Any]]) -> int:
+    """Готовые строки листа на лист openpyxl; возвращает число строк данных."""
     styles = {name: _openpyxl_style(name) for name in STYLE_PLAN}
     for number, row in enumerate(values, 1):
         for index, spec in enumerate(row["cells"], 1):
             _kind, value = spec[0], spec[1]
-            style_name = spec[2]
-            cell = sheet.cell(row=number, column=index, value=value if value != "" else None)
+            style_name = spec[2] if len(spec) > 2 else None
+            cell = sheet.cell(row=number, column=index, value=None if value == "" else value)
             if style_name and style_name in styles:
                 font, fill, alignment = styles[style_name]
                 cell.font = font
                 if fill is not None:
                     cell.fill = fill
                 cell.alignment = alignment
+                num_fmt = STYLE_PLAN[style_name].get("num_fmt")
+                if num_fmt and isinstance(value, (int, float)) and not isinstance(value, bool):
+                    cell.number_format = num_fmt
         sheet.row_dimensions[number].outline_level = int(row.get("level") or 0)
         if row.get("height"):
             sheet.row_dimensions[number].height = row["height"]
@@ -284,3 +371,8 @@ def write_openpyxl_sheet(sheet: Any, projects: Sequence[Mapping[str, Any]]) -> i
     sheet.sheet_properties.outlinePr.summaryBelow = False
     sheet.freeze_panes = "A2"
     return len(values) - 1
+
+
+def write_openpyxl_sheet(sheet: Any, groups: Sequence[Mapping[str, Any]]) -> int:
+    """То же на листе openpyxl (объединённая книга собирается openpyxl); возвращает число строк."""
+    return write_openpyxl_rows(sheet, sheet_rows(groups))

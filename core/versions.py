@@ -28,7 +28,7 @@ TEMPLATE_VERSION_NAME = "TemplateVersion"
 ALGORITHM_VERSIONS: dict[str, str] = {
     VOR: "1",
     SPEC: "1",
-    VOR_SO: "1",
+    VOR_SO: "2",  # сводная ВОР+СО: числа числами, СуммаСО работы, ключ комплекта
     CABLE_LOG: "1",
     SVOR: "1",
 }

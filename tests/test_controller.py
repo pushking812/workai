@@ -367,7 +367,7 @@ def test_merge_reports_groups_by_type_and_keeps_source(tmp_path):
 
     import openpyxl
     workbook = openpyxl.load_workbook(result["books"][0]["path"])
-    assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
+    assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
     data = list(workbook["Данные"].iter_rows(values_only=True))
     assert data[0][0] == "Источник"
     assert len(data) == 3  # шапка + строки из двух комплектов

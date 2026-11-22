@@ -43,6 +43,34 @@ def test_normalize_numbers_dates_and_empty():
     assert compare.normalize(dt.date(2026, 11, 21)) == "2026-11-21"
 
 
+def test_number_and_its_text_are_equal():
+    """PQ пишет числа текстом, модель Python — числом: это одно и то же значение."""
+    assert compare.same_value(1, "1")
+    assert compare.same_value(2.12, "2.12")
+    assert compare.same_value("2.12", 2.12)
+    assert not compare.same_value(1.1, "1.10")   # написание текста не подменяется
+    assert not compare.same_value(1, "01")
+    assert not compare.same_value("1,5", 1.5)
+    assert compare.compare_sheets([[1, "шт"]], [["1", "шт"]])["status"] == "equal"
+
+
+def test_compare_unordered_keeps_multiplicity():
+    rows = [["a"], ["b"]]
+    assert compare.compare_sheets(rows, [["b"], ["a"]])["status"] == "different"
+    assert compare.compare_sheets(rows, [["b"], ["a"]], ordered=False)["status"] == "equal"
+    repeated = compare.compare_sheets([["a"], ["a"]], [["a"]], ordered=False)
+    assert repeated["status"] == "different" and repeated["diff_count"] == 1
+    assert repeated["ordered"] is False
+
+
+def test_compare_books_unordered_sheet(tmp_path):
+    left = _book(tmp_path / "a.xlsx", [["Строка"], ["a"], ["b"]])
+    right = _book(tmp_path / "b.xlsx", [["Строка"], ["b"], ["a"]])
+    assert compare.compare_books(left, right)["status"] == "different"
+    result = compare.compare_books(left, right, ["Данные"], unordered=("Данные",))
+    assert result["status"] == "equal" and result["sheets"]["Данные"]["ordered"] is False
+
+
 def test_compare_sheets_value_and_order():
     same = compare.compare_sheets([["a", 1], ["b", 2]], [["a", 1], ["b", 2]])
     assert same["status"] == "equal" and same["diff_count"] == 0
@@ -127,13 +155,13 @@ def test_golden_matches_current_books(tmp_path):
     if not labels:
         pytest.skip("эталоны не собраны: python scripts/golden_collect.py")
     checked = 0
-    for label in labels:
-        for book in (golden / label).glob("*.xlsx"):
-            source = ROOT / "data" / "queries" / book.name
-            if not source.is_file():
-                continue
-            result = compare.compare_books(str(book), str(source))
-            assert result["status"] == "equal", compare.describe(result)
-            checked += 1
+    # Книги лежат и прямо в метке, и в подкаталоге комплекта (этап 8).
+    for book in sorted(golden.rglob("*.xlsx")):
+        matches = sorted((ROOT / "data" / "queries").rglob(book.name))
+        if not matches:
+            continue
+        result = compare.compare_books(str(book), str(matches[0]))
+        assert result["status"] == "equal", compare.describe(result)
+        checked += 1
     if not checked:
         pytest.skip("в data/queries нет книг, совпадающих с эталоном")

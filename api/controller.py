@@ -279,14 +279,16 @@ class Controller:
             out["refresh"] = refresh
         return out
 
-    def build_reports(self, file_ids: list[int], force: bool = False, opener=None,
-                      refresher=None) -> dict[str, Any]:
+    def build_reports(self, file_ids: list[int], force: bool = False) -> dict[str, Any]:
         """Кнопка «Сформировать отчеты» (ТЗ §6).
 
         Выделенные документы группируются по комплектам; для каждого комплекта
         собираются книги на тип и общая `ВОР+СО`, отчёты регистрируются в БД.
         Уже сформированные отчёты пропускаются (если не `force`), книги не
         открываются — открытие по ссылке в дереве (ТЗ п. 1.4).
+
+        Excel не участвует: листы-результаты и сводную считает Python
+        (`core/pq_model`, `core/pivot`), модель данных из книги снимается.
 
         `force` — лёгкий force-режим: отчёты пересобираются из данных БД,
         устаревшие записи по этим документам удаляются.
@@ -324,15 +326,11 @@ class Controller:
             return {"status": "error", "books": [], "skipped": skipped,
                     "message": "Книги не сформированы"}
 
-        refresh = self._refresh_kit_books(pending, books, refresher)
         report_ids = self._register_kit_reports(plans, groups, books, pending)
-        out: dict[str, Any] = {
+        return {
             "status": "ok", "books": books, "skipped": skipped,
             "skipped_existing": skipped_existing, "report_ids": report_ids,
         }
-        if refresh is not None:
-            out["refresh"] = refresh
-        return out
 
     def _kit_report_plan(self, group: dict[str, Any]) -> list[dict[str, Any]]:
         """Отчёты одного комплекта: по отчёту на тип и `ВОР+СО`, если есть оба типа."""
@@ -402,34 +400,6 @@ class Controller:
             except OSError:
                 pass
         return count
-
-    def _refresh_kit_books(self, groups: list[dict[str, Any]], books: list[dict[str, Any]],
-                           refresher=None) -> dict[str, Any] | None:
-        """Обновляет сводную книг комплектов, где есть `ВОР+СО`.
-
-        Листы-результаты пишет Python (паритет с PQ сверен), поэтому Excel нужен только
-        для кэша сводной: передаётся одна книга `ВОР+СО` на комплект, ВОР и СО не
-        открываются (`scripts/refresh_pivots.ps1`). `refresher` подменяется в тестах.
-        """
-        refresher = refresher or excel_refresh.refresh_pivots
-        results: list[dict[str, Any]] = []
-        for group in groups:
-            key = (group["code"], group["revision"], str(group["date"]))
-            book = next((
-                book for book in books
-                if book.get("doc_type") == "ВОР+СО" and book.get("kit")
-                and (book["kit"]["code"], book["kit"]["revision"], str(book["kit"]["date"])) == key
-            ), None)
-            if book is None or not os.path.isfile(book["path"]):
-                continue
-            results.append(refresher([book["path"]]))
-        if not results:
-            return None
-        failed = next((result for result in results if result.get("status") != "ok"), None)
-        return {
-            "status": failed.get("status") if failed else "ok",
-            "log": "\n".join(str(result.get("log") or "") for result in results).strip(),
-        }
 
     def _register_kit_reports(self, plans: list[list[dict[str, Any]]],
                                groups: list[dict[str, Any]], books: list[dict[str, Any]],
@@ -542,15 +512,15 @@ class Controller:
                 pass
         return {"status": "ok", "file_removed": file_removed, "reverted": reverted}
 
-    def merge_reports(self, report_ids: list[int], opener=None, refresher=None) -> dict[str, Any]:
+    def merge_reports(self, report_ids: list[int], opener=None) -> dict[str, Any]:
         """Кнопка «Объединить отчеты» (ТЗ §7).
 
         Тип не выбирается: выделенные отчёты группируются по типам, на каждый
         тип собирается книга с листами `Метаданные`, `Данные`, `Ошибки` и
         колонкой `Источник`. В книге `ВОР+СО` лист `Данные` — объединённая
-        таблица связи, а модель и `Сводная` строятся сеансом Excel
-        (`scripts/merged_pivot.ps1`, `refresher` подменяется в тестах).
-        Книги открываются и в дерево не попадают.
+        таблица связи, а лист `Сводная` считает Python (`core/pivot.py`): сводная
+        таблица, модель данных и Excel не нужны. Книги открываются и в дерево
+        не попадают.
         """
         if not report_ids:
             return {"status": "error", "message": "Не выбрано ни одного отчёта"}
@@ -561,34 +531,12 @@ class Controller:
             connection.close()
         if result.get("status") != "ok":
             return result
-        refresh = self._refresh_merged_books(result["books"], refresher)
-        if refresh is not None:
-            result["refresh"] = refresh
         for book in result["books"]:
             try:
                 (opener or _open_in_system)(os.path.abspath(book["path"]))
             except OSError:
                 pass
         return result
-
-    def _refresh_merged_books(self, books: list[dict[str, Any]],
-                              refresher=None) -> dict[str, Any] | None:
-        """Модель данных и сводная объединённых книг `ВОР+СО`.
-
-        `refresher` по умолчанию — `scripts/merged_pivot.ps1`; занятый Excel
-        (`busy`) и ошибка сводной не отменяют объединение: книга уже собрана.
-        """
-        pending = [book for book in books
-                   if book.get("pivot") and os.path.isfile(book.get("path") or "")]
-        if not pending:
-            return None
-        refresher = refresher or excel_refresh.refresh_merged_pivots
-        results = [refresher([os.path.abspath(book["path"])]) for book in pending]
-        failed = next((result for result in results if result.get("status") != "ok"), None)
-        return {
-            "status": failed.get("status") if failed else "ok",
-            "log": "\n".join(str(result.get("log") or "") for result in results).strip(),
-        }
 
     def check_headers(self, file_ids: list[int]) -> dict[str, Any]:
         """Перед «Сформировать запросы»: заголовки CSV без канонической роли."""

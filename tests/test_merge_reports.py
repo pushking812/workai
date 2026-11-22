@@ -1,15 +1,16 @@
 ﻿"""Объединённые отчёты (ТЗ §7): книга на тип, лист `Данные` и `Сводная` для ВОР+СО.
 
-Сводную и модель данных строит Excel (`scripts/merged_pivot.ps1`), поэтому в
-тестах лист `Сводная` проверяется как заготовка, а `refresher` подменяется.
+Сводную считает Python (`core/pivot.py`), поэтому лист `Сводная` проверяется
+значениями и уровнями «Структуры»; Excel при сборке не участвует.
 """
 
 from __future__ import annotations
 
 import openpyxl
 
+from api import controller
 from api.controller import Controller
-from core import database, documents_store, report_merge
+from core import database, documents_store, pivot, report_merge
 from core.pq_model import link_table
 
 
@@ -76,7 +77,13 @@ def test_merged_vor_so_uses_link_table_with_source(tmp_path):
     assert table.ref == f"A1:AI{len(rows) + 1}"
     meta = list(workbook["Метаданные"].iter_rows(values_only=True))
     assert {row[0] for row in meta[1:]} == {f"Отчет {first}", f"Отчет {second}"}
-    assert workbook["Сводная"].max_row == 1  # заготовка: пивот строит Excel
+    pivot_sheet = workbook["Сводная"]
+    assert [cell.value for cell in pivot_sheet[1]] == list(pivot.HEADERS)
+    assert pivot_sheet["A2"].value == "Речевой автоинформатор настенный"
+    assert pivot_sheet["B2"].value == "2"  # объём ВОР по работе, не по материалам
+    assert pivot_sheet["C3"].value == "2"  # учтённый объём СО по материалу
+    assert pivot_sheet.row_dimensions[3].outline_level == 1
+    assert pivot_sheet.row_dimensions[4].outline_level == 2
     workbook.close()
 
 
@@ -138,33 +145,25 @@ def _reports_for_controller(db):
     return vor_so, vor
 
 
-def test_controller_builds_pivot_only_for_vor_so_book(tmp_path, monkeypatch):
-    """Сеанс сводной получает только книгу ВОР+СО; статус доходит до ответа."""
+def test_controller_merges_without_excel(tmp_path, monkeypatch):
+    """Объединение не запускает Excel: сводную считает Python, книги открываются."""
     db = str(tmp_path / "t.db")
     monkeypatch.setattr(report_merge, "MERGED_ROOT", str(tmp_path / "merged"))
     vor_so, vor = _reports_for_controller(db)
-    calls, opened = [], []
+    opened: list[str] = []
 
-    def refresher(paths):
-        calls.append(paths)
-        return {"status": "ok", "log": ""}
+    def no_excel(*args, **kwargs):
+        raise AssertionError("Excel в объединении отчётов не участвует")
 
-    result = Controller(db).merge_reports([vor_so, vor], opener=opened.append, refresher=refresher)
+    monkeypatch.setattr(controller.excel_refresh, "refresh_merged_pivots", no_excel)
+    monkeypatch.setattr(controller.excel_refresh, "refresh_pivots", no_excel)
+
+    result = Controller(db).merge_reports([vor_so, vor], opener=opened.append)
     assert result["status"] == "ok"
-    assert result["refresh"]["status"] == "ok"
-    assert len(calls) == 1 and calls[0][0].startswith(str(tmp_path))
-    assert calls[0][0].replace("\\", "/").rsplit("/", 1)[-1].startswith("ВОР+СО_")
+    assert "refresh" not in result
     assert len(opened) == 2
-
-
-def test_controller_merge_busy_excel_still_opens_books(tmp_path, monkeypatch):
-    """Занятый Excel не отменяет объединение: книги открываются, статус — `busy`."""
-    db = str(tmp_path / "t.db")
-    monkeypatch.setattr(report_merge, "MERGED_ROOT", str(tmp_path / "merged"))
-    vor_so, _ = _reports_for_controller(db)
-    opened = []
-
-    result = Controller(db).merge_reports([vor_so], opener=opened.append,
-                                          refresher=lambda paths: {"status": "busy", "log": ""})
-    assert result["status"] == "ok" and result["refresh"]["status"] == "busy"
-    assert len(opened) == 1
+    merged = next(book for book in result["books"] if book["report_type"] == "ВОР+СО")
+    assert merged["pivot"] is True
+    workbook = openpyxl.load_workbook(merged["path"])
+    assert workbook["Сводная"]["A1"].value == "Названия строк"
+    workbook.close()

@@ -192,7 +192,7 @@ def test_build_reports_force_drops_stale_report(tmp_path, monkeypatch):
     monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path))
 
     # Без force: старый отчёт на неполный набор источников остаётся, новый добавляется.
-    first_run = ctl.build_reports([first, second], refresher=lambda paths: {"status": "ok"})
+    first_run = ctl.build_reports([first, second])
     assert first_run["status"] == "ok"
     connection = database.init_db(db)
     try:
@@ -202,8 +202,7 @@ def test_build_reports_force_drops_stale_report(tmp_path, monkeypatch):
         connection.close()
 
     # С force: отчёт, который новый план не пересобирает, удаляется вместе с книгой.
-    forced = ctl.build_reports([first, second], force=True,
-                               refresher=lambda paths: {"status": "ok"})
+    forced = ctl.build_reports([first, second], force=True)
     assert forced["status"] == "ok"
     assert not stale_book.exists()
     connection = database.init_db(db)
@@ -227,7 +226,7 @@ def test_force_keeps_report_of_unselected_document(tmp_path, monkeypatch):
         connection.close()
 
     monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path))
-    result = ctl.build_reports([first], force=True, refresher=lambda paths: {"status": "ok"})
+    result = ctl.build_reports([first], force=True)
     assert result["status"] == "ok"
 
     connection = database.init_db(db)

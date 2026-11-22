@@ -1,0 +1,185 @@
+"""Лист `Сводная` без сводной таблицы (`core/pivot.py`).
+
+Проверяется то, ради чего сводная переведена на Python: объём ВОР стоит один раз
+в строке работы (а не в каждой строке материала, как было в пивоте на модели),
+объём СО — в материалах и строках СО, меры совпадают с DAX, а группировка строк
+пишется «Структурой» Excel (`outlineLevel`) без самого Excel.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import zipfile
+
+import openpyxl
+import pytest
+
+from core import pivot, workbook
+from core.pq_model import link_table
+
+TEMPLATE = os.path.join("PQ", "ВОР+СО", "шаблон ВОР+СО.xlsx")
+
+
+def _link(work, material, vor=0.0, so=0.0, npp="1.1", status="единственная",
+          reference=None, comparable=1, project="П-1", so_row=1, unit="шт."):
+    """Строка таблицы связи (`Связь_ВОР_СО`) для тестов."""
+    row = {name: None for name in link_table.COLUMNS}
+    row.update({
+        "ШифрПроекта": project, "НомИзмПроекта": 1, "ДатаИзм": "2026-05-20",
+        "ИмяФайла": "ВОР.docx", "Таблица": "Таблица_1", "Строка": so_row,
+        "NПП": so_row, "НаименованиеРабот": work, "ЕдИзм": unit, "КолВо": vor,
+        "ДопКолВО": 0, "NППСО": npp, "КлючСО": "%s|%s" % (project, npp),
+        "СО_ИмяФайла": "СО.docx" if npp else "", "СО_Таблица": "Таблица_2",
+        "СО_Строка": so_row if npp else None, "СО_Раздел": "", "СО_Комплект": "",
+        "СО_NПП": npp, "СО_НаименованиеИТехХар": material, "СО_ЕдИзм": unit,
+        "СО_КолВо": so, "СО_Примечание": "", "ВОР_СтрокГруппы": 1,
+        "СО_СтрокГруппы": 1 if npp else 0,
+        "СО_УчтеноОдинРаз": 1 if so else 0, "ВОР_УчтеноОдинРаз": 1 if vor else 0,
+        "СтатусПары": status, "ОценкаПары": 1, "ЭтоПара": 1 if npp else 0,
+        "СО_Справочно": reference, "Сравнимо": comparable,
+    })
+    return row
+
+
+def test_vor_volume_on_work_and_so_on_material():
+    """`СуммаВОР` — объём пункта ВОР (в строке работы), `СуммаСО` — у материала."""
+    rows = [
+        _link("Работа", "Материал A", vor=2, so=2),
+        _link("Работа", "Материал B", vor=3, so=0, npp="", status="нет аналога (другая единица)",
+              comparable=0, so_row=2),
+    ]
+    work = pivot.build(rows)[0]["Работы"][0]
+    assert work["НаименованиеРабот"] == "Работа"
+    assert work["СуммаВОР"] == "5"
+    assert [item["СО_НаименованиеИТехХар"] for item in work["Материалы"]] == ["Материал A", "Материал B"]
+    assert [item["СуммаСО"] for item in work["Материалы"]] == ["2", ""]
+
+
+def test_share_rows_become_details():
+    """Один материал — несколько пунктов СО: пункты выносятся строками (колонки `ПунктыСО` нет)."""
+    rows = [
+        _link("Работа", "Кабель", vor=100, so=60, npp="2.1", so_row=5),
+        _link("Работа", "Кабель", vor=0, so=40, npp="2.2", so_row=6),
+    ]
+    material = pivot.build(rows)[0]["Работы"][0]["Материалы"][0]
+    assert material["СуммаСО"] == "100"
+    assert [item["СО_NПП"] for item in material["Детали"]] == ["2.1", "2.2"]
+    assert "ПунктыСО" not in pivot.HEADERS
+
+
+def test_reference_volume_counted_once_per_so_row():
+    """`СправочноСО` — полный объём СО, по одной строке СО (дубли не суммируются)."""
+    rows = [
+        _link("Работа", "Герметик", vor=1, so=0, npp="2.12", reference=0.5, so_row=4),
+        _link("Работа", "Герметик", vor=1, so=0, npp="2.12", reference=0.5, so_row=4),
+    ]
+    material = pivot.build(rows)[0]["Работы"][0]["Материалы"][0]
+    assert material["СправочноСО"] == " 0,5"
+    assert material["СтатусСвязи"] == "единственная"
+
+
+def test_statuses_are_distinct():
+    """`СтатусСвязи` — различные статусы пары через `" | "`."""
+    rows = [
+        _link("Работа", "Материал", vor=1, so=0.5, npp="3.1", status="доля по КолВо", so_row=1),
+        _link("Работа", "Материал", vor=0, so=0.5, npp="3.2", status="доля по КолВо", so_row=2),
+        _link("Работа", "Материал", vor=0, so=0.5, npp="3.3", status="по объёму", so_row=3),
+    ]
+    material = pivot.build(rows)[0]["Работы"][0]["Материалы"][0]
+    assert material["СтатусСвязи"] == "доля по КолВо | по объёму"
+    assert len(material["Детали"]) == 3
+
+
+@pytest.mark.parametrize("value, number, text", [
+    (17235.0, "17 235", "17 235"),
+    (10, "10", "10"),
+    (4.5, "4,5", "4,5"),
+    (0.0035, "0,0035", " 0,0035"),
+    (9876.0335, "9 876,033499999999549", "9 876,033499999999549"),
+    (None, "", ""),
+])
+def test_number_text_like_dax_format(value, number, text):
+    """Числа — текстом как DAX `FORMAT`: пробел в группах, запятая в дробях.
+
+    У меры к числам меньше единицы добавляется ведущий пробел: сводная Excel
+    показывала их так (`" 0,0035"`), в маске `"# ##0.###############"` он остаётся
+    от отброшенной группы тысяч.
+    """
+    assert pivot.format_number(value) == number
+    assert pivot.measure_text(value) == text
+
+
+def test_sheet_rows_levels_for_one_project():
+    """Один шифр: работа — уровень 0, материал — 1, строка СО — 2."""
+    rows = [_link("Работа", "Материал", vor=1, so=1)]
+    values = pivot.sheet_rows(pivot.build(rows))
+    assert [cell[1] for cell in values[0]["cells"]] == list(pivot.HEADERS)
+    assert [row.get("level") or 0 for row in values[1:]] == [0, 1, 2]
+
+
+def test_sheet_rows_adds_project_level_for_many_projects():
+    """Несколько шифров: проект — уровень 0, работа — 1, материал — 2, строка СО — 3."""
+    rows = [
+        _link("Работа", "Материал", vor=1, so=1, project="П-1"),
+        _link("Работа", "Материал", vor=2, so=2, project="П-2"),
+    ]
+    values = pivot.sheet_rows(pivot.build(rows))
+    assert [row.get("level") or 0 for row in values[1:]] == [0, 1, 2, 3, 0, 1, 2, 3]
+    assert [values[1]["cells"][0][1], values[5]["cells"][0][1]] == ["П-1", "П-2"]
+
+
+def test_write_book_fills_sheet_with_outline(tmp_path):
+    """`write_book` пишет лист значениями и уровнями «Структуры» в обычной книге."""
+    path = str(tmp_path / "book.xlsx")
+    book = openpyxl.Workbook()
+    book.active.title = pivot.SHEET
+    book.create_sheet("ДанныеДокументов")
+    book.save(path)
+
+    count = pivot.write_book(path, [_link("Работа", "Материал", vor=1, so=1)])
+    assert count == 3  # работа, материал и строка СО
+
+    book = openpyxl.load_workbook(path)
+    sheet = book[pivot.SHEET]
+    assert [cell.value for cell in sheet[1]] == list(pivot.HEADERS)
+    assert (sheet["A2"].value, sheet["B2"].value) == ("Работа", "1")
+    assert sheet["C3"].value == "1"
+    assert sheet.row_dimensions[3].outline_level == 1
+    assert sheet.row_dimensions[4].outline_level == 2
+    assert book.sheetnames == [pivot.SHEET, "ДанныеДокументов"]
+    book.close()
+
+    with zipfile.ZipFile(path) as archive:
+        xml = archive.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    assert 'outlinePr summaryBelow="0"' in xml
+
+
+def test_drop_data_model_keeps_queries(tmp_path):
+    """Снятие модели: части пивота и модели уходят, запросы и таблицы остаются."""
+    if not os.path.isfile(TEMPLATE):
+        pytest.skip("нет шаблона ВОР+СО (файлы .xlsx в .gitignore)")
+    target = str(tmp_path / "book.xlsx")
+    shutil.copyfile(TEMPLATE, target)
+
+    dropped = workbook.drop_data_model(target)
+    assert any(name.endswith("item.data") for name in dropped)
+    assert any("pivotTable" in name for name in dropped)
+
+    with zipfile.ZipFile(target) as archive:
+        names = archive.namelist()
+        types = archive.read("[Content_Types].xml").decode("utf-8")
+        book_xml = archive.read("xl/workbook.xml").decode("utf-8")
+        connections = archive.read("xl/connections.xml").decode("utf-8")
+    assert not [name for name in names if "pivot" in name or name.startswith("xl/model/")]
+    assert "xl/metadata.xml" not in names
+    assert "pivotCacheDefinition" not in types and 'Extension="data"' not in types
+    assert "<pivotCaches" not in book_xml
+    assert any(name.startswith("xl/queryTables/") for name in names)
+    assert "ThisWorkbookDataModel" not in connections
+    assert "Microsoft.Mashup.OleDb.1" in connections  # соединения запросов на месте
+
+    book = openpyxl.load_workbook(target)
+    assert pivot.SHEET in book.sheetnames
+    book.close()
+

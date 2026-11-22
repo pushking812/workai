@@ -8,9 +8,10 @@
 
 Сверяются листы, которые заполняет Python: `СписокВОР`/`СписокСО`,
 `Справочники`, `ФайлBinary`, `ДанныеДокументов` и листы книги ВОР+СО
-(`Связь_ВОР_СО`, `Пересечение`, `Только_в_СО`, `Только_в_ВОР`, `Ошибки`). Кэши
-запросов и сводной (`СписокФайлов`, `РабочаяДиректория`, `Сводная`) без Excel не
-обновляются, их сравнивать нельзя. Порядок строк `Пересечение` в PQ
+(`Связь_ВОР_СО`, `Пересечение`, `Только_в_СО`, `Только_в_ВОР`, `Ошибки`, `Сводная`).
+Кэши запросов (`СписокФайлов`, `РабочаяДиректория`) без Excel не обновляются, их
+сравнивать нельзя. `Сводная` с этапа 10 считается Python (`core/pivot.py`), поэтому
+она тоже сверяется значениями. Порядок строк `Пересечение` в PQ
 культуро-зависимый — этот лист сравнивается набором строк с кратностью.
 
 Расхождение версий шаблона или алгоритма — блокер: эталон надо пересобрать
@@ -28,7 +29,7 @@ from pathlib import Path
 import openpyxl
 import pytest
 
-from core import database, query_builder, versions
+from core import database, pivot, query_builder, versions
 
 ROOT = Path(__file__).resolve().parents[1]
 GOLDEN_ROOT = ROOT / "РД" / "_golden"
@@ -60,7 +61,8 @@ def _book_types(doc_type: str) -> tuple[str, ...]:
 def _expected_sheets(doc_type: str) -> list[str]:
     """Листы книги, которые заполняет Python."""
     if doc_type == versions.VOR_SO:
-        return [sheet for sheet, _ in query_builder.VOR_SO_RESULTS] + [query_builder.ERRORS_SHEET]
+        return ([sheet for sheet, _ in query_builder.VOR_SO_RESULTS]
+                + [query_builder.ERRORS_SHEET, pivot.SHEET])
     spec = query_builder.TEMPLATES[doc_type]
     names = (spec.get("sheet"), spec.get("ref_sheet"),
              query_builder.RESULT_SHEET, query_builder.DATA_SHEET)

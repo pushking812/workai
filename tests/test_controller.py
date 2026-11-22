@@ -249,8 +249,7 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     monkeypatch.setattr(controller.query_builder, "build_kit_books",
                         _fake_kit_books(tmp_path, calls))
 
-    result = ctl.build_reports([first, first_so, second, second_so],
-                               refresher=lambda paths: {"status": "ok"})
+    result = ctl.build_reports([first, first_so, second, second_so])
     assert result["status"] == "ok"
     assert sorted(calls) == ["ЕСТ-ПМ-80825-Р-1-СДС", "ЕСТ-ПМ-80825-Р-1-СОУЭ"]
     assert len(result["report_ids"]) == 6
@@ -269,49 +268,29 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     assert again["status"] == "ok" and again.get("reused") is True
     assert again["skipped_existing"] == 2 and calls == []
 
-    third = ctl.build_reports([first, first_so], force=True,
-                              refresher=lambda paths: {"status": "ok"})
+    third = ctl.build_reports([first, first_so], force=True)
     assert calls and third["status"] == "ok" and not third.get("reused")
 
 
-def test_build_reports_refreshes_only_vor_so_pivot(tmp_path, monkeypatch):
-    """Сводную обновляет только книга `ВОР+СО`: ВОР и СО в Excel больше не открываются."""
+def test_build_reports_does_not_touch_excel(tmp_path, monkeypatch):
+    """Excel в сборке не участвует: книги и сводную пишет Python."""
     ctl, db = _make(tmp_path)
     vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
     so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so.docx", "СО")
     calls: list[str] = []
     monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path, calls))
 
-    def no_full_refresh(paths):
-        raise AssertionError("полный пересчёт книг в сборке не нужен")
+    def no_excel(*args, **kwargs):
+        raise AssertionError("Excel в сборке отчётов не участвует")
 
-    monkeypatch.setattr(controller.excel_refresh, "refresh_books", no_full_refresh)
-    seen: list[list[str]] = []
+    monkeypatch.setattr(controller.excel_refresh, "refresh_pivots", no_excel)
+    monkeypatch.setattr(controller.excel_refresh, "refresh_merged_pivots", no_excel)
+    monkeypatch.setattr(controller.excel_refresh, "refresh_books", no_excel)
 
-    def refresher(paths):
-        seen.append(list(paths))
-        return {"status": "ok", "log": ""}
-
-    result = ctl.build_reports([vor, so], refresher=refresher)
-    assert result["status"] == "ok" and result["refresh"]["status"] == "ok"
-    assert calls == ["ЕСТ-ПМ-80825-Р-1-СДС"]
-    assert len(seen) == 1, "на комплект — один сеанс сводной"
-    assert [os.path.basename(path) for path in seen[0]] == ["ВОР+СО.xlsx"]
-
-
-def test_build_reports_pivot_busy_reported(tmp_path, monkeypatch):
-    """Занятый Excel не мешает отчётам: книги собраны, статус обновления — `busy`."""
-    ctl, db = _make(tmp_path)
-    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "vor.docx", "ВОР")
-    so = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-СДС", "so.docx", "СО")
-    calls: list[str] = []
-    monkeypatch.setattr(controller.query_builder, "build_kit_books", _fake_kit_books(tmp_path, calls))
-
-    result = ctl.build_reports([vor, so], refresher=lambda paths: {
-        "status": "busy", "log": "EXCEL_BUSY: Excel is already running"})
-
+    result = ctl.build_reports([vor, so])
     assert result["status"] == "ok" and len(result["report_ids"]) == 3
-    assert result["refresh"]["status"] == "busy"
+    assert "refresh" not in result
+    assert calls == ["ЕСТ-ПМ-80825-Р-1-СДС"]
 
 
 def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
@@ -321,7 +300,7 @@ def test_build_reports_skips_types_without_template(tmp_path, monkeypatch):
     calls: list[str] = []
     monkeypatch.setattr(controller.query_builder, "build_kit_books",
                         _fake_kit_books(tmp_path, calls))
-    result = ctl.build_reports([vor, cable], refresher=lambda paths: {"status": "ok"})
+    result = ctl.build_reports([vor, cable])
     assert result["status"] == "ok"
     connection = database.init_db(db)
     try:
@@ -349,7 +328,7 @@ def test_build_reports_records_versions(tmp_path, monkeypatch):
         return books
 
     monkeypatch.setattr(controller.query_builder, "build_kit_books", fake_build)
-    result = ctl.build_reports([vor], refresher=lambda paths: {"status": "ok"})
+    result = ctl.build_reports([vor])
     assert result["status"] == "ok"
     connection = database.init_db(db)
     try:

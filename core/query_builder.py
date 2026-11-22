@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
-from core import database, documents_store, header_dictionary, kits, versions, workbook
+from core import database, documents_store, header_dictionary, kits, pivot, versions, workbook
 from core.doc_types import SPEC, VOR
 from core.pq_model import build as pq_build
 from core.pq_model import sheets as pq_sheets
@@ -733,14 +733,21 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
     kit_keys = list(dict.fromkeys(r["kit_key"] for r in rows))
     documents = file_ids if file_ids is not None else [r["file_id"] for r in rows]
     errors = _fill_errors_sheet(output, documents, db_path)
+    link = _model_rows("link", documents, db_path)
     for sheet, kind in VOR_SO_RESULTS:
-        _fill_result_sheet(output, sheet, sheet, kind, documents, db_path)
+        preset = link if kind == "link" else None
+        _fill_result_sheet(output, sheet, sheet, kind, documents, db_path, preset=preset)
+    # сводную считает Python (`core.pivot`) по тем же строкам связи: модель данных
+    # и части сводной таблицы из копии шаблона снимаются, Excel при сборке не нужен
+    pivot_rows = (pivot.write_book(output, link[1], link[0])
+                  if workbook.has_sheet(output, pivot.SHEET) else 0)
+    workbook.drop_data_model(output)
     workbook.disable_refresh_on_load(output)
     vor_so_book = {"doc_type": vor_so.get("label", "ВОР+СО"), "path": os.path.abspath(output),
                      "kits": [{"code": k[0], "revision": k[1], "date": k[2]} for k in kit_keys],
                      "files": len({r["file_id"] for r in rows}), "rows": len(rows),
                      "rows_by_type": {VOR: len(vor_rows), SPEC: len(so_rows)},
-                     "errors": errors,
+                     "errors": errors, "pivot_rows": pivot_rows,
                      "unresolved_headers": [], "ambiguous_versions": []}
     return [vor_book, so_book, vor_so_book]
 
@@ -753,8 +760,20 @@ def _book_table_columns(book: str, sheet: str, table: str) -> list[str]:
         return workbook.table_columns(archive.read(table_file).decode("utf-8"))
 
 
+def _model_rows(kind: str, file_ids: list[int],
+                db_path: str | None) -> tuple[list[str], list[list[Any]]]:
+    """Строки модели Python для листа книги: столбцы и значения (без записи в книгу)."""
+    connection = database.init_db(db_path)
+    try:
+        columns, rows = pq_build(kind, connection, list(file_ids))
+    finally:
+        connection.close()
+    return list(columns), list(rows)
+
+
 def _fill_result_sheet(book: str, sheet: str, table: str, kind: str,
-                       file_ids: list[int], db_path: str | None) -> int:
+                       file_ids: list[int], db_path: str | None,
+                       preset: tuple[list[str], list[list[Any]]] | None = None) -> int:
     """Лист-результат (таблица запроса) заполняется моделью Python — эталоном PQ.
 
     Модель сверена с запросами книги на восьми комплектах (`docs/pq_parity.md`),
@@ -765,14 +784,15 @@ def _fill_result_sheet(book: str, sheet: str, table: str, kind: str,
     Столбцы берутся из таблицы книги: у таблиц-запросов в них лежат
     `queryTableFieldId`, и добавлять столбцы из кода нельзя — Excel такую книгу
     не открывает (0x800A03EC). Столбцы модели, которых в шаблоне ещё нет,
-    попадут на лист после обновления шаблона запросами. Возвращает число строк.
+    попадут на лист после обновления шаблона запросами. `preset` — строки,
+    посчитанные заранее (их же берёт сводная, `core.pivot`), чтобы не считать
+    модель дважды. Возвращает число строк.
     """
-    connection = database.init_db(db_path)
-    try:
-        columns, rows = pq_build(kind, connection, list(file_ids))
-    finally:
-        connection.close()
-    columns, rows = list(columns), list(rows)
+    if preset is None:
+        columns, rows = _model_rows(kind, file_ids, db_path)
+    else:
+        columns, rows = preset
+        columns, rows = list(columns), list(rows)
     existing = _book_table_columns(book, sheet, table)
     if existing and existing != columns:
         rows = [row if isinstance(row, dict) else dict(zip(columns, row)) for row in rows]

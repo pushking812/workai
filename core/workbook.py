@@ -68,30 +68,37 @@ def _kind_of(value: Any) -> str:
     return "text"
 
 
-def _text_cell(ref: str, value: Any) -> str:
+def _text_cell(ref: str, value: Any, style: int | None = None) -> str:
     text = escape(_BAD_XML.sub("", str(value)))
-    return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
+    attr = f' s="{style}"' if style else ""
+    return f'<c r="{ref}"{attr} t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
 
 
-def cell(ref: str, kind: str, value: Any, date_style: int = DATE_STYLE) -> str:
-    """Ячейка листа: `kind` — `text`, `int`, `number`, `date` или `auto` (по значению)."""
+def cell(ref: str, kind: str, value: Any, date_style: int = DATE_STYLE,
+         style: int | None = None) -> str:
+    """Ячейка листа: `kind` — `text`, `int`, `number`, `date` или `auto` (по значению).
+
+    `style` — индекс стиля из `xl/styles.xml` (`add_style`); по умолчанию стиль книги.
+    """
     if value is None or value == "":
         return ""
     if kind == "auto":
         kind = _kind_of(value)
     if kind == "date":
         serial = excel_serial(value)
-        return f'<c r="{ref}" s="{date_style}"><v>{serial}</v></c>' if serial else ""
+        index = style if style is not None else date_style
+        return f'<c r="{ref}" s="{index}"><v>{serial}</v></c>' if serial else ""
     if kind in ("int", "number"):
         try:
             number = float(value) if kind == "number" else int(value)
         except (TypeError, ValueError):
             pass  # не число (например, «Изм.X») — пишем как текст
         else:
+            attr = f' s="{style}"' if style else ""
             if isinstance(number, float) and not number.is_integer():
-                return f'<c r="{ref}"><v>{number}</v></c>'
-            return f'<c r="{ref}"><v>{int(number)}</v></c>'
-    return _text_cell(ref, value)
+                return f'<c r="{ref}"{attr}><v>{number}</v></c>'
+            return f'<c r="{ref}"{attr}><v>{int(number)}</v></c>'
+    return _text_cell(ref, value, style)
 
 
 def sheet_path(zf: zipfile.ZipFile, sheet_name: str) -> str:
@@ -495,6 +502,13 @@ def _extend_empty_table(path: str, sheet: str, table: str) -> bool:
             os.remove(tmp)
 
 
+def has_sheet(path: str, sheet: str) -> bool:
+    """Есть ли в книге лист `sheet` (книга правится как zip, openpyxl не нужен)."""
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    return _has_sheet(path, sheet)
+
+
 def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> bool:
     """Добавляет лист `sheet` с таблицей `table` (шапка `columns` и пустая строка 2), если их нет.
 
@@ -586,3 +600,265 @@ def ensure_table(path: str, sheet: str, table: str, columns: Sequence[str]) -> b
         if os.path.exists(tmp):
             os.remove(tmp)
 
+
+_STYLES_FONTS = re.compile(r'<fonts count="(\d+)"([^>]*)>(.*?)</fonts>', re.S)
+_STYLES_FILLS = re.compile(r'<fills count="(\d+)"([^>]*)>(.*?)</fills>', re.S)
+_STYLES_XFS = re.compile(r'<cellXfs count="(\d+)"([^>]*)>(.*?)</cellXfs>', re.S)
+
+
+def add_style(styles_xml: str, *, bold: bool = False, italic: bool = False,
+              fill: str | None = None, horizontal: str | None = None,
+              indent: int = 0, vertical: str = "top",
+              color: str | None = None) -> tuple[str, int]:
+    """Добавляет в `xl/styles.xml` шрифт, заливку и выравнивание; возвращает (xml, индекс).
+
+    Нужно листу, который Python пишет значениями (`write_values_sheet`): книгу
+    правим как zip, поэтому оформление добавляем сами, а не через openpyxl.
+    `fill` — цвет RGB вида `FFDDEBF7` (заливка сплошная), `color` — цвет текста.
+    """
+    tone = ('<color rgb="%s"/>' % color) if color else '<color theme="1"/>'
+    font = ("<font>%s%s<sz val=\"11\"/>%s<name val=\"Calibri\"/><family val=\"2\"/></font>"
+            % ("<b/>" if bold else "", "<i/>" if italic else "", tone))
+    match = _STYLES_FONTS.search(styles_xml)
+    if not match:
+        raise WorkbookError("В книге нет блока шрифтов (xl/styles.xml)")
+    font_id = int(match.group(1))
+    styles_xml = (styles_xml[:match.start()]
+                  + f'<fonts count="{font_id + 1}"{match.group(2)}>{match.group(3)}{font}</fonts>'
+                  + styles_xml[match.end():])
+
+    fill_id = 0
+    if fill:
+        match = _STYLES_FILLS.search(styles_xml)
+        if not match:
+            raise WorkbookError("В книге нет блока заливок (xl/styles.xml)")
+        fill_id = int(match.group(1))
+        new_fill = ('<fill><patternFill patternType="solid"><fgColor rgb="%s"/>'
+                    '<bgColor indexed="64"/></patternFill></fill>' % fill)
+        styles_xml = (styles_xml[:match.start()]
+                      + f'<fills count="{fill_id + 1}"{match.group(2)}>{match.group(3)}{new_fill}</fills>'
+                      + styles_xml[match.end():])
+
+    match = _STYLES_XFS.search(styles_xml)
+    if not match:
+        raise WorkbookError("В книге нет блока форматов ячеек (xl/styles.xml)")
+    style_id = int(match.group(1))
+    alignment = ""
+    if horizontal or indent or vertical != "top":
+        parts = [f'vertical="{vertical}"']
+        if horizontal:
+            parts.insert(0, f'horizontal="{horizontal}"')
+        if indent:
+            parts.append(f'indent="{indent}"')
+        alignment = "<alignment %s/>" % " ".join(parts)
+    xf = ('<xf numFmtId="0" fontId="%d" fillId="%d" borderId="0" xfId="0"'
+          ' applyFont="1" applyFill="%d" applyAlignment="1">%s</xf>'
+          % (font_id, fill_id, 1 if fill else 0, alignment))
+    styles_xml = (styles_xml[:match.start()]
+                  + f'<cellXfs count="{style_id + 1}"{match.group(2)}>{match.group(3)}{xf}</cellXfs>'
+                  + styles_xml[match.end():])
+    return styles_xml, style_id
+
+
+_COLS_BLOCK = re.compile(r"<cols\b.*?</cols>|<cols\s*/>", re.S)
+_SHEET_PR = re.compile(r"<sheetPr\b[^>]*?/>|<sheetPr\b[^>]*?>.*?</sheetPr>", re.S)
+_OUTLINE_PR = re.compile(r"<outlinePr\b[^>]*?/>")
+
+
+def _outline_sheet_pr(xml: str) -> str:
+    """`sheetPr` с `outlinePr summaryBelow="0"`: строка-заголовок группы стоит выше строк группы."""
+    found = _SHEET_PR.search(xml)
+    if not found:
+        return xml.replace("<dimension", '<sheetPr><outlinePr summaryBelow="0"/></sheetPr><dimension', 1)
+    block = found.group(0)
+    if _OUTLINE_PR.search(block):
+        new = _OUTLINE_PR.sub('<outlinePr summaryBelow="0"/>', block, count=1)
+    elif block.endswith("/>"):
+        new = block[:-2] + '><outlinePr summaryBelow="0"/></sheetPr>'
+    else:
+        head = block.split(">", 1)[0] + ">"
+        new = head + '<outlinePr summaryBelow="0"/>' + block[len(head):]
+    return xml[:found.start()] + new + xml[found.end():]
+
+
+def write_values_sheet(
+    path: str,
+    sheet: str,
+    rows: Sequence[Mapping[str, Any]],
+    style_plan: Mapping[str, Mapping[str, Any]] | None = None,
+    widths: Sequence[int] | None = None,
+    header_height: float | None = None,
+) -> None:
+    """Лист книги заменяется значениями с уровнями «Структуры».
+
+    Строка — словарь `{"cells": [(вид, значение[, имя стиля]), ...], "style": имя,
+    "level": n, "height": h}`; `вид` — `text` или `number`. `style_plan` — имя
+    стиля -> параметры `add_style` (`bold`, `italic`, `fill`, `horizontal`,
+    `indent`). Ширины берутся из `widths`, высота шапки — `header_height`.
+    Остальные листы, таблицы и блок Power Query не трогаются: книга правится как zip.
+    """
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    rows = list(rows)
+    if not rows:
+        raise WorkbookError("Нет строк для листа")
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            sheet_file = sheet_path(src, sheet)
+            sheet_xml = src.read(sheet_file).decode("utf-8")
+            styles_xml = src.read("xl/styles.xml").decode("utf-8")
+            styles: dict[str, int] = {}
+            for name, options in (style_plan or {}).items():
+                styles_xml, styles[name] = add_style(styles_xml, **options)
+            body = []
+            width = max(len(row.get("cells") or ()) for row in rows)
+            span = f'spans="1:{width}"'
+            for number, row in enumerate(rows, 1):
+                attrs = []
+                level = int(row.get("level") or 0)
+                if level:
+                    attrs.append(f'outlineLevel="{level}"')
+                height = row.get("height") or (header_height if number == 1 else None)
+                if height:
+                    attrs.append(f'ht="{height}" customHeight="1"')
+                cells = []
+                for index, spec in enumerate(row.get("cells") or ()):
+                    kind, value = spec[0], spec[1]
+                    style_name = spec[2] if len(spec) > 2 else row.get("style")
+                    style_id = styles.get(style_name) if style_name else None
+                    cells.append(cell(f"{col_letter(index)}{number}", kind, value, style=style_id))
+                body.append(f'<row r="{number}" {span}{"".join(" " + a for a in attrs)}>'
+                            f'{"".join(cells)}</row>')
+            sheet_xml = re.sub(r"<sheetData\b.*?</sheetData>|<sheetData\s*/>",
+                               lambda _m: "<sheetData>" + "".join(body) + "</sheetData>",
+                               sheet_xml, count=1, flags=re.DOTALL)
+            last = f"{col_letter(width - 1)}{len(rows)}"
+            sheet_xml = re.sub(r"<dimension\b[^>]*/>", f'<dimension ref="A1:{last}"/>', sheet_xml, count=1)
+            sheet_xml = _outline_sheet_pr(sheet_xml)
+            if widths:
+                cols = "".join(
+                    f'<col min="{i + 1}" max="{i + 1}" width="{value}" customWidth="1"/>'
+                    for i, value in enumerate(widths))
+                block = f"<cols>{cols}</cols>"
+                if _COLS_BLOCK.search(sheet_xml):
+                    sheet_xml = _COLS_BLOCK.sub(lambda _m: block, sheet_xml, count=1)
+                else:
+                    sheet_xml = sheet_xml.replace("<sheetData", block + "<sheetData", 1)
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename == sheet_file:
+                        data = sheet_xml.encode("utf-8")
+                    elif info.filename == "xl/styles.xml":
+                        data = styles_xml.encode("utf-8")
+                    dst.writestr(info, data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+_RELATION = re.compile(r"<Relationship\b[^>]*/>")
+_REL_TYPE = re.compile(r'Type="([^"]+)"')
+_REL_TARGET = re.compile(r'Target="([^"]+)"')
+_CONNECTION = re.compile(r"<connection\b.*?</connection>", re.S)
+_PIVOT_CACHES = re.compile(r"<pivotCaches\b.*?</pivotCaches>", re.S)
+# Отношения, которые относятся к сводной на модели данных (её части снимаем).
+_PIVOT_REL_SUFFIXES = ("/pivotTable", "/slicer", "/timeline")
+_XML_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+
+def _rels_part(rels_name: str) -> str:
+    """`xl/worksheets/_rels/sheet1.xml.rels` -> `xl/worksheets/sheet1.xml`."""
+    return rels_name.replace("/_rels/", "/")[: -len(".rels")]
+
+
+def _part_of(part: str, target: str) -> str:
+    """Путь части по `Target` отношения (относительно папки части)."""
+    if target.startswith("/"):
+        return target.lstrip("/")
+    return os.path.normpath(os.path.join(os.path.dirname(part), target)).replace("\\", "/")
+
+
+def drop_data_model(path: str) -> list[str]:
+    """Убирает из книги сводную на модели данных и саму модель.
+
+    Лист `Сводная` пишет Python значениями (`core/pivot.py`), поэтому части
+    `pivotTables/*`, `pivotCache/*`, `xl/model/item.data`, `xl/metadata.xml` и
+    соединение `ThisWorkbookDataModel` больше не нужны. Без них Excel не тянет
+    модель при открытии и не пытается перестроить удалённую сводную; запросы
+    Power Query, их соединения и `.pq` остаются. Возвращает список снятых частей.
+    """
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            names = src.namelist()
+            data = {name: src.read(name) for name in names}
+        drop: set[str] = set()
+        for name in names:
+            if not (name.startswith("xl/worksheets/_rels/") and name.endswith(".rels")):
+                continue
+            part = _rels_part(name)
+            keep, pivot_parts = [], []
+            for rel in _RELATION.findall(data[name].decode("utf-8")):
+                kind = _REL_TYPE.search(rel).group(1)
+                target = _part_of(part, _REL_TARGET.search(rel).group(1))
+                (pivot_parts if kind.endswith(_PIVOT_REL_SUFFIXES) else keep).append(
+                    target if kind.endswith(_PIVOT_REL_SUFFIXES) else rel)
+            if not pivot_parts:
+                continue
+            drop.update(pivot_parts)
+            if keep:
+                data[name] = (_XML_HEAD + '<Relationships xmlns="%s">%s</Relationships>'
+                              % (_XML_NS, "".join(keep))).encode("utf-8")
+            else:
+                drop.add(name)
+        for part in [name for name in drop if name.startswith("xl/pivotTables/")]:
+            rels = "xl/pivotTables/_rels/%s.rels" % os.path.basename(part)
+            if rels in data:
+                for rel in _RELATION.findall(data[rels].decode("utf-8")):
+                    drop.add(_part_of(part, _REL_TARGET.search(rel).group(1)))
+                drop.add(rels)
+        drop.update(name for name in names if name.startswith("xl/model/"))
+        if "xl/metadata.xml" in data:
+            drop.add("xl/metadata.xml")
+
+        # книга: список кэшей сводной и отношения на снятые части
+        book = data["xl/workbook.xml"].decode("utf-8")
+        data["xl/workbook.xml"] = _PIVOT_CACHES.sub("", book, count=1).encode("utf-8")
+        rels_name = "xl/_rels/workbook.xml.rels"
+        rels = data[rels_name].decode("utf-8")
+        keep = [rel for rel in _RELATION.findall(rels)
+                if _part_of("xl/workbook.xml", _REL_TARGET.search(rel).group(1)) not in drop]
+        data[rels_name] = (_XML_HEAD + '<Relationships xmlns="%s">%s</Relationships>'
+                           % (_XML_NS, "".join(keep))).encode("utf-8")
+
+        # соединение модели (ThisWorkbookDataModel); соединения запросов остаются
+        if "xl/connections.xml" in data:
+            text = data["xl/connections.xml"].decode("utf-8")
+            data["xl/connections.xml"] = _CONNECTION.sub(
+                lambda match: "" if ('name="ThisWorkbookDataModel"' in match.group(0)
+                                     or 'command="Model"' in match.group(0)) else match.group(0),
+                text).encode("utf-8")
+
+        # типы содержимого: убираем снятые части и расширение .data
+        types = data["[Content_Types].xml"].decode("utf-8")
+        for part in drop:
+            types = re.sub(r'<Override PartName="/%s"[^>]*/>' % re.escape(part), "", types)
+        if not any(name.endswith(".data") and name not in drop for name in names):
+            types = re.sub(r'<Default Extension="data"[^>]*/>', "", types)
+        data["[Content_Types].xml"] = types.encode("utf-8")
+
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+            for info in src.infolist():
+                if info.filename in drop:
+                    continue
+                dst.writestr(info, data[info.filename])
+        os.replace(tmp, path)
+        return sorted(drop)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)

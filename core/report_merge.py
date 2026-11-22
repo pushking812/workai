@@ -7,9 +7,9 @@
 
 Для отчётов `ВОР+СО` лист `Данные` — объединённая таблица связи: 34 колонки
 `core.pq_model.link_table` (эталон запроса `Связь_ВОР_СО`) плюс `Источник`
-(ТЗ п. 7.3.2). По ней строится сводная, поэтому Python оставляет лист `Сводная`
-пустым: модель данных и DAX-меры собирает только Excel
-(`scripts/merged_pivot.ps1`, `docs/rework.md` п. 3.1).
+(ТЗ п. 7.3.2). Лист `Сводная` считает Python (`core/pivot.py`) по этим же строкам:
+модель данных, сводная таблица и Excel при сборке не нужны. Строки идут
+проект → работа → материал → строка СО, группировка — Excel «Структура».
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import os
 import re
 from typing import Any
 
-from core import database, documents_store
+from core import database, documents_store, pivot
 from core.pq_model import link_table
 
 MERGED_ROOT = os.path.join("data", "reports", "_merged")
@@ -144,8 +144,7 @@ def _build_book(connection: Any, path: str, report_type: str,
     """Книга одного типа: метаданные, данные с колонкой `Источник`, ошибки.
 
     Для отчёта `ВОР+СО` лист `Данные` — объединённая таблица связи (`_link_rows`),
-    а лист `Сводная` остаётся пустым: сводную и модель данных строит Excel
-    (`scripts/merged_pivot.ps1`).
+    а лист `Сводная` считает `core.pivot` по этим же строкам (без пивота и Excel).
     """
     import openpyxl
 
@@ -193,7 +192,9 @@ def _build_book(connection: Any, path: str, report_type: str,
 
     sheets = [meta_sheet, data_sheet]
     if linked:
-        sheets.append(workbook.create_sheet(SHEET_PIVOT))  # заполнит scripts/merged_pivot.ps1
+        pivot_sheet = workbook.create_sheet(SHEET_PIVOT)
+        pivot.write_openpyxl_sheet(pivot_sheet, pivot.build(link_rows, columns))
+        sheets.append(pivot_sheet)
     errors_sheet = workbook.create_sheet(SHEET_ERRORS)
     for line in error_rows if len(error_rows) > 1 else [["", "", "Замечаний нет"]]:
         errors_sheet.append(line)

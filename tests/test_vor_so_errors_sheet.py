@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import importlib
 import os
+import re
 import shutil
 import zipfile
 
@@ -105,6 +106,11 @@ def test_errors_sheet_is_filled_from_model(tmp_path, vor_so):
     assert [[_serial(value) for value in row] for row in values[1:]] == [
         [_serial(value) for value in row] for row in expected]
     assert sheet.tables["Ошибки"].ref == f"A1:{query_builder._col_letter(len(columns) - 1)}{len(expected) + 1}"
+    # имя внешнего диапазона запроса идёт за таблицей: иначе Excel «лечит» книгу
+    with zipfile.ZipFile(book["path"]) as archive:
+        book_xml = archive.read("xl/workbook.xml").decode("utf-8")
+    assert (f'>Ошибки!$A$1:${query_builder._col_letter(len(columns) - 1)}${len(expected) + 1}'
+            "</definedName>" in book_xml)
 
 
 def test_errors_sheet_without_data_keeps_empty_row(tmp_path, vor_so):
@@ -144,3 +150,33 @@ def test_real_template_keeps_query_table_columns(tmp_path):
     assert sheet.tables["Ошибки"].ref == "A1:L2"
     assert sheet["A2"].value == "дубль номера в СО" and sheet["E2"].value == "5"
     assert isinstance(sheet["D2"].value, (dt.date, dt.datetime))  # дата, а не число
+
+
+def test_external_data_name_follows_table_range(tmp_path):
+    """Имя внешнего диапазона запроса (`ExternalData_N`) идёт за диапазоном таблицы.
+
+    Книга шаблона — таблица-запрос: если `ref` таблицы вырос, а имя осталось от
+    шапки, Excel при открытии «лечит» книгу и выбрасывает `queryTables/queryTableN.xml`
+    (COM отдаёт 0x800A03EC). Проверено на живой книге: правка одного имени
+    возвращает открытие.
+    """
+    template = os.path.join(ROOT, query_builder.VOR_SO_TEMPLATE["path"])
+    if not os.path.isfile(template):
+        pytest.skip("нет шаблона ВОР+СО")
+    book = str(shutil.copy2(template, tmp_path / "книга.xlsx"))
+    columns = list(sheets.ERROR_COLUMNS)
+    rows = [["дубль номера в СО", "Ш", "1", 46162, "5", None, 2, "Работа", None, None, "Пояснение", "К"],
+            ["дубль номера в ВОР", "Ш", "1", 46162, "7", None, 1, "Работа", None, None, "Пояснение", "К"]]
+    workbook.fill_table(book, "Ошибки", "Ошибки", columns, rows, kinds={"ДатаИзм": "date"})
+    with zipfile.ZipFile(book) as archive:
+        book_xml = archive.read("xl/workbook.xml").decode("utf-8")
+        sheet_file = workbook.sheet_path(archive, "Ошибки")
+        table_file = workbook.table_path(archive, sheet_file, "Ошибки")
+        table = archive.read(table_file).decode("utf-8")
+        table_rels = archive.read("xl/tables/_rels/%s.rels" % os.path.basename(table_file)).decode("utf-8")
+    index = workbook.sheet_index(book_xml, "Ошибки")
+    assert re.search(r'<definedName name="ExternalData_\d+" localSheetId="%d"[^>]*>'
+                     r"Ошибки!\$A\$1:\$L\$3</definedName>" % index, book_xml)
+    assert 'ref="A1:L3"' in table
+    assert "queryTables/queryTable" in table_rels  # связка таблицы с запросом осталась
+    assert "!$A$1:$L$2<" not in book_xml

@@ -21,6 +21,9 @@ _ROW = re.compile(r'<row\b[^>]*\br="(\d+)"[^>]*?(?:/>|>.*?</row>)', re.DOTALL)
 _TABLE_COLUMN = re.compile(r"<tableColumn\b[^>]*/>")
 _TABLE_REF = re.compile(r'(<table\b[^>]*?\bref=")[^"]*(")')
 _FILTER_REF = re.compile(r'(<autoFilter\b[^>]*?\bref=")[^"]*(")')
+_SHEET = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*/>')
+_DEFINED_NAME = re.compile(r"<definedName\b([^>]*)>([^<]*)</definedName>")
+_RANGE_TAIL = re.compile(r"(\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)$")
 
 
 class WorkbookError(Exception):
@@ -238,6 +241,39 @@ def rewrite_table(xml: str, columns: Sequence[str], header_row: int, last_row: i
                   xml, count=1, flags=re.DOTALL)
 
 
+def sheet_index(workbook_xml: str, sheet: str) -> int | None:
+    """Номер листа в книге (с нуля) — то, что Excel кладёт в `localSheetId`."""
+    names = [unescape(match.group(1)) for match in _SHEET.finditer(workbook_xml)]
+    return names.index(sheet) if sheet in names else None
+
+
+def absolute_range(ref: str) -> str:
+    """`A1:L11` -> `$A$1:$L$11`: так диапазон записывается в имени книги."""
+    return ":".join("$" + re.sub(r"([A-Z]+)(\d+)", r"\1$\2", part) for part in ref.split(":"))
+
+
+def sync_external_name(workbook_xml: str, sheet: str, ref: str) -> str:
+    """Имя внешнего диапазона запроса (`ExternalData_N`) листа приводит к диапазону таблицы.
+
+    У таблицы-запроса Excel сверяет имя `ExternalData_N` (`localSheetId` = номер
+    листа) с диапазоном таблицы. Разошлись — при открытии книгу «лечат», выбрасывают
+    часть `queryTables/queryTableN.xml`, а COM отдаёт 0x800A03EC. Имя листа в
+    значении (с кавычками, если нужно) берётся из книги, меняется только диапазон.
+    """
+    index = sheet_index(workbook_xml, sheet)
+    if index is None:
+        return workbook_xml
+
+    def replace(match: re.Match) -> str:
+        attrs, value = match.group(1), match.group(2)
+        if ('name="ExternalData_' not in attrs or f'localSheetId="{index}"' not in attrs
+                or "!" not in value):
+            return match.group(0)
+        return match.group(0).replace(value, _RANGE_TAIL.sub(absolute_range(ref), value), 1)
+
+    return _DEFINED_NAME.sub(replace, workbook_xml)
+
+
 def fill_table(
     path: str,
     sheet: str,
@@ -249,7 +285,9 @@ def fill_table(
     """В книге `path` заменяет строки таблицы `table` (лист `sheet`) на `rows`.
 
     `rows` — словари с ключами-именами столбцов или списки значений в порядке
-    `columns`. Файл перезаписывается целиком, остальные части книги не меняются.
+    `columns`. Файл перезаписывается целиком; кроме листа и таблицы правится имя
+    внешнего диапазона запроса этого листа (`sync_external_name`), иначе Excel
+    не открывает книгу.
     """
     if not os.path.isfile(path):
         raise WorkbookError(f"Книга не найдена: {path}")
@@ -262,13 +300,20 @@ def fill_table(
             table_file = table_path(src, sheet_file, table)
             table_xml = src.read(table_file).decode("utf-8")
             header_row = table_header_row(table_xml)
+            last_row = header_row + len(rows)
             styles_xml, date_style = (add_date_style(src.read("xl/styles.xml").decode("utf-8"))
                                       if "xl/styles.xml" in src.namelist() else (None, DATE_STYLE))
             replaced = {
                 sheet_file: rewrite_sheet(src.read(sheet_file).decode("utf-8"), columns, header_row,
                                           rows, kinds, date_style=date_style),
-                table_file: rewrite_table(table_xml, columns, header_row, header_row + len(rows)),
+                table_file: rewrite_table(table_xml, columns, header_row, last_row),
             }
+            if "xl/workbook.xml" in src.namelist():
+                book_xml = src.read("xl/workbook.xml").decode("utf-8")
+                synced = sync_external_name(book_xml, sheet,
+                                            f"A{header_row}:{col_letter(len(columns) - 1)}{last_row}")
+                if synced != book_xml:
+                    replaced["xl/workbook.xml"] = synced
             if styles_xml is not None:
                 replaced["xl/styles.xml"] = styles_xml
             with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:

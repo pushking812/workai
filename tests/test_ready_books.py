@@ -17,6 +17,7 @@ import openpyxl
 import pytest
 
 from core import query_builder, workbook
+from core.pq_model import sheets as pq_sheets
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VOR_TEMPLATE = os.path.join(ROOT, "PQ", "ВОР", "шаблон ВОР.xlsx")
@@ -149,16 +150,17 @@ def test_vor_so_results_filled_and_queries_off_on_open(tmp_path, monkeypatch):
     # столбцы листа берутся из шаблона: у таблиц-запросов в них queryTableFieldId
     crossing = _columns(template, "Пересечение", "Пересечение")
     assert _header(book_path, "Пересечение") == crossing
-    assert crossing == ["ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "NППСО",
-                        "СО_Наименование", "СтрокВОР", "СтрокСО", "КлючСО"]
+    assert crossing == list(pq_sheets.CROSSING_COLUMNS)          # 9 колонок, со «Связь»
     link = _columns(template, "Связь_ВОР_СО", "Связь_ВОР_СО")
     assert _header(book_path, "Связь_ВОР_СО") == link and len(link) == 34
     only_so = _columns(template, "Только_в_СО", "Только_в_СО")
-    assert _header(book_path, "Только_в_СО") == only_so and len(only_so) == 15
+    assert _header(book_path, "Только_в_СО") == only_so
+    assert only_so == list(pq_sheets.ONLY_SO_COLUMNS)            # все 21 колонка СО
     book = openpyxl.load_workbook(book_path)
     try:
         assert book["Пересечение"]["A2"].value == "Ш-1"
-        assert book["Пересечение"]["H2"].value == "К"           # КлючСО — последний столбец шаблона
+        assert book["Пересечение"]["H2"].value == "по номеру"     # Связь — предпоследний столбец
+        assert book["Пересечение"]["I2"].value == "К"             # КлючСО — последний
         assert book["Только_в_СО"]["A2"].value == "8_table_1|2"
         assert book["Только_в_ВОР"]["A2"].value == "7_table_1|3"
         assert book["Связь_ВОР_СО"]["A2"].value == "7_table_1|2"

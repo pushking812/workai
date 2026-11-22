@@ -11,8 +11,12 @@ import zipfile
 
 import pytest
 
+from core import workbook as xlsx
+from core.pq_model import sheets as pq_sheets
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCE = os.path.join(ROOT, "PQ", "ВОР", "шаблон ВОР.xlsx")
+WORKING = os.path.join(ROOT, "PQ", "ВОР+СО", "шаблон ВОР+СО.xlsx")
 
 pytestmark = pytest.mark.skipif(not os.path.isfile(SOURCE), reason="нет шаблона ВОР (xlsx в .gitignore)")
 
@@ -105,3 +109,91 @@ def test_link_query_has_pair_columns(book):
     for column in ("ВОР_СтрокГруппы", "СО_СтрокГруппы", "СО_УчтеноОдинРаз", "ВОР_УчтеноОдинРаз", "СтатусПары", "ОценкаПары", "ЭтоПара"):
         assert column in module.QUERY_SHEETS["Связь_ВОР_СО"][0]
         assert f'"{column}"' in code
+
+
+def test_builder_columns_match_python_sheets(book):
+    """Заготовки таблиц сборщика = колонки модели Python (`Пересечение`, `Только_в_СО`)."""
+    module, _z = book
+    assert module.QUERY_SHEETS["Пересечение"][0] == list(pq_sheets.CROSSING_COLUMNS)
+    assert module.QUERY_SHEETS["Только_в_СО"][0] == list(pq_sheets.ONLY_SO_COLUMNS)
+    for name, (columns, widths) in module.QUERY_SHEETS.items():
+        assert len(widths) <= len(columns), name   # недостающие ширины сборщик добивает сам
+
+
+def _sheet(target: str, sheet: str) -> tuple[list[str], str]:
+    """Тексты ячеек 1-й строки листа и XML листа."""
+    with zipfile.ZipFile(target) as z:
+        text = z.read(xlsx.sheet_path(z, sheet)).decode("utf-8")
+        strings = re.findall(r"<si><t[^>]*>(.*?)</t></si>",
+                             z.read("xl/sharedStrings.xml").decode("utf-8"), re.DOTALL)
+    header = [strings[int(i)] for i in re.findall(r'<c r="[A-Z]+1"[^>]*t="s"><v>(\d+)</v></c>', text)]
+    return header, text
+
+
+def _table(target: str, sheet: str) -> str:
+    with zipfile.ZipFile(target) as z:
+        sheet_file = xlsx.sheet_path(z, sheet)
+        return z.read(xlsx.table_path(z, sheet_file, sheet)).decode("utf-8")
+
+
+@pytest.mark.skipif(not os.path.isfile(WORKING), reason="нет шаблона ВОР+СО (xlsx в .gitignore)")
+def test_working_template_columns_match_queries():
+    """Рабочий шаблон отдаёт столько же столбцов, сколько запросы и модель Python."""
+    assert _sheet(WORKING, "Пересечение")[0] == list(pq_sheets.CROSSING_COLUMNS)
+    assert _sheet(WORKING, "Только_в_СО")[0] == list(pq_sheets.ONLY_SO_COLUMNS)
+
+
+def _query(target: str, sheet: str) -> str:
+    """XML queryTable листа (часть, которая связывает таблицу с запросом)."""
+    with zipfile.ZipFile(target) as z:
+        table = os.path.basename(xlsx.table_path(z, xlsx.sheet_path(z, sheet), sheet))
+        rels = z.read(f"xl/tables/_rels/{table}.rels").decode("utf-8")
+        return z.read("xl/queryTables/" + re.search(r'Target="\.\./queryTables/([^"]+)"', rels).group(1)).decode("utf-8")
+
+
+@pytest.fixture()
+def stale_book(tmp_path, monkeypatch):
+    """Книга, собранная до правки запросов: `Пересечение` без `Связь`, `Только_в_СО` из 15 колонок."""
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "scripts"))
+    monkeypatch.chdir(ROOT)
+    module = importlib.import_module("make_vor_so_template")
+    target = str(tmp_path / "старая.xlsx")
+    monkeypatch.setattr(module, "TARGET", target)
+    full = {name: (list(columns), list(widths)) for name, (columns, widths) in module.QUERY_SHEETS.items()}
+    stale = dict(full)
+    stale["Пересечение"] = ([c for c in full["Пересечение"][0] if c != "Связь"], full["Пересечение"][1][:8])
+    stale["Только_в_СО"] = (["ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка",
+                            "Раздел", "Комплект", "NПП", "НаименованиеИТехХар", "ЕдИзм", "КолВо", "Примечание", "КлючСО"],
+                           [46, 28, 14, 12, 50, 9, 8, 50, 12, 10, 60, 10, 10, 30, 60])
+    monkeypatch.setattr(module, "QUERY_SHEETS", stale)
+    module.build()
+    monkeypatch.setattr(module, "QUERY_SHEETS", full)
+    return module, target, full
+
+
+def test_sync_columns_catches_up_stale_book(stale_book):
+    """`sync_columns` догоняет шапки старой книги, не трогая строки и ячейку даты 2-й строки."""
+    module, target, full = stale_book
+    assert "Связь" not in _table(target, "Пересечение")
+    assert len(re.findall(r"<queryTableField\b", _query(target, "Только_в_СО"))) == 15
+    assert module.sync_columns(target) == ["Пересечение", "Только_в_СО"]
+    assert module.sync_columns(target) == []          # повтор ничего не меняет
+    for name in ("Пересечение", "Только_в_СО"):
+        columns = full[name][0]
+        last = xlsx.col_letter(len(columns) - 1)
+        header, text = _sheet(target, name)
+        assert header == columns
+        header_row = re.search(r'<row r="1".*?</row>', text, re.DOTALL).group(0)
+        assert "style=" not in header_row   # у ячейки <c> формат задаёт s, style бывает только у <col>
+        assert f'<c r="{xlsx.col_letter(columns.index("ДатаИзм"))}1" s="' in header_row
+        assert f'<tableColumns count="{len(columns)}">' in _table(target, name)
+        assert f'ref="A1:{last}2"' in _table(target, name)
+        assert f'<dimension ref="A1:{last}2"/>' in text
+        assert f'<queryTableFields count="{len(columns)}">' in _query(target, name)
+        assert f'nextId="{len(columns) + 1}"' in _query(target, name)
+        # ячейка даты во 2-й строке на месте: на ней держится формат даты (test_template_dates)
+        date_cell = xlsx.col_letter(columns.index("ДатаИзм")) + "2"
+        assert f'<c r="{date_cell}" s="' in text
+    with zipfile.ZipFile(target) as z:
+        book = z.read("xl/workbook.xml").decode("utf-8")
+    assert "Только_в_СО!$A$1:$U$2" in book and "Пересечение!$A$1:$I$2" in book

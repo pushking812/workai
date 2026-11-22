@@ -11,6 +11,9 @@
 
 Запуск (нужны пакеты проекта, например из venv): `python -I -X utf8 scripts/make_vor_so_template.py`.
 Книга-источник не меняется. Код запросов записывается через `scripts/pq_sync.py import --add --prune`.
+Догнать столбцы уже собранной книги (запрос стал отдавать больше колонок) без пересборки:
+`--columns [<книга>]` — меняются только определения столбцов таблиц-запросов, шапка, ширины и `ExternalData_1`;
+модель данных, сводная, стили и строки остаются (пересборка их стирает).
 """
 
 from __future__ import annotations
@@ -21,7 +24,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
-from xml.sax.saxutils import escape
+from xml.sax.saxutils import escape, unescape
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -55,9 +58,12 @@ PARAMS_HINTS = [
 QUERY_SHEETS: dict[str, tuple[list[str], list[int]]] = {
     "Пересечение": (["ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "NППСО", "СО_Наименование", "СтрокВОР", "СтрокСО", "Связь", "КлючСО"],
                     [28, 14, 12, 12, 60, 10, 10, 34, 60]),
-    "Только_в_СО": (["ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка", "Раздел", "Комплект",
-                     "NПП", "НаименованиеИТехХар", "ЕдИзм", "КолВо", "Примечание", "КлючСО"],
-                    [46, 28, 14, 12, 50, 9, 8, 50, 12, 10, 60, 10, 10, 30, 60]),
+    # `Только_в_СО.pq` отдаёт все колонки `СО_Строки`: `Table.ReorderColumns` только ставит
+    # перечисленные вперёд, остальные остаются на своих местах — шапка листа = шапка `ФайлBinary` книги СО.
+    "Только_в_СО": (["ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка", "Раздел",
+                     "РазделНПП", "Комплект", "NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение", "КодПродукции", "Поставщик",
+                     "ЕдИзм", "КолВо", "Масса1ЕдКг", "Примечание", "Проверка", "КлючСО"],
+                    [46, 28, 14, 12, 50, 9, 8, 50, 14, 12, 10, 60, 14, 14, 14, 10, 10, 14, 30, 14, 60]),
     "Только_в_ВОР": (["ИдСтроки", "ШифрПроекта", "НомИзмПроекта", "ДатаИзм", "ИмяФайла", "Таблица", "Строка", "Раздел", "NПП",
                       "НаименованиеРабот", "ЕдИзм", "КолВо", "ДопКолВО", "NППСО", "Причина", "КлючСО"],
                      [46, 28, 14, 12, 50, 9, 8, 50, 10, 60, 10, 10, 20, 12, 24, 60]),
@@ -194,6 +200,183 @@ def _params_sheet(files: dict[str, bytes], n: int, table_id: int) -> None:
         f'<autoFilter ref="A1:C2"/><tableColumns count="3">{columns}</tableColumns>'
         '<tableStyleInfo name="TableStyleMedium2" showFirstColumn="0" showLastColumn="0" '
         'showRowStripes="1" showColumnStripes="0"/></table>').encode("utf-8")
+
+
+def _rel_map(text: str) -> dict[str, str]:
+    """Id -> Target из файла связей (порядок атрибутов в теге не важен)."""
+    result: dict[str, str] = {}
+    for tag in re.findall(r"<Relationship\b[^>]*/>", text):
+        ident, target = re.search(r'Id="([^"]+)"', tag), re.search(r'Target="([^"]+)"', tag)
+        if ident and target:
+            result[ident.group(1)] = target.group(1)
+    return result
+
+
+def _sheet_parts(files: dict[str, bytes]) -> dict[str, tuple[str, str, str]]:
+    """Имя листа -> (лист, таблица, queryTable) в путях пакета."""
+    book_rels = _rel_map(files["xl/_rels/workbook.xml.rels"].decode("utf-8"))
+    parts: dict[str, tuple[str, str, str]] = {}
+    for tag in re.findall(r"<sheet\b[^>]*/>", files["xl/workbook.xml"].decode("utf-8")):
+        name = re.search(r'name="([^"]+)"', tag).group(1)
+        target = book_rels[re.search(r'r:id="([^"]+)"', tag).group(1)]
+        sheet = target if target.startswith("xl/") else "xl/" + target.lstrip("/")
+        sheet_rels = sheet.replace("worksheets/", "worksheets/_rels/") + ".rels"
+        tables = [t for t in _rel_map(files[sheet_rels].decode("utf-8")).values()
+                  if t.startswith("../tables/")] if sheet_rels in files else []
+        if not tables:
+            continue
+        table = "xl/" + tables[0][len("../"):]
+        table_rels = table.replace("tables/", "tables/_rels/") + ".rels"
+        queries = [t for t in _rel_map(files[table_rels].decode("utf-8")).values()
+                   if t.startswith("../queryTables/")] if table_rels in files else []
+        if queries:
+            parts[name] = (sheet, table, "xl/" + queries[0][len("../"):])
+    return parts
+
+
+def _attribute(item: str, name: str, value: int | str) -> str:
+    """Атрибут готового тега: есть — заменить значение, нет — добавить перед `/>`."""
+    if re.search(rf'\b{name}="[^"]*"', item):
+        return re.sub(rf'\b{name}="[^"]*"', f'{name}="{value}"', item, count=1)
+    return f'{item[:-2]} {name}="{value}"/>'
+
+
+def _table_columns(block: str, columns: list[str]) -> str:
+    """Блок `tableColumns` в порядке `columns`; известные столбцы сохраняют прочие атрибуты."""
+    old = {re.search(r'name="([^"]+)"', item).group(1): item
+           for item in re.findall(r"<tableColumn\b[^>]*/>", block)}
+    items = []
+    for number, name in enumerate(columns, 1):
+        item = old.get(name) or (f'<tableColumn id="{number}" uniqueName="{number}"'
+                                 f' name="{escape(name)}" queryTableFieldId="{number}"/>')
+        for attribute in ("id", "uniqueName", "queryTableFieldId"):
+            item = _attribute(item, attribute, number)
+        items.append(item)
+    return f'<tableColumns count="{len(columns)}">' + "".join(items) + "</tableColumns>"
+
+
+def _query_fields(block: str, columns: list[str]) -> str:
+    """Блок `queryTableFields` в порядке `columns` (номера идут по порядку)."""
+    old = {re.search(r'name="([^"]+)"', item).group(1): item
+           for item in re.findall(r"<queryTableField\b[^>]*/>", block)}
+    items = []
+    for number, name in enumerate(columns, 1):
+        item = old.get(name) or (f'<queryTableField id="{number}" name="{escape(name)}"'
+                                 f' tableColumnId="{number}"/>')
+        for attribute in ("id", "tableColumnId"):
+            item = _attribute(item, attribute, number)
+        items.append(item)
+    return f'<queryTableFields count="{len(columns)}">' + "".join(items) + "</queryTableFields>"
+
+
+def _shared_strings(text: str, values: list[str]) -> tuple[str, dict[str, int]]:
+    """Индексы строк в `sharedStrings.xml`; недостающие дописываются в конец."""
+    items = re.findall(r"<si>.*?</si>", text, re.DOTALL)
+    plain: dict[str, int] = {}
+    for index, item in enumerate(items):
+        match = re.fullmatch(r"<si><t[^>]*>(.*?)</t></si>", item, re.DOTALL)
+        if match:
+            plain[unescape(match.group(1))] = index
+    indexes: dict[str, int] = {}
+    for value in values:
+        if value not in plain:
+            plain[value] = len(items)
+            items.append(f'<si><t xml:space="preserve">{escape(value)}</t></si>')
+        indexes[value] = plain[value]
+    text = re.sub(r"<si>.*</si>", lambda _m: "".join(items), text, flags=re.DOTALL)
+    if not re.search(r"<si>", text):
+        # пустой `sharedStrings.xml` из сборщика записан как самозакрытый тег
+        text = re.sub(r"<sst\b([^>]*)/>", lambda m: f"<sst{m.group(1)}>" + "".join(items) + "</sst>",
+                      text, count=1)
+    return re.sub(r'count="\d+" uniqueCount="\d+"', f'count="{len(items)}" uniqueCount="{len(items)}"',
+                  text, count=1), indexes
+
+
+def _sync_sheet(text: str, columns: list[str], widths: list[int],
+                indexes: dict[str, int]) -> tuple[str, int]:
+    """Шапка листа и ширины по `columns`; строки данных и формат даты остаются как были."""
+    last = qb._col_letter(len(columns) - 1)
+    rows = [int(r) for r in re.findall(r'<row r="(\d+)"', text)]
+    last_row = max(rows) if rows else 1
+    styled = re.search(r'<col\b[^>]*\bstyle="(\d+)"', text)
+    date_style = int(styled.group(1)) if styled else None
+    widths = list(widths) + [14] * (len(columns) - len(widths))
+    cell_style = f' s="{date_style}"' if date_style else ""
+    col_style = f' style="{date_style}"' if date_style else ""
+    cells = "".join(
+        f'<c r="{qb._col_letter(i - 1)}1"' + (cell_style if name == "ДатаИзм" else "")
+        + f' t="s"><v>{indexes[name]}</v></c>' for i, name in enumerate(columns, 1))
+    cols = "".join(
+        f'<col min="{i}" max="{i}" width="{width}"' + (col_style if name == "ДатаИзм" else "")
+        + ' customWidth="1"/>' for i, (name, width) in enumerate(zip(columns, widths), 1))
+    head = re.search(r'<row r="1"[^>]*>', text)
+    extra = re.sub(r'\s(?:r|spans)="[^"]*"', "", head.group(0)[len("<row"):-1]).strip() if head else ""
+    row = (f'<row r="1" spans="1:{len(columns)}"' + (f" {extra}" if extra else "") + f">{cells}</row>")
+    text = re.sub(r'<row r="1"[^>]*>.*?</row>', lambda _m: row, text, count=1, flags=re.DOTALL)
+    text = re.sub(r"<cols>.*?</cols>", lambda _m: f"<cols>{cols}</cols>", text, count=1, flags=re.DOTALL)
+    return re.sub(r'<dimension ref="[^"]*"/>', f'<dimension ref="A1:{last}{last_row}"/>', text, count=1), last_row
+
+
+def sync_columns(target: str, sheets: dict[str, tuple[list[str], list[int]]] | None = None) -> list[str]:
+    """Догоняет шапки таблиц-запросов книги до `QUERY_SHEETS` без пересборки книги.
+
+    Пересборка (`build`) стирает модель данных и сводную, которые пользователь добавил
+    вручную; здесь меняются только определения столбцов таблицы и запроса, ячейки шапки,
+    ширины, `dimension` и имя `ExternalData_1`. Строки данных, стили (в том числе ячейка
+    даты во 2-й строке) и код запросов остаются как были. Возвращает имена догнанных листов.
+    """
+    sheets = sheets or QUERY_SHEETS
+    with zipfile.ZipFile(target) as src:
+        order = [item.filename for item in src.infolist()]
+        files = {name: src.read(name) for name in order}
+    parts = _sheet_parts(files)
+
+    def _current(name: str) -> list[str]:
+        return re.findall(r'<tableColumn\b[^>]*\bname="([^"]+)"', files[parts[name][1]].decode("utf-8"))
+
+    known = {name: (list(columns), list(widths)) for name, (columns, widths) in sheets.items()
+             if name in parts and _current(name) != list(columns)}
+    if not known:
+        return []
+    files["xl/sharedStrings.xml"], indexes = _shared_strings(
+        files["xl/sharedStrings.xml"].decode("utf-8"), [c for columns, _w in known.values() for c in columns])
+    changed: list[str] = []
+    for name in known:
+        columns, widths = known[name]
+        sheet_path, table_path, query_path = parts[name]
+        text, last_row = _sync_sheet(files[sheet_path].decode("utf-8"), columns, widths, indexes)
+        files[sheet_path] = text.encode("utf-8")
+        last = qb._col_letter(len(columns) - 1)
+        table = re.sub(r"<tableColumns\b[^>]*>.*?</tableColumns>",
+                       lambda m: _table_columns(m.group(0), columns),
+                       files[table_path].decode("utf-8"), flags=re.DOTALL)
+        for tag in ("table", "autoFilter"):
+            table = re.sub(rf'(<{tag}\b[^>]*\bref=")[^"]*(")', rf'\g<1>A1:{last}{last_row}\g<2>', table, count=1)
+        files[table_path] = table.encode("utf-8")
+        query = re.sub(r"<queryTableFields\b[^>]*>.*?</queryTableFields>",
+                       lambda m: _query_fields(m.group(0), columns),
+                       files[query_path].decode("utf-8"), flags=re.DOTALL)
+        query = re.sub(r'\bnextId="\d+"', f'nextId="{len(columns) + 1}"', query, count=1)
+        files[query_path] = query.encode("utf-8")
+        changed.append(name)
+    ranges = {name: f"{name}!$A$1:${qb._col_letter(len(known[name][0]) - 1)}$2" for name in changed}
+
+    def _rename(match: re.Match) -> str:
+        header = match.group(2).split("!")[0]
+        if header not in ranges:
+            return match.group(0)
+        return (f'<definedName name="ExternalData_1" localSheetId="{match.group(1)}" hidden="1">'
+                f"{ranges[header]}</definedName>")
+
+    files["xl/workbook.xml"] = re.sub(
+        r'<definedName name="ExternalData_1" localSheetId="(\d+)" hidden="1">([^<]*)</definedName>',
+        _rename, files["xl/workbook.xml"].decode("utf-8")).encode("utf-8")
+    tmp = target + ".new"
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+        for name in order:
+            dst.writestr(name, files[name])
+    os.replace(tmp, target)
+    return changed
 
 
 def build() -> None:
@@ -340,8 +523,15 @@ def prepare_queries() -> str:
 
 def main() -> int:
     global TARGET
-    if len(sys.argv) > 1:  # другой файл результата: шаблон со сводной таблицей остаётся нетронутым
-        TARGET = sys.argv[1]
+    args = [arg for arg in sys.argv[1:] if not arg.startswith("--")]
+    if "--columns" in sys.argv:
+        # догнать столбцы существующей книги: модель, сводная, стили и строки остаются
+        target = args[0] if args else TARGET
+        changed = sync_columns(target)
+        print("Столбцы обновлены:", target, "—", ", ".join(changed) if changed else "нечего менять")
+        return 0
+    if args:  # другой файл результата: шаблон со сводной таблицей остаётся нетронутым
+        TARGET = args[0]
     build()
     print("Книга собрана:", TARGET)
     queries = prepare_queries()

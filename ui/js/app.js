@@ -38,6 +38,7 @@ const state = {
   selectedReports: new Set(),
   reportsAfterSave: null,
   forceUpdate: false,
+  useViewer: false,
 };
 
 // Папки поиска = выбранные комплекты внутри корневой папки.
@@ -579,7 +580,7 @@ function fileRow(row) {
   tr.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     showContextMenu(event.clientX, event.clientY, [
-      { label: "Открыть документ", action: () => api().open_document(row.path) },
+      { label: "Открыть документ", action: () => openDocument(row) },
       { label: "Открыть сохранённые данные", action: () => openCsv(row) },
       { label: "Удалить сохранённые данные", action: () => onDeleteDocumentData(row) },
     ]);
@@ -982,13 +983,29 @@ async function onMergeReports() {
   setStatus("Объединено: книг " + books.length + " — " + books.map((b) => b.path).join(", "), null);
 }
 
+// Встроенный просмотр (настройка): doc/docx/xlsx идут в своё окно, остальное — как раньше.
+const VIEWER_EXTENSIONS = /\.(doc|docx|xlsx)$/i;
+function viewerPath(path) {
+  return state.useViewer && VIEWER_EXTENSIONS.test(String(path || ""));
+}
+
 async function openDocument(row) {
   if (!row.path) {
     setStatus("У файла нет пути", null);
     return;
   }
-  const result = await api().open_document(row.path);
-  if (result.status !== "ok") showError(result.message || "Не удалось открыть документ");
+  const useViewer = viewerPath(row.path);
+  const result = useViewer
+    ? await api().open_viewer(row.path)
+    : await api().open_document(row.path);
+  if (result.status === "ok") return;
+  // Старый .doc без Word посмотреть нечем — открываем как раньше.
+  if (result.fallback) {
+    const opened = await api().open_document(row.path);
+    if (opened.status !== "ok") showError(opened.message || "Не удалось открыть документ");
+    return;
+  }
+  showError(result.message || "Не удалось открыть документ");
 }
 
 async function openCsv(row) {
@@ -996,8 +1013,16 @@ async function openCsv(row) {
     setStatus("У файла нет сохранённых данных", null);
     return;
   }
-  const result = await api().open_document_data(row.id);
-  if (result.status !== "ok") showError(result.message || "Не удалось открыть сохранённые данные");
+  // Встроенный просмотр: книга собирается без Excel, окно показывает её само.
+  const useViewer = state.useViewer;
+  const result = await api().open_document_data(row.id, useViewer);
+  if (result.status !== "ok") {
+    showError(result.message || "Не удалось открыть сохранённые данные");
+    return;
+  }
+  if (!useViewer) return;
+  const shown = await api().open_viewer(result.path);
+  if (shown.status !== "ok") showError(shown.message || "Не удалось открыть книгу в просмотре");
 }
 
 async function onExit() {
@@ -1040,6 +1065,8 @@ async function loadSettings() {
   $("input-interval").value = state.interval;
   state.forceUpdate = settings.force_update === true;
   $("chk-force").checked = state.forceUpdate;
+  state.useViewer = settings.use_viewer === true;
+  $("chk-use-viewer").checked = state.useViewer;
   $("chk-use-ai").checked = settings.use_ai === true;
   showAiKeyState(settings);
   applyUi(settings.ui);
@@ -1080,6 +1107,7 @@ async function persistSettings() {
       background_mode: el.background.checked,
       interval_minutes: minutes,
       force_update: $("chk-force").checked,
+      use_viewer: $("chk-use-viewer").checked,
     });
   } catch (e) {
     showError(`Не удалось сохранить настройки: ${e}`);
@@ -1089,6 +1117,12 @@ async function persistSettings() {
 async function onForceUpdateChange() {
   state.forceUpdate = $("chk-force").checked;
   updateControls();
+  await persistSettings();
+}
+
+// Встроенный просмотр: действует сразу, без закрытия настроек.
+async function onUseViewerChange() {
+  state.useViewer = $("chk-use-viewer").checked;
   await persistSettings();
 }
 
@@ -1762,7 +1796,10 @@ function deleteReportDialog() {
 }
 
 async function onOpenReport(report) {
-  const result = await api().open_report(report.id);
+  const path = report.file_path || "";
+  const result = viewerPath(path)
+    ? await api().open_viewer(path)
+    : await api().open_report(report.id);
   if (result.status !== "ok") showError(result.message || "Не удалось открыть отчёт");
 }
 
@@ -1821,6 +1858,7 @@ function bind() {
   $("types-close").addEventListener("click", () => { $("types-popup").hidden = true; });
   $("chk-hide-unknown").addEventListener("change", onHideUnknown);
   $("chk-force").addEventListener("change", onForceUpdateChange);
+  $("chk-use-viewer").addEventListener("change", onUseViewerChange);
   $("btn-clear-db").addEventListener("click", onClearDb);
   $("btn-dictionary").addEventListener("click", openDictionary);
   $("dict-canon-add").addEventListener("click", onCanonAdd);

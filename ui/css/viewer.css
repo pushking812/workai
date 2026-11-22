@@ -1,0 +1,46 @@
+/* Окно встроенного просмотра: цвета и шрифт как у основного окна. */
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex; flex-direction: column;
+  font: 13px/1.45 "Segoe UI", Arial, sans-serif; color: #1f2933; background: #fff;
+}
+
+.viewer-head {
+  display: flex; align-items: baseline; gap: 10px; padding: 6px 12px; flex: none;
+  background: #243b53; color: #fff;
+}
+.viewer-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer-note { color: rgba(255, 255, 255, .75); font-size: 12px; flex: none; }
+
+.viewer-tabs {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 10px 0; flex: none;
+  background: #eef2f6;
+}
+.viewer-tab {
+  padding: 4px 10px; border: 1px solid #bcccdc; border-bottom: none;
+  border-radius: 4px 4px 0 0; background: #fff; color: #243b53;
+  font: inherit; cursor: pointer;
+}
+.viewer-tab:hover { background: #e4ecf4; }
+.viewer-tab.active { background: #2f80ed; border-color: #2f80ed; color: #fff; }
+
+.viewer-body { flex: 1; overflow: auto; padding: 10px 14px; }
+.viewer-message { color: #7b8794; }
+.viewer-message.viewer-error { color: #eb5757; }
+
+/* docx */
+.viewer-body h1, .viewer-body h2, .viewer-body h3,
+.viewer-body h4, .viewer-body h5, .viewer-body h6 { margin: .7em 0 .35em; line-height: 1.25; }
+.viewer-body h1 { font-size: 20px; }
+.viewer-body h2 { font-size: 17px; }
+.viewer-body h3 { font-size: 15px; }
+.viewer-body p { margin: .35em 0; }
+.viewer-body ul, .viewer-body ol { margin: .35em 0 .35em 22px; padding: 0; }
+.docx-table, .sheet-table { border-collapse: collapse; margin: 8px 0; font-size: 12px; }
+.docx-table th, .docx-table td, .sheet-table th, .sheet-table td {
+  border: 1px solid #d7dee6; padding: 3px 6px; vertical-align: top; text-align: left;
+  white-space: pre-wrap;
+}
+.docx-table th, .sheet-table th { background: #eef2f6; font-weight: 600; }
+.sheet-table td { padding: 2px 6px; }

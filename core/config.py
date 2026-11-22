@@ -24,6 +24,10 @@ DEFAULTS: dict[str, Any] = {
     # «Форсировать обновление данных» (переработка, этап 5): «Сохранить» перечитывает
     # документы, «Сформировать отчеты» пересобирает готовые отчёты.
     "force_update": False,
+    # Встроенный просмотр docx/xlsx в отдельном окне вместо Word и Excel.
+    "use_viewer": False,
+    # Положение и размеры окна просмотра: {x, y, width, height}.
+    "viewer_geometry": {},
     "ui": {},
     # AI-модель (docs/Ask API docs.txt): по умолчанию выключено; ключ можно не хранить,
     # а задать переменной окружения ASK_API_KEY (она главнее).
@@ -79,6 +83,34 @@ def search_words(settings: dict[str, Any]) -> list[str]:
     return words
 
 
+VIEWER_MIN_SIZE = (320, 240)
+VIEWER_MAX_SIZE = (4000, 4000)
+VIEWER_MAX_OFFSET = 10000
+
+
+def _int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def _normalize_viewer(raw: Any) -> dict[str, int]:
+    """Геометрия окна просмотра: либо все четыре числа, либо пусто."""
+    if not isinstance(raw, dict):
+        return {}
+    values: dict[str, int] = {}
+    for key in ("x", "y", "width", "height"):
+        value = _int_or_none(raw.get(key))
+        if value is None:
+            return {}
+        values[key] = value
+    values["x"] = max(-VIEWER_MAX_OFFSET, min(values["x"], VIEWER_MAX_OFFSET))
+    values["y"] = max(-VIEWER_MAX_OFFSET, min(values["y"], VIEWER_MAX_OFFSET))
+    values["width"] = max(VIEWER_MIN_SIZE[0], min(values["width"], VIEWER_MAX_SIZE[0]))
+    values["height"] = max(VIEWER_MIN_SIZE[1], min(values["height"], VIEWER_MAX_SIZE[1]))
+    return values
+
+
 def _normalize_ui(raw: Any) -> dict[str, Any]:
     """Состояние основного окна: дерево, сортировка, фильтр, раскрытые группы."""
     ui: dict[str, Any] = {}
@@ -123,6 +155,9 @@ def _normalize(raw: Any) -> dict[str, Any]:
         data["background_mode"] = raw["background_mode"]
     if isinstance(raw.get("force_update"), bool):
         data["force_update"] = raw["force_update"]
+    if isinstance(raw.get("use_viewer"), bool):
+        data["use_viewer"] = raw["use_viewer"]
+    data["viewer_geometry"] = _normalize_viewer(raw.get("viewer_geometry"))
     try:
         minutes = int(raw.get("interval_minutes", DEFAULTS["interval_minutes"]))
     except (TypeError, ValueError):

@@ -70,6 +70,29 @@ def test_module_wrapper_signature_matches_bridge_call():
     ]
 
 
+def test_open_viewer_delegates(monkeypatch):
+    """Мост отдаёт путь окну просмотра, не трогая controller."""
+    calls = []
+    monkeypatch.setattr(webview_api.viewer, "open_viewer",
+                        lambda path: calls.append(path) or {"status": "ok"})
+    assert Api().open_viewer("C:/tmp/a.docx") == {"status": "ok"}
+    assert calls == ["C:/tmp/a.docx"]
+
+
+def test_open_document_data_viewer_mode_delegates(monkeypatch):
+    """Мост передаёт `viewer_mode`, чтобы книга собиралась без запуска Excel."""
+    calls = []
+    monkeypatch.setattr(controller, "open_document_data",
+                        lambda file_id, viewer_mode=False:
+                        calls.append((file_id, viewer_mode)) or {"status": "ok"})
+    api = Api()
+    api.open_document_data(5)
+    api.open_document_data(6, True)
+    assert calls == [(5, False), (6, True)]
+
+
+
+
 def test_dialogs_without_window(monkeypatch):
     monkeypatch.setattr(webview_api, "_first_window", lambda: None)
     import pytest
@@ -134,5 +157,7 @@ def test_api_new_methods_delegate(monkeypatch):
 
 
 def test_ui_files_exist():
-    for name in ("index.html", os.path.join("css", "style.css"), os.path.join("js", "app.js")):
+    names = ("index.html", os.path.join("css", "style.css"), os.path.join("js", "app.js"),
+             "viewer.html", os.path.join("css", "viewer.css"), os.path.join("js", "viewer.js"))
+    for name in names:
         assert os.path.isfile(os.path.join(UI_DIR, name))

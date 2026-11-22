@@ -9,6 +9,9 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_JS = ROOT / "ui" / "js" / "app.js"
 INDEX = ROOT / "ui" / "index.html"
 BRIDGE = ROOT / "api" / "webview_api.py"
+VIEWER_JS = ROOT / "ui" / "js" / "viewer.js"
+VIEWER_HTML = ROOT / "ui" / "viewer.html"
+VIEWER_PY = ROOT / "api" / "viewer.py"
 
 # id, которые создаются в JS в момент отрисовки (в index.html их нет).
 DYNAMIC_IDS: set[str] = set()
@@ -68,3 +71,29 @@ def test_every_badge_status_has_color():
     assert "PROCESSED" in statuses and ".badge.PROCESSED" in css
     # Статусы READY/NEEDS_MAPPING удалены из БД — правила для них не должны возвращаться.
     assert ".badge.READY" not in css and ".badge.NEEDS_MAPPING" not in css
+
+
+def test_viewer_api_calls_exist():
+    """Вызовы из `viewer.js` есть в мосте окна просмотра (`api/viewer.py`)."""
+    text = VIEWER_PY.read_text(encoding="utf-8")
+    methods = set(re.findall(r"^    def (\w+)\(", text, flags=re.MULTILINE))
+    used = set(re.findall(r"api\(\)\.(\w+)\(", VIEWER_JS.read_text(encoding="utf-8")))
+    assert used == {"load"}
+    assert not used - methods, f"в viewer.js вызываются методы без реализации: {sorted(used - methods)}"
+
+
+def test_viewer_static_ids_exist():
+    js = VIEWER_JS.read_text(encoding="utf-8")
+    html = VIEWER_HTML.read_text(encoding="utf-8")
+    used = set(re.findall(r'\$\("([\w-]+)"\)', js))
+    ids = set(re.findall(r'id="([\w-]+)"', html))
+    assert used, "viewer.js не обращается к элементам по id"
+    assert not used - ids, f"в viewer.js используются id без элемента в viewer.html: {sorted(used - ids)}"
+
+
+def test_viewer_checkbox_wired():
+    """Чек-бокс встроенного просмотра есть в настройках и используется в app.js."""
+    assert 'id="chk-use-viewer"' in INDEX.read_text(encoding="utf-8")
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "use_viewer" in app and "open_viewer" in app
+

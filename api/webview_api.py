@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from api import controller
+from api import controller, viewer
 from core import config
 
 FILE_TYPES = ("Word Documents (*.docx;*.doc)",)
@@ -65,9 +65,12 @@ class Api:
         """«Сохранить»; `force` — тяжёлый режим: перечитать документы заново."""
         return controller.process_selected(file_ids, force_ids, force)
 
-    def open_document_data(self, file_id) -> dict[str, Any]:
-        """Книга отчёта по документу: `Метаданные`, `Данные`, `Ошибки`."""
-        return controller.open_document_data(file_id)
+    def open_document_data(self, file_id, viewer_mode: bool = False) -> dict[str, Any]:
+        """Книга отчёта по документу: `Метаданные`, `Данные`, `Ошибки`.
+
+        `viewer_mode` — не открывать Excel, путь покажет окно просмотра.
+        """
+        return controller.open_document_data(file_id, viewer_mode)
 
     def delete_document_data(self, file_id) -> dict[str, Any]:
         return controller.delete_document_data(file_id)
@@ -146,6 +149,10 @@ class Api:
     def open_document(self, path) -> dict[str, Any]:
         return controller.open_document(path)
 
+    def open_viewer(self, path) -> dict[str, Any]:
+        """Окно встроенного просмотра docx/xlsx (справа от главного окна)."""
+        return viewer.open_viewer(path)
+
     def clear_database(self) -> dict[str, Any]:
         return controller.clear_database()
 
@@ -156,6 +163,7 @@ class Api:
         """Кнопка «Выход»: останавливает фоновые задачи и закрывает окно."""
         controller.stop_search()
         controller.stop_tasks()
+        viewer.close_viewer()
         window = _first_window()
         if window is not None:
             window.destroy()

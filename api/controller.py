@@ -204,11 +204,13 @@ class Controller:
                 pass
         return list(dict.fromkeys(paths))
 
-    def open_document_data(self, file_id: int, opener=None, applier=None) -> dict[str, Any]:
+    def open_document_data(self, file_id: int, opener=None, applier=None,
+                           open_file: bool = True) -> dict[str, Any]:
         """Двойной щелчок по сохранённым данным: книга отчёта по документу.
 
         Если файла отчёта нет — собирается (`core/document_report`);
         сразу после сборки книга приводится в рабочий вид (`applier`).
+        `open_file=False` — книга только собирается, путь отдаётся окну просмотра.
         """
         from core import document_report
 
@@ -221,10 +223,11 @@ class Controller:
             return result
         if applier is not None:
             applier(result["path"])
-        try:
-            (opener or _open_in_system)(result["path"])
-        except OSError:
-            pass  # книга создана; путь есть в ответе
+        if open_file:
+            try:
+                (opener or _open_in_system)(result["path"])
+            except OSError:
+                pass  # книга создана; путь есть в ответе
         return result
 
     def delete_document_data(self, file_id: int) -> dict[str, Any]:
@@ -849,8 +852,9 @@ def check_kits(file_ids: list[int]) -> dict[str, Any]:
     return get_controller().check_kits(file_ids)
 
 
-def open_document_data(file_id) -> dict[str, Any]:
-    return get_controller().open_document_data(file_id)
+def open_document_data(file_id, viewer_mode: bool = False) -> dict[str, Any]:
+    """Книга отчёта по документу; `viewer_mode` — не запускать Excel."""
+    return get_controller().open_document_data(file_id, open_file=not viewer_mode)
 
 
 def delete_document_data(file_id) -> dict[str, Any]:

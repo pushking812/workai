@@ -51,6 +51,32 @@ def test_kit_selection_and_known_types(tmp_path):
     assert config.load_config(str(tmp_path / "none.json"))["known_types"] == ["ВОР", "СВОР", "СО", "КЖ"]
 
 
+def test_viewer_settings_normalized(tmp_path):
+    path = str(tmp_path / "config.json")
+    saved = config.save_config(
+        {"use_viewer": True, "viewer_geometry": {"x": 10.7, "y": -20, "width": 100, "height": 5000}},
+        path,
+    )
+    assert saved["use_viewer"] is True
+    assert saved["viewer_geometry"] == {"x": 10, "y": -20, "width": 320, "height": 4000}
+    config.save_config({"viewer_geometry": {"x": "1", "y": 2, "width": 600, "height": 800}}, path)
+    assert config.load_config(path)["viewer_geometry"] == {}
+    config.save_config({"use_viewer": "да"}, path)
+    assert config.load_config(path)["use_viewer"] is False
+
+
+def test_viewer_geometry_survives_ui_state_updates(tmp_path):
+    """`saveUi` из app.js перезаписывает секцию `ui` — геометрия окна лежит отдельно."""
+    path = str(tmp_path / "config.json")
+    geometry = {"x": 1300, "y": 100, "width": 620, "height": 800}
+    config.save_config({"viewer_geometry": geometry}, path)
+    config.save_config({"ui": {"filter": "апс"}}, path)
+    data = config.load_config(path)
+    assert data["viewer_geometry"] == geometry
+    assert data["ui"]["filter"] == "апс"
+
+
+
 def test_list_subfolders(tmp_path):
     from api import controller
 

@@ -159,6 +159,39 @@ def test_open_report_without_file_returns_error(tmp_path):
     assert ctl.open_report(report_id, opener=lambda path: None)["status"] == "error"
 
 
+def test_open_document_data_can_skip_excel(tmp_path, monkeypatch):
+    """«Сохранённые данные» при включённом просмотре: книга собирается без Excel."""
+    from core import document_report
+
+    book = str(tmp_path / "book.xlsx")
+    monkeypatch.setattr(
+        document_report, "build_document_report",
+        lambda connection, file_id: {"status": "ok", "path": book, "tables": 1, "rows": 1},
+    )
+    ctl, _ = _make(tmp_path)
+    opened = []
+    result = ctl.open_document_data(1, opener=opened.append, open_file=False)
+    assert result["status"] == "ok" and result["path"] == book
+    assert opened == []
+    ctl.open_document_data(1, opener=opened.append)
+    assert opened == [book]
+
+
+def test_open_document_data_wrapper_passes_viewer_mode(monkeypatch):
+    calls = []
+
+    class FakeController:
+        def open_document_data(self, file_id, opener=None, applier=None, open_file=True):
+            calls.append((file_id, open_file))
+            return {"status": "ok"}
+
+    monkeypatch.setattr(controller, "get_controller", lambda: FakeController())
+    controller.open_document_data(3)
+    controller.open_document_data(4, viewer_mode=True)
+    assert calls == [(3, True), (4, False)]
+
+
+
 def test_queries_mode_is_chosen_by_document_types(tmp_path, monkeypatch):
     ctl, db = _make(tmp_path)
     connection = database.init_db(db)

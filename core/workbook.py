@@ -24,6 +24,7 @@ _FILTER_REF = re.compile(r'(<autoFilter\b[^>]*?\bref=")[^"]*(")')
 _SHEET = re.compile(r'<sheet\b[^>]*?\bname="([^"]*)"[^>]*/>')
 _DEFINED_NAME = re.compile(r"<definedName\b([^>]*)>([^<]*)</definedName>")
 _RANGE_TAIL = re.compile(r"(\$?[A-Z]{1,3}\$?\d+:\$?[A-Z]{1,3}\$?\d+)$")
+_REFRESH_ON_LOAD = re.compile(r'\s+refreshOnLoad="[^"]*"')
 
 
 class WorkbookError(Exception):
@@ -326,6 +327,40 @@ def fill_table(
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+def disable_refresh_on_load(path: str) -> bool:
+    """Выключает автообновление запросов при открытии книги (`refreshOnLoad` в `xl/connections.xml`).
+
+    Собранная книга уже содержит строки результатов, посчитанные моделью Python,
+    поэтому Excel открывает её сразу и без предупреждений о подключениях. Сами
+    запросы, соединения и M-код остаются: «Обновить все» в Excel по-прежнему
+    пересчитает книгу. Возвращает `True`, если что-то изменилось.
+    """
+    if not os.path.isfile(path):
+        raise WorkbookError(f"Книга не найдена: {path}")
+    tmp = path + ".tmp"
+    try:
+        with zipfile.ZipFile(path) as src:
+            if "xl/connections.xml" not in src.namelist():
+                return False
+            before = src.read("xl/connections.xml").decode("utf-8")
+            after = _REFRESH_ON_LOAD.sub("", before)
+            if after == before:
+                return False
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+                for info in src.infolist():
+                    data = src.read(info.filename)
+                    if info.filename == "xl/connections.xml":
+                        data = after.encode("utf-8")
+                    dst.writestr(info, data)
+        os.replace(tmp, path)
+        return True
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 SHEET_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
 TABLE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/table"
 SHEET_CT = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"

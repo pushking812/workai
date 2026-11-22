@@ -1,11 +1,14 @@
-"""«Сформировать запросы»: копия шаблона Power Query с листом данных документов.
+"""«Сформировать запросы»: копия шаблона Power Query с готовыми данными отчёта.
 
 Для типа документа есть книга-шаблон (ВОР и СО). Из неё делается копия,
 в таблицу-список (`СписокВОР` / `СписокСО` на одноимённом листе) записывается по строке
 на каждую таблицу выбранных файлов: ключ файла, метаданные штампа и сведения об
 исходном документе, а на лист `ДанныеДокументов` — строки таблиц из БД.
-Всё остальное в книге (запросы, остальные листы) не меняется:
-книга правится как архив, а не через openpyxl, который теряет блок Power Query.
+Листы-результаты (`ФайлBinary`, `Связь_ВОР_СО`, `Пересечение`, `Только_в_СО`,
+`Только_в_ВОР`, `Ошибки`) заполняет модель Python — она сверена с запросами книги
+(`docs/pq_parity.md`), поэтому книга открывается с данными: `refreshOnLoad`
+снимается, а запросы, соединения и M-код остаются для ручного «Обновить все».
+Книга правится как архив, а не через openpyxl, который теряет блок Power Query.
 """
 
 from __future__ import annotations
@@ -19,6 +22,7 @@ from xml.sax.saxutils import escape, unescape
 
 from core import database, documents_store, header_dictionary, kits, workbook
 from core.doc_types import SPEC, VOR
+from core.pq_model import build as pq_build
 from core.pq_model import sheets as pq_sheets
 from core.pq_model.common import table_key
 from core.transformer.fuzzy_matcher import find_best_match
@@ -96,6 +100,20 @@ _DATE_STYLE = workbook.DATE_STYLE  # индекс стиля «дата» (им 
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 # Лист отчёта ВОР+СО, который заполняет Python, а не запрос книги.
 ERRORS_SHEET = "Ошибки"
+# Лист-результат книги типа документа: таблица `ФайлBinary` — вывод запроса,
+# поэтому её заполняет модель Python (эталон PQ сверен на восьми комплектах).
+RESULT_SHEET = "ФайлBinary"
+# Вид модели для листа-результата книги типа.
+RESULT_MODELS: dict[str, str] = {VOR: "vor", SPEC: "so"}
+# Листы книги ВОР+СО, которые заполняет Python: лист (он же таблица) -> вид модели.
+VOR_SO_RESULTS: tuple[tuple[str, str], ...] = (
+    ("Связь_ВОР_СО", "link"),
+    ("Пересечение", "crossing"),
+    ("Только_в_СО", "only_so"),
+    ("Только_в_ВОР", "only_vor"),
+)
+# Вид значения столбца «ДатаИзм»: серийный номер Excel со стилем даты, как в шаблонах.
+DATE_KINDS = {"ДатаИзм": "date"}
 
 
 # Лист книги с данными документов: Power Query читает его вместо CSV (этап 4).
@@ -628,7 +646,10 @@ def build_queries(
 
 def _build_type_book(doc_type: str, rows: list[dict[str, Any]], templates: dict[str, dict[str, str]],
                      output: str, db_path: str | None) -> dict[str, Any]:
-    """Книга одного типа документа из его шаблона: список файлов и (если есть) справочник колонок."""
+    """Книга одного типа документа из его шаблона: список файлов, справочник колонок и лист-результат.
+
+    Лист `ФайлBinary` заполняет модель Python, автообновление запросов при открытии снимается.
+    """
     spec = templates[doc_type]
     kit_keys = list(dict.fromkeys(r["kit_key"] for r in rows))
     reference, unresolved = None, []
@@ -636,6 +657,9 @@ def _build_type_book(doc_type: str, rows: list[dict[str, Any]], templates: dict[
         reference, unresolved = _reference_for(spec, doc_type, rows, db_path)
     fill_template(spec["path"], output, rows, spec["sheet"], spec["table"], reference)
     data_rows = _fill_data_sheet(output, rows, db_path)
+    _fill_result_sheet(output, RESULT_SHEET, RESULT_SHEET, RESULT_MODELS[doc_type],
+                       [int(r["file_id"]) for r in rows], db_path)
+    workbook.disable_refresh_on_load(output)
     return {"doc_type": doc_type, "path": os.path.abspath(output),
             "kits": [{"code": k[0], "revision": k[1], "date": k[2]} for k in kit_keys],
             "files": len({r["file_id"] for r in rows}), "rows": len(rows),
@@ -650,7 +674,8 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
     """Три файла с общим временем в имени: ВОР_, СО_ (по своим шаблонам) и общая книга, которая их читает.
 
     Книга ВОР+СО - копия шаблона ВОР+СО; в таблицу «Параметры» записываются имена книг ВОР и СО (они лежат в той же
-    папке), лист `Ошибки` заполняется моделью Python. Книги возвращаются в порядке ВОР, СО, ВОР+СО.
+    папке), листы `Ошибки`, `Связь_ВОР_СО`, `Пересечение`, `Только_в_СО` и `Только_в_ВОР` заполняются моделью Python,
+    автообновление запросов при открытии снимается. Книги возвращаются в порядке ВОР, СО, ВОР+СО.
     """
     vor_rows, so_rows = by_type.get(VOR, []), by_type.get(SPEC, [])
     missing = [name for name, rows in (("ВОР", vor_rows), ("СО", so_rows)) if not rows]
@@ -666,6 +691,9 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
     kit_keys = list(dict.fromkeys(r["kit_key"] for r in rows))
     documents = file_ids if file_ids is not None else [r["file_id"] for r in rows]
     errors = _fill_errors_sheet(output, documents, db_path)
+    for sheet, kind in VOR_SO_RESULTS:
+        _fill_result_sheet(output, sheet, sheet, kind, documents, db_path)
+    workbook.disable_refresh_on_load(output)
     vor_so_book = {"doc_type": vor_so.get("label", "ВОР+СО"), "path": os.path.abspath(output),
                      "kits": [{"code": k[0], "revision": k[1], "date": k[2]} for k in kit_keys],
                      "files": len({r["file_id"] for r in rows}), "rows": len(rows),
@@ -673,6 +701,45 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
                      "errors": errors,
                      "unresolved_headers": [], "ambiguous_versions": []}
     return [vor_book, so_book, vor_so_book]
+
+
+def _book_table_columns(book: str, sheet: str, table: str) -> list[str]:
+    """Столбцы таблицы `table` на листе `sheet` — набор, который уже есть в книге."""
+    with zipfile.ZipFile(book) as archive:
+        sheet_file = workbook.sheet_path(archive, sheet)
+        table_file = workbook.table_path(archive, sheet_file, table)
+        return workbook.table_columns(archive.read(table_file).decode("utf-8"))
+
+
+def _fill_result_sheet(book: str, sheet: str, table: str, kind: str,
+                       file_ids: list[int], db_path: str | None) -> int:
+    """Лист-результат (таблица запроса) заполняется моделью Python — эталоном PQ.
+
+    Модель сверена с запросами книги на восьми комплектах (`docs/pq_parity.md`),
+    поэтому книга открывается с готовыми данными: автообновление запросов при
+    открытии выключает `workbook.disable_refresh_on_load`. Запрос в шаблоне
+    остаётся, и «Обновить все» в Excel перезапишет лист тем же набором строк.
+
+    Столбцы берутся из таблицы книги: у таблиц-запросов в них лежат
+    `queryTableFieldId`, и добавлять столбцы из кода нельзя — Excel такую книгу
+    не открывает (0x800A03EC). Столбцы модели, которых в шаблоне ещё нет,
+    попадут на лист после обновления шаблона запросами. Возвращает число строк.
+    """
+    connection = database.init_db(db_path)
+    try:
+        columns, rows = pq_build(kind, connection, list(file_ids))
+    finally:
+        connection.close()
+    columns, rows = list(columns), list(rows)
+    existing = _book_table_columns(book, sheet, table)
+    if existing and existing != columns:
+        rows = [row if isinstance(row, dict) else dict(zip(columns, row)) for row in rows]
+        columns = existing
+    try:
+        workbook.fill_table(book, sheet, table, columns, rows, kinds=DATE_KINDS)
+    except workbook.WorkbookError as exc:
+        raise QueryBuildError(f"лист «{sheet}»: {exc}") from exc
+    return len(rows)
 
 
 def _fill_data_sheet(book: str, rows: list[dict[str, Any]], db_path: str | None) -> int:
@@ -699,8 +766,8 @@ def _fill_errors_sheet(book: str, file_ids: list[int], db_path: str | None) -> i
     """Лист `Ошибки` книги ВОР+СО: замечания модели Python (`pq_model.sheets`).
 
     Модель сверена с запросом `Ошибки` на восьми комплектах (`docs/pq_parity.md`).
-    Запрос в шаблоне остаётся: при обновлении книги в Excel (этап 7) лист
-    перезапишется тем же набором строк. Возвращает число замечаний.
+    Запрос в шаблоне остаётся: «Обновить все» в Excel перезапишет лист тем же
+    набором строк, автообновление при открытии выключено. Возвращает число замечаний.
     """
     connection = database.init_db(db_path)
     try:
@@ -709,7 +776,7 @@ def _fill_errors_sheet(book: str, file_ids: list[int], db_path: str | None) -> i
         connection.close()
     try:
         workbook.fill_table(book, ERRORS_SHEET, ERRORS_SHEET, list(columns), rows,
-                            kinds={"ДатаИзм": "date"})
+                            kinds=DATE_KINDS)
     except workbook.WorkbookError as exc:
         raise QueryBuildError(f"лист «{ERRORS_SHEET}»: {exc}") from exc
     return len(rows)

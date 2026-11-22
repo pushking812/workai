@@ -30,6 +30,7 @@ Excel и Word тесты не запускают: обращение к ним �
 ### Power Query и книга ВОР+СО
 - `test_query_builder.py`, `test_query_kits.py`, `test_vor_so_build.py` — кнопка «Сформировать запросы» (по типам документов и режим ВОР+СО).
 - `test_vor_so_errors_sheet.py` — лист `Ошибки` отчёта ВОР+СО пишется моделью Python (`core/workbook.fill_table`): шапка и строки совпадают с `sheets.errors`, таблица-запрос шаблона сохраняет `queryTableFieldId`, имя внешнего диапазона (`ExternalData_N`) идёт за диапазоном таблицы (иначе Excel «лечит» книгу, 0x800A03EC), дата попадает на лист датой.
+- `test_ready_books.py` — книги открываются готовыми: листы-результаты (`ФайлBinary`, `Связь_ВОР_СО`, `Пересечение`, `Только_в_СО`, `Только_в_ВОР`) заполняет модель Python, столбцы берутся из таблицы шаблона (у таблиц-запросов в них `queryTableFieldId`), `refreshOnLoad` в `xl/connections.xml` снимается, запросы и `queryTables` остаются.
 - `test_kit_books_lookup.py` — поиск книг комплекта для `scripts/make_reconcile.py` (`find_book_set`) и `scripts/run_kit_check.py` (`books_of`): папки `data/queries/<шифр>_Изм<N>_<дата>/` и старая плоская раскладка.
 - `test_so_template.py`, `test_vor_so_template.py`, `test_template_dates.py` — структура шаблонов СО и ВОР+СО, формат `ДатаИзм`.
 - `test_so_allocation.py` — эталонный алгоритм распределения объёма СО (`core/so_allocation.py`): допуск 0,5%, режимы связи, случаи СОУЭ 1 и 2.

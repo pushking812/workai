@@ -110,9 +110,13 @@ def test_build_keeps_power_query_and_other_sheets(tmp_path, monkeypatch):
     with zipfile.ZipFile(TEMPLATE) as src, zipfile.ZipFile(book) as dst:
         assert src.namelist() == dst.namelist()
         changed = {n for n in src.namelist() if src.read(n) != dst.read(n)}
-    # меняются только листы, таблицы листов и styles.xml (в книгу добавляется стиль «дата»)
-    assert changed and all(n.startswith(("xl/worksheets/", "xl/tables/", "xl/styles.xml"))
+    # меняются только листы, таблицы листов, styles.xml (стиль «дата») и connections.xml
+    # (снимается `refreshOnLoad` — книга открывается с готовыми данными модели)
+    assert changed and all(n.startswith(("xl/worksheets/", "xl/tables/", "xl/styles.xml",
+                                         "xl/connections.xml"))
                            for n in changed)
+    with zipfile.ZipFile(book) as dst:
+        assert "refreshOnLoad" not in dst.read("xl/connections.xml").decode("utf-8")
     # блок Power Query и настройки книги остаются частями шаблона
     assert not any(n.startswith(("customXml/", "xl/queryTables/")) for n in changed)
 

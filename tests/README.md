@@ -29,6 +29,8 @@ Excel и Word тесты не запускают: обращение к ним �
 
 ### Power Query и книга ВОР+СО
 - `test_query_builder.py`, `test_query_kits.py`, `test_vor_so_build.py` — кнопка «Сформировать запросы» (по типам документов и режим ВОР+СО).
+- `test_vor_so_errors_sheet.py` — лист `Ошибки` отчёта ВОР+СО пишется моделью Python (`core/workbook.fill_table`): шапка и строки совпадают с `sheets.errors`, таблица-запрос шаблона сохраняет `queryTableFieldId`, дата попадает на лист датой.
+- `test_kit_books_lookup.py` — поиск книг комплекта для `scripts/make_reconcile.py` (`find_book_set`) и `scripts/run_kit_check.py` (`books_of`): папки `data/queries/<шифр>_Изм<N>_<дата>/` и старая плоская раскладка.
 - `test_so_template.py`, `test_vor_so_template.py`, `test_template_dates.py` — структура шаблонов СО и ВОР+СО, формат `ДатаИзм`.
 - `test_so_allocation.py` — эталонный алгоритм распределения объёма СО (`core/so_allocation.py`): допуск 0,5%, режимы связи, случаи СОУЭ 1 и 2.
 - `test_so_share.py`, `test_key_without_date.py`, `test_name_match.py`, `test_shift_hint.py`, `test_so_collapse_label.py`, `test_spec_in_name.py` — тексты запросов `.pq` и правила в них: доля СО, ключ с датой и без неё, связь по наименованию, подсказка о сдвиге ссылки, метка примечания при склейке СО, позиции СО в наименовании ВОР.

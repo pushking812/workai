@@ -17,8 +17,9 @@ from datetime import date, datetime
 from typing import Any
 from xml.sax.saxutils import escape, unescape
 
-from core import database, documents_store, header_dictionary, kits
+from core import database, documents_store, header_dictionary, kits, workbook
 from core.doc_types import SPEC, VOR
+from core.pq_model import sheets as pq_sheets
 from core.transformer.fuzzy_matcher import find_best_match
 
 QUERIES_DIR = os.path.join("data", "queries")
@@ -91,9 +92,10 @@ COLUMNS: tuple[tuple[str, str, str], ...] = (
 )
 
 _TABLE_NO = re.compile(r"_table_(\d+)\.csv$", re.IGNORECASE)
-_BAD_XML = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_DATE_STYLE = 1  # индекс стиля «дата» в шаблоне (им оформлен столбец ДатаИзм)
+_DATE_STYLE = workbook.DATE_STYLE  # индекс стиля «дата» (им оформлен столбец ДатаИзм)
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+# Лист отчёта ВОР+СО, который заполняет Python, а не запрос книги.
+ERRORS_SHEET = "Ошибки"
 
 
 class QueryBuildError(Exception):
@@ -101,12 +103,7 @@ class QueryBuildError(Exception):
 
 
 def _col_letter(index: int) -> str:
-    letters = ""
-    index += 1
-    while index:
-        index, rest = divmod(index - 1, 26)
-        letters = chr(65 + rest) + letters
-    return letters
+    return workbook.col_letter(index)
 
 
 def _csv_list(joined: str | None) -> list[str]:
@@ -146,99 +143,38 @@ def list_rows(file_row: dict[str, Any]) -> list[dict[str, Any]]:
     return rows
 
 
-def _excel_date(value: Any) -> int | None:
-    try:
-        return (date.fromisoformat(str(value)[:10]) - date(1899, 12, 30)).days
-    except ValueError:
-        return None
-
-
 def _cell(ref: str, kind: str, value: Any, date_style: int = _DATE_STYLE) -> str:
-    if value is None or value == "":
-        return ""
-    if kind == "date":
-        serial = _excel_date(value)
-        return f'<c r="{ref}" s="{date_style}"><v>{serial}</v></c>' if serial else ""
-    if kind == "int":
-        try:
-            return f'<c r="{ref}"><v>{int(value)}</v></c>'
-        except (TypeError, ValueError):
-            pass  # не число (например, «Изм.X») — пишем как текст
-    text = escape(_BAD_XML.sub("", str(value)))
-    return f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
+    return workbook.cell(ref, kind, value, date_style)
 
 
 def _sheet_path(zf: zipfile.ZipFile, sheet_name: str) -> str:
-    workbook = zf.read("xl/workbook.xml").decode("utf-8")
-    match = re.search(r'<sheet\b[^>]*\bname="%s"[^>]*/>' % re.escape(escape(sheet_name)), workbook)
-    if not match:
-        raise QueryBuildError(f"В шаблоне нет листа «{sheet_name}»")
-    rid = re.search(r'\br:id="([^"]+)"', match.group(0)).group(1)
-    rels = zf.read("xl/_rels/workbook.xml.rels").decode("utf-8")
-    for rel in re.findall(r"<Relationship\b[^>]*/>", rels):
-        if re.search(r'\bId="%s"' % re.escape(rid), rel):
-            target = re.search(r'\bTarget="([^"]+)"', rel).group(1)
-            return target.lstrip("/") if target.startswith("/") else "xl/" + target
-    raise QueryBuildError(f"Не найден файл листа «{sheet_name}»")
+    try:
+        return workbook.sheet_path(zf, sheet_name)
+    except workbook.WorkbookError as exc:
+        raise QueryBuildError(f"В шаблоне нет листа «{sheet_name}»: {exc}") from exc
 
 
 def _table_path(zf: zipfile.ZipFile, sheet_file: str, table_name: str) -> str:
-    rels_name = "xl/worksheets/_rels/%s.rels" % os.path.basename(sheet_file)
-    if rels_name not in zf.namelist():
-        raise QueryBuildError(f"На листе нет таблицы «{table_name}»")
-    rels = zf.read(rels_name).decode("utf-8")
-    for target in re.findall(r'\bTarget="([^"]*tables/[^"]+)"', rels):
-        path = "xl/" + target.replace("../", "")
-        head = zf.read(path).decode("utf-8")
-        if re.search(r'<table\b[^>]*\bname="%s"' % re.escape(table_name), head):
-            return path
-    raise QueryBuildError(f"На листе нет таблицы «{table_name}»")
+    try:
+        return workbook.table_path(zf, sheet_file, table_name)
+    except workbook.WorkbookError as exc:
+        raise QueryBuildError(str(exc)) from exc
+
+
+_LIST_COLUMNS = tuple(name for name, _field, _kind in COLUMNS)
+_LIST_KINDS = {name: kind for name, _field, kind in COLUMNS}
+_LIST_KEYS = {name: field for name, field, _kind in COLUMNS}
+# Ширина новых столбцов списка; существующие (A–E) остаются как в шаблоне.
+_LIST_WIDTHS = {5: 30, 6: 60, 7: 10, 8: 14, 9: 14, 10: 14, 11: 8, 12: 9, 13: 16, 14: 10, 15: 66, 16: 66, 17: 10}
 
 
 def _rewrite_table(xml: str, header_row: int, count: int, last_row: int) -> str:
-    last_col = _col_letter(len(COLUMNS) - 1)
-    ref = f"A{header_row}:{last_col}{last_row}"
-    old = dict(re.findall(r'<tableColumn\b[^>]*?\bname="([^"]+)"[^>]*?\bdataDxfId="(\d+)"', xml))
-    old.update({n: d for d, n in re.findall(r'<tableColumn\b[^>]*?\bdataDxfId="(\d+)"[^>]*?\bname="([^"]+)"', xml)})
-    columns = []
-    for index, (name, _field, _kind) in enumerate(COLUMNS, 1):
-        dxf = f' dataDxfId="{old[name]}"' if name in old else ""
-        columns.append(f'<tableColumn id="{index}" name="{name}"{dxf}/>')
-    xml = re.sub(r'(<table\b[^>]*?\bref=")[^"]*(")', lambda m: m.group(1) + ref + m.group(2), xml, count=1)
-    xml = re.sub(r"<autoFilter\b[^>]*/>", f'<autoFilter ref="{ref}"/>', xml, count=1)
-    return re.sub(
-        r"<tableColumns\b.*?</tableColumns>",
-        f'<tableColumns count="{len(COLUMNS)}">{"".join(columns)}</tableColumns>',
-        xml, count=1, flags=re.DOTALL,
-    )
+    return workbook.rewrite_table(xml, _LIST_COLUMNS, header_row, last_row)
 
 
 def _rewrite_sheet(xml: str, header_row: int, rows: list[dict[str, Any]], date_style: int = _DATE_STYLE) -> str:
-    kept = [
-        m.group(0) for m in re.finditer(r'<row\b[^>]*\br="(\d+)"[^>]*?(?:/>|>.*?</row>)', xml, re.DOTALL)
-        if int(re.search(r'\br="(\d+)"', m.group(0)).group(1)) < header_row
-    ]
-    span = f'spans="1:{len(COLUMNS)}"'
-    header = "".join(_cell(f"{_col_letter(i)}{header_row}", "text", name) for i, (name, _f, _k) in enumerate(COLUMNS))
-    body = [f'<row r="{header_row}" {span}>{header}</row>']
-    for offset, item in enumerate(rows, 1):
-        number = header_row + offset
-        cells = "".join(
-            _cell(f"{_col_letter(i)}{number}", kind, item.get(field), date_style)
-            for i, (_n, field, kind) in enumerate(COLUMNS)
-        )
-        body.append(f'<row r="{number}" {span}>{cells}</row>')
-    sheet_data = "<sheetData>" + "".join(kept) + "".join(body) + "</sheetData>"
-    xml = re.sub(r"<sheetData\b.*?</sheetData>|<sheetData\s*/>", lambda _m: sheet_data, xml, count=1, flags=re.DOTALL)
-    last = f"{_col_letter(len(COLUMNS) - 1)}{header_row + len(rows)}"
-    xml = re.sub(r'<dimension\b[^>]*/>', f'<dimension ref="A1:{last}"/>', xml, count=1)
-    # Ширина новых столбцов; существующие (A–E) остаются как в шаблоне.
-    widths = {5: 30, 6: 60, 7: 10, 8: 14, 9: 14, 10: 14, 11: 8, 12: 9, 13: 16, 14: 10, 15: 66, 16: 66, 17: 10}
-    extra = "".join(
-        f'<col min="{i + 1}" max="{i + 1}" width="{widths.get(i, 14)}" customWidth="1"/>'
-        for i in range(5, len(COLUMNS))
-    )
-    return re.sub(r"</cols>", lambda _m: extra + "</cols>", xml, count=1)
+    return workbook.rewrite_sheet(xml, _LIST_COLUMNS, header_row, rows, _LIST_KINDS, _LIST_KEYS,
+                                  date_style, _LIST_WIDTHS)
 
 
 def _read_csv_header(path: str) -> list[str]:
@@ -371,8 +307,7 @@ def _template_roles(spec: dict[str, str]) -> list[str]:
 
 
 def _table_columns(table_xml: str) -> list[str]:
-    block = re.search(r"<tableColumns\b.*?</tableColumns>", table_xml, re.DOTALL).group(0)
-    return [unescape(n) for n in re.findall(r'<tableColumn\b[^>]*?\bname="([^"]*)"', block)]
+    return workbook.table_columns(table_xml)
 
 
 def _existing_variants(template: str, sheet: str, roles: list[str], header_row: int) -> dict[str, list[str]]:
@@ -501,18 +436,7 @@ def fill_template(
 
 
 def _add_date_style(styles_xml: str) -> tuple[str, int]:
-    """Добавляет в стили книги формат «дата» и возвращает (xml, индекс нового стиля).
-
-    Шаблон после пересохранения в Excel может потерять свой стиль даты или
-    иметь на этом индексе другой формат, поэтому свой стиль добавляем всегда.
-    """
-    m = re.search(r'<cellXfs count="(\d+)"\s*>(.*?)</cellXfs>', styles_xml, re.S)
-    if not m:
-        return styles_xml, _DATE_STYLE
-    count = int(m.group(1))
-    xf = '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
-    return (styles_xml[:m.start()] + f'<cellXfs count="{count + 1}">' + m.group(2) + xf
-            + "</cellXfs>" + styles_xml[m.end():]), count
+    return workbook.add_date_style(styles_xml)
 
 
 def _safe_folder(name: Any) -> str:
@@ -590,7 +514,7 @@ def build_kit_books(
         os.makedirs(folder, exist_ok=True)
         by_type = group["by_type"]
         if VOR in by_type and SPEC in by_type:
-            built = _build_vor_so(by_type, templates, vor_so, folder, stamp, db_path)
+            built = _build_vor_so(by_type, templates, vor_so, folder, stamp, db_path, group.get("file_ids"))
         else:
             built = [
                 _build_type_book(doc_type, rows, templates,
@@ -652,7 +576,8 @@ def build_queries(
         connection.close()
 
     if mode == MODE_VOR_SO:
-        books = _build_vor_so(by_type, templates, vor_so or VOR_SO_TEMPLATE, out_dir, stamp, db_path)
+        books = _build_vor_so(by_type, templates, vor_so or VOR_SO_TEMPLATE, out_dir, stamp, db_path,
+                              [int(i) for i in file_ids or []])
         return {"books": books, "skipped": skipped}
     if mode != MODE_BY_TYPE:
         raise QueryBuildError(f"Неизвестный режим: {mode}")
@@ -681,11 +606,12 @@ def _build_type_book(doc_type: str, rows: list[dict[str, Any]], templates: dict[
 
 
 def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str, dict[str, str]],
-                    vor_so: dict[str, Any], out_dir: str, stamp: str, db_path: str | None) -> list[dict[str, Any]]:
+                    vor_so: dict[str, Any], out_dir: str, stamp: str, db_path: str | None,
+                    file_ids: list[int] | None = None) -> list[dict[str, Any]]:
     """Три файла с общим временем в имени: ВОР_, СО_ (по своим шаблонам) и общая книга, которая их читает.
 
     Книга ВОР+СО - копия шаблона ВОР+СО; в таблицу «Параметры» записываются имена книг ВОР и СО (они лежат в той же
-    папке). Книги возвращаются в порядке ВОР, СО, ВОР+СО.
+    папке), лист `Ошибки` заполняется моделью Python. Книги возвращаются в порядке ВОР, СО, ВОР+СО.
     """
     vor_rows, so_rows = by_type.get(VOR, []), by_type.get(SPEC, [])
     missing = [name for name, rows in (("ВОР", vor_rows), ("СО", so_rows)) if not rows]
@@ -699,12 +625,35 @@ def _build_vor_so(by_type: dict[str, list[dict[str, Any]]], templates: dict[str,
                    {vor_so["params_cells"][t]: os.path.basename(p) for t, p in paths.items()})
     rows = vor_rows + so_rows
     kit_keys = list(dict.fromkeys(r["kit_key"] for r in rows))
+    documents = file_ids if file_ids is not None else [r["file_id"] for r in rows]
+    errors = _fill_errors_sheet(output, documents, db_path)
     vor_so_book = {"doc_type": vor_so.get("label", "ВОР+СО"), "path": os.path.abspath(output),
                      "kits": [{"code": k[0], "revision": k[1], "date": k[2]} for k in kit_keys],
                      "files": len({r["file_id"] for r in rows}), "rows": len(rows),
                      "rows_by_type": {VOR: len(vor_rows), SPEC: len(so_rows)},
+                     "errors": errors,
                      "unresolved_headers": [], "ambiguous_versions": []}
     return [vor_book, so_book, vor_so_book]
+
+
+def _fill_errors_sheet(book: str, file_ids: list[int], db_path: str | None) -> int:
+    """Лист `Ошибки` книги ВОР+СО: замечания модели Python (`pq_model.sheets`).
+
+    Модель сверена с запросом `Ошибки` на восьми комплектах (`docs/pq_parity.md`).
+    Запрос в шаблоне остаётся: при обновлении книги в Excel (этап 7) лист
+    перезапишется тем же набором строк. Возвращает число замечаний.
+    """
+    connection = database.init_db(db_path)
+    try:
+        columns, rows = pq_sheets.build("errors", connection, list(file_ids))
+    finally:
+        connection.close()
+    try:
+        workbook.fill_table(book, ERRORS_SHEET, ERRORS_SHEET, list(columns), rows,
+                            kinds={"ДатаИзм": "date"})
+    except workbook.WorkbookError as exc:
+        raise QueryBuildError(f"лист «{ERRORS_SHEET}»: {exc}") from exc
+    return len(rows)
 
 
 def set_parameters(template: str, output: str, sheet: str, values: dict[str, str]) -> None:

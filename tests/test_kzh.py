@@ -16,6 +16,7 @@ import pytest
 
 from api.controller import Controller
 from core import database, documents_import, documents_store, kit_report, kit_rows, kzh, versions
+from core import cable_link
 
 KIT_CODE = "ЕСТ-ПМ-80825-Р-1-ЭС1"
 
@@ -111,6 +112,28 @@ def cable(tmp_path):
     return db, file_id
 
 
+def _add_so(connection, name="со.doc"):
+    """Документ СО комплекта: кабель той же марки и жильности, что в журнале."""
+    file_id = database.add_file(
+        connection, "h_" + name, f"/x/{KIT_CODE}/ИЗМ0/{name}", name,
+        {"doc_code": f"{KIT_CODE}.СО", "doc_type": "СО", "revision": "0",
+         "revision_date": "2026-05-20", "stamp_status": "OK"},
+    )
+    canonical = {"NПП": "1", "НаименованиеИТехХар": "Кабель ВВГнг(А)-LS",
+                 "ТипМаркаОбозначение": "ВВГнг(А)-LS 3х2,5", "ЕдИзм": "м", "КолВо": "10"}
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["Поз.", "Наименование и техническая характеристика",
+                    "Тип, марка, обозначение", "Ед. изм.", "Кол-во"],
+        "canonical_headers": ["NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение",
+                              "ЕдИзм", "КолВо"],
+        "rows": [{"row_index": 1,
+                  "cells": ["1", "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х2,5", "м", "10"],
+                  "canonical": canonical}],
+    }])
+    return file_id
+
+
 def _run(db, func, *args):
     connection = database.init_db(db)
     try:
@@ -164,8 +187,24 @@ def test_rows_follow_canonical_order_and_skip_empty(cable):
     assert not [name for name in columns if name in kzh.KZH_DROPPED]
 
 
+def test_pivot_groups_sum_by_mark_and_section():
+    """Сводная КЖ: тип -> марка и жильность, длины суммируются, строки считаются."""
+    columns = list(kzh.COLUMNS)
+    rows = [
+        ["кж.docx", 1, 1, "КЛ-1", "А", "Б", "", "ВВГнг(А)-LS", "3х2,5", 10],
+        ["кж.docx", 1, 2, "КЛ-2", "А", "В", "", "ВВГнг(А)-LS", "3х2,5", "12,5"],
+        ["кж.docx", 1, 3, "КЛ-3", "А", "Г", "", "ВВГнг(А)-LS", "5х1,5", 7],
+        ["кж.docx", 1, 4, "КЛ-4", "А", "Д", "", "КПСЭСнг(А)-FRHF", "1x2x0,5", 3],
+        ["кж.docx", 1, 5, "КЛ-5", "А", "Е", "", "", "", 100],
+    ]
+    groups = kzh.pivot_groups(rows, columns)
+    assert [group["Группа"] for group in groups] == ["ВВГнг(А)-LS", "КПСЭСнг(А)-FRHF"]
+    assert groups[0]["Строки"] == [("3х2,5", 22.5, 2), ("5х1,5", 7.0, 1)]
+    assert groups[1]["Строки"] == [("1x2x0,5", 3.0, 1)]
+
+
 def test_kit_book_has_canonical_sheet(cable, tmp_path):
-    """Книга КЖ: 3 листа, шапка `KZH_ORDER`, таблица `ДанныеОтчета`, длины числом."""
+    """Книга КЖ: 4 листа, шапка `KZH_ORDER`, таблица `ДанныеОтчета`, длины числом."""
     db, file_id = cable
     groups = _run(db, lambda connection, ids: kit_rows.collect_groups(connection, ids)[0],
                   [file_id])
@@ -178,10 +217,11 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
     assert book["algorithm_version"] == versions.algorithm_version("КЖ")
     assert book["template_version"] == versions.PYTHON_BOOK
     assert book["errors"] == 0
+    assert book["pivot_rows"] == 1
 
     workbook = openpyxl.load_workbook(book["path"])
     try:
-        assert workbook.sheetnames == ["Метаданные", "Данные", "Ошибки"]
+        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
         sheet = workbook["Данные"]
         assert [cell.value for cell in sheet[1]] == list(kzh.COLUMNS)
         assert sheet.cell(row=2, column=1).value == "kzh.doc"
@@ -191,10 +231,66 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
         assert length.number_format == "#,##0"
         assert "ДанныеОтчета" in sheet.tables
         assert sheet.tables["ДанныеОтчета"].ref == "A1:J2"
+        pivot_sheet = workbook["Сводная"]
+        assert [cell.value for cell in pivot_sheet[1]] == list(kzh.PIVOT_HEADERS)
+        assert pivot_sheet["A2"].value == "ОККМнг(А)-HF-2х4Е3-(2,7)"
+        assert pivot_sheet["B3"].value == kzh.EMPTY_SECTION  # жильность в строке не заполнена
+        assert pivot_sheet["C3"].value == 335
+        assert pivot_sheet["D3"].value == 1
+        assert pivot_sheet.row_dimensions[3].outline_level == 1
         errors = workbook["Ошибки"]
         assert errors.cell(row=2, column=2).value == "Замечаний нет"
     finally:
         workbook.close()
+
+
+def test_kit_book_links_kzh_with_so(tmp_path):
+    """Комплект КЖ + СО: лист `Связь_КЖ_СО`, записи `links` и замена их при пересборке."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_cable(connection, rows=[{
+            "row_index": 1, "cells": ["1"], "is_empty": False,
+            "canonical": {"ОбозначениеКабеляПро": "КЛ-1", "Трасса|Начало": "Щит",
+                          "Трасса|Конец": "Прибор",
+                          "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+                          "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х2,5",
+                          "КабельПровод|ПоПроекту|ДлинаМ": "10"},
+        }])
+        so_id = _add_so(connection)
+    finally:
+        connection.close()
+
+    ctl = Controller(db)
+    result = ctl.build_reports([kzh_id, so_id])
+    assert result["status"] == "ok"
+    book = next(item for item in result["books"] if item["doc_type"] == "КЖ")
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная",
+                                       "Связь_КЖ_СО", "Ошибки"]
+        sheet = workbook["Связь_КЖ_СО"]
+        assert [cell.value for cell in sheet[1]] == list(cable_link.LINK_COLUMNS)
+        row = [cell.value for cell in sheet[2]]
+        assert (row[0], row[2], row[4], row[5]) == ("совпало", "ВВГнг(А)-LS", 10, 10)
+    finally:
+        workbook.close()
+
+    connection = database.init_db(db)
+    try:
+        links = documents_store.list_links(connection, link_type=cable_link.LINK_TYPE)
+    finally:
+        connection.close()
+    assert [(item["source_doc_id"], item["target_doc_id"]) for item in links] == [(kzh_id, so_id)]
+    assert links[0]["key_data"]["statuses"] == {"совпало": 1}
+
+    # Пересборка считает связь заново: дублей в `links` не появляется.
+    assert ctl.build_reports([kzh_id, so_id], force=True)["status"] == "ok"
+    connection = database.init_db(db)
+    try:
+        assert len(documents_store.list_links(connection, link_type=cable_link.LINK_TYPE)) == 1
+    finally:
+        connection.close()
 
 
 def test_controller_builds_and_reuses_kzh_report(cable, tmp_path, monkeypatch):

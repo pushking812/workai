@@ -215,6 +215,34 @@ def test_build_reports_force_drops_stale_report(tmp_path, monkeypatch):
         connection.close()
 
 
+def test_build_reports_drop_stale_without_force(tmp_path, monkeypatch):
+    """Настройка «Удалять устаревшие отчёты»: чистка идёт и без force, готовые не пересобираются."""
+    ctl, db = _make(tmp_path)
+    first = _add_with_csv(db, tmp_path, "vor1.docx")
+    second = _add_with_csv(db, tmp_path, "vor2.docx")
+    stale_book = tmp_path / "stale.xlsx"
+    stale_book.write_bytes(b"stale")
+    connection = database.init_db(db)
+    try:
+        stale_id = documents_store.add_report(connection, "ВОР", [first],
+                                             file_path=str(stale_book))
+    finally:
+        connection.close()
+
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports", _fake_kit_books(tmp_path))
+    result = ctl.build_reports([first, second], drop_stale=True)
+    assert result["status"] == "ok"
+    assert not stale_book.exists()
+    connection = database.init_db(db)
+    try:
+        assert documents_store.get_report(connection, stale_id) is None
+        reports = documents_store.list_reports(connection)
+        assert len(reports) == 1
+        assert reports[0]["source_document_ids"] == sorted([first, second])
+    finally:
+        connection.close()
+
+
 def test_force_keeps_report_of_unselected_document(tmp_path, monkeypatch):
     ctl, db = _make(tmp_path)
     first = _add_with_csv(db, tmp_path, "vor1.docx")

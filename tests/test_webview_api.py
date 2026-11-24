@@ -70,6 +70,31 @@ def test_module_wrapper_signature_matches_bridge_call():
     ]
 
 
+def test_bridge_passes_drop_stale_and_reads_config(monkeypatch):
+    """Мост передаёт `drop_stale`; без аргумента берёт настройку из конфига."""
+    calls = []
+    monkeypatch.setattr(controller, "build_reports",
+                        lambda ids, force=False, drop_stale=False:
+                        calls.append((list(ids), force, drop_stale)) or {"status": "ok"})
+    monkeypatch.setattr(webview_api.config, "load_config",
+                        lambda path=None: {"drop_stale_reports": True})
+    api = Api()
+    assert api.build_reports([1, 2], True) == {"status": "ok"}
+    api.build_reports([3], False, False)
+    assert calls == [([1, 2], True, True), ([3], False, False)]
+
+
+def test_build_reports_signatures_keep_drop_stale():
+    """Регресс: мост, модульная обёртка и Controller принимают `drop_stale`."""
+    import inspect
+
+    for func in (controller.build_reports, Api.build_reports):
+        params = list(inspect.signature(func).parameters)
+        assert params[-2:] == ["force", "drop_stale"]
+    owner = list(inspect.signature(Controller.build_reports).parameters)
+    assert owner[-2:] == ["force", "drop_stale"]
+
+
 def test_open_viewer_delegates(monkeypatch):
     """Мост отдаёт путь окну просмотра, не трогая controller."""
     calls = []

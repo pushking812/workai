@@ -24,6 +24,9 @@ DEFAULTS: dict[str, Any] = {
     # «Форсировать обновление данных» (переработка, этап 5): «Сохранить» перечитывает
     # документы, «Сформировать отчеты» пересобирает готовые отчёты.
     "force_update": False,
+    # «Удалять устаревшие отчёты»: при «Сформировать отчеты» удаляются записи и книги
+    # отчётов, которые новый план уже не пересоберёт (раньше это делал только force).
+    "drop_stale_reports": False,
     # Встроенный просмотр docx/xlsx в отдельном окне вместо Word и Excel.
     "use_viewer": False,
     # Положение и размеры окна просмотра: {x, y, width, height}.
@@ -155,6 +158,8 @@ def _normalize(raw: Any) -> dict[str, Any]:
         data["background_mode"] = raw["background_mode"]
     if isinstance(raw.get("force_update"), bool):
         data["force_update"] = raw["force_update"]
+    if isinstance(raw.get("drop_stale_reports"), bool):
+        data["drop_stale_reports"] = raw["drop_stale_reports"]
     if isinstance(raw.get("use_viewer"), bool):
         data["use_viewer"] = raw["use_viewer"]
     data["viewer_geometry"] = _normalize_viewer(raw.get("viewer_geometry"))

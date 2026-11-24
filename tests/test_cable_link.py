@@ -134,6 +134,52 @@ def test_real_sds_kzh_vs_so_book_through_project_code():
     assert len(ok) >= 6 and all(x["Шифр"] == "ЕСТ-ПМ-80825-Р-2-СДС" for x in ok)
 
 
+def test_from_documents_links_kzh_and_so_rows(tmp_path):
+    """Связь по сохранённым данным: марка и жильность из КЖ, метры — из СО."""
+    from core import database, documents_store, kzh
+
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kzh_id = database.add_file(
+            connection, "h_kzh", "/x/K/ИЗМ0/кж.doc", "кж.doc",
+            {"doc_code": "К.КЖ", "doc_type": "КЖ", "revision": "0",
+             "revision_date": "2026-05-20", "stamp_status": "OK"})
+        documents_store.save_document_tables(connection, kzh_id, [{
+            "table_no": 1,
+            "headers": list(kzh.KZH_ORDER),
+            "canonical_headers": list(kzh.KZH_ORDER),
+            "rows": [{"row_index": 1, "cells": ["1"],
+                      "canonical": dict(zip(kzh.KZH_ORDER, ["КЛ-1", "Щит", "Прибор", "1",
+                                                           "ВВГнг(А)-LS", "3х2,5", "10"]))}],
+        }])
+        so_id = database.add_file(
+            connection, "h_so", "/x/K/ИЗМ0/со.doc", "со.doc",
+            {"doc_code": "К.СО", "doc_type": "СО", "revision": "0",
+             "revision_date": "2026-05-20", "stamp_status": "OK"})
+        documents_store.save_document_tables(connection, so_id, [{
+            "table_no": 1,
+            "headers": ["Поз.", "Наименование и техническая характеристика",
+                        "Тип, марка, обозначение", "Ед. изм.", "Кол-во"],
+            "canonical_headers": ["NПП", "НаименованиеИТехХар", "ТипМаркаОбозначение",
+                                  "ЕдИзм", "КолВо"],
+            "rows": [{"row_index": 1,
+                      "cells": ["1", "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х2,5", "м", "10"],
+                      "canonical": {"NПП": "1", "НаименованиеИТехХар": "Кабель ВВГнг(А)-LS",
+                                    "ТипМаркаОбозначение": "ВВГнг(А)-LS 3х2,5",
+                                    "ЕдИзм": "м", "КолВо": "10"}}],
+        }])
+        records = cl.from_documents(connection, [kzh_id], [so_id])
+        empty = cl.from_documents(connection, [], [])
+    finally:
+        connection.close()
+    assert len(records) == 1
+    assert records[0]["Статус"] == "совпало" and records[0]["Режим"] == "ключ"
+    assert records[0]["КЖ_м"] == records[0]["СО_м"] == 10
+    assert cl.summary(records) == {"records": 1, "statuses": {"совпало": 1}}
+    assert empty == [] and cl.summary(empty) == {"records": 0, "statuses": {}}
+
+
 def _find(pattern):
     hits = list((ROOT / "data" / "converted").glob(pattern))
     return hits[0] if hits else None

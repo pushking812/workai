@@ -39,6 +39,7 @@ const state = {
   selectedReports: new Set(),
   reportsAfterSave: null,
   forceUpdate: false,
+  dropStaleReports: false,
   useViewer: false,
 };
 
@@ -978,7 +979,7 @@ async function onBuildReportsFor(ids) {
   setStatus(state.forceUpdate
     ? "Пересборка отчётов (книги по комплектам)..."
     : "Формирование отчётов (книги по комплектам)...", null);
-  const result = await api().build_reports(ids, state.forceUpdate);
+  const result = await api().build_reports(ids, state.forceUpdate, state.dropStaleReports);
   if (result.status !== "ok") {
     setStatus("Отчёты не сформированы", null);
     showError(result.message || "Не удалось сформировать отчёты");
@@ -1107,6 +1108,8 @@ async function loadSettings() {
   $("input-interval").value = state.interval;
   state.forceUpdate = settings.force_update === true;
   $("chk-force").checked = state.forceUpdate;
+  state.dropStaleReports = settings.drop_stale_reports === true;
+  $("chk-drop-stale").checked = state.dropStaleReports;
   state.useViewer = settings.use_viewer === true;
   $("chk-use-viewer").checked = state.useViewer;
   $("chk-use-ai").checked = settings.use_ai === true;
@@ -1149,6 +1152,7 @@ async function persistSettings() {
       background_mode: el.background.checked,
       interval_minutes: minutes,
       force_update: $("chk-force").checked,
+      drop_stale_reports: $("chk-drop-stale").checked,
       use_viewer: $("chk-use-viewer").checked,
     });
   } catch (e) {
@@ -1159,6 +1163,12 @@ async function persistSettings() {
 async function onForceUpdateChange() {
   state.forceUpdate = $("chk-force").checked;
   updateControls();
+  await persistSettings();
+}
+
+// Автоочистка устаревших отчётов: действует при следующей сборке отчётов.
+async function onDropStaleChange() {
+  state.dropStaleReports = $("chk-drop-stale").checked;
   await persistSettings();
 }
 
@@ -2162,6 +2172,7 @@ function bind() {
   $("types-close").addEventListener("click", () => { $("types-popup").hidden = true; });
   $("chk-hide-unknown").addEventListener("change", onHideUnknown);
   $("chk-force").addEventListener("change", onForceUpdateChange);
+  $("chk-drop-stale").addEventListener("change", onDropStaleChange);
   $("chk-use-viewer").addEventListener("change", onUseViewerChange);
   $("btn-clear-db").addEventListener("click", onClearDb);
   $("btn-dictionary").addEventListener("click", openDictionary);

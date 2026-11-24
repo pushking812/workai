@@ -141,3 +141,40 @@ def bold_header(sheet: Any) -> None:
     for cell in sheet[1]:
         cell.font = Font(bold=True)
 
+
+# Колонка пути разделов листа `Данные` (`core.pq_model`): уровни через « | ».
+SECTION_COLUMN = "Раздел"
+# Excel не поддерживает больше 7 уровней структуры.
+SECTION_MAX_LEVEL = 7
+
+
+def section_level(value: Any) -> int:
+    """Уровень раздела по пути колонки `Раздел`: «Оборудование | Шкафы» -> 2."""
+    parts = [part for part in str(value or "").split("|") if part.strip()]
+    return min(len(parts), SECTION_MAX_LEVEL)
+
+
+def apply_section_levels(sheet: Any, header: Sequence[str], rows_count: int) -> int:
+    """Структура листа `Данные`: строки сворачиваются по уровням разделов.
+
+    Уровень строки — число уровней в пути `Раздел`: строки одного раздела
+    складываются в группу, вложенные — на уровень глубже. Заголовок группы
+    стоит выше строк (`summaryBelow=false`), как в листе `Сводная`. У книги
+    без колонки `Раздел` (КЖ, «Связь_ВОР_СО» без разметки) лист не меняется.
+    Возвращает самый глубокий выставленный уровень (0 — структуры нет).
+    """
+    header = list(header or [])
+    if SECTION_COLUMN not in header:
+        return 0
+    column = header.index(SECTION_COLUMN) + 1
+    deepest = 0
+    for number in range(2, max(rows_count, 1) + 2):
+        level = section_level(sheet.cell(row=number, column=column).value)
+        if level:
+            sheet.row_dimensions[number].outline_level = level
+            deepest = max(deepest, level)
+    if deepest:
+        sheet.sheet_properties.outlinePr.summaryBelow = False
+        sheet.sheet_format.outlineLevelRow = deepest
+    return deepest
+

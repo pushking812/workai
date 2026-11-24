@@ -276,6 +276,24 @@ def list_links(
     return result
 
 
+def clear_links(connection: Any, source_doc_ids: Iterable[int], link_type: str) -> int:
+    """Удаляет связи этого типа у документов-источников (перед пересборкой).
+
+    Пересборка отчёта считает связи заново, поэтому прежние записи `links`
+    заменяются: иначе после каждого «Сформировать отчеты» копились бы дубли.
+    """
+    ids = [int(i) for i in dict.fromkeys(source_doc_ids or [])]
+    if not ids:
+        return 0
+    placeholders = ", ".join("?" for _ in ids)
+    cursor = connection.execute(
+        "DELETE FROM links WHERE link_type = ? AND source_doc_id IN (%s)" % placeholders,
+        (link_type, *ids),
+    )
+    connection.commit()
+    return int(cursor.rowcount or 0)
+
+
 def add_resolution(
     connection: Any, kind: str, payload: dict[str, Any] | None = None, file_id: int | None = None
 ) -> int:

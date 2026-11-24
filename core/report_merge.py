@@ -236,6 +236,7 @@ def _build_book(connection: Any, path: str, report_type: str,
         report_book.add_data_table(data_sheet, len(link_columns), max(len(link_rows), 1),
                                    DATA_TABLE)
         report_book.apply_formats(data_sheet, link_columns, max(len(link_rows), 1))
+        report_book.apply_section_levels(data_sheet, link_columns, max(len(link_rows), 1))
         data_count = len(link_rows)
     else:
         value_of = report_book.model_value if model_based else report_book.typed
@@ -249,6 +250,7 @@ def _build_book(connection: Any, path: str, report_type: str,
         format_rows = (report_book.apply_model_formats if model_based
                        else report_book.apply_formats)
         format_rows(data_sheet, columns, max(len(items), 1))
+        report_book.apply_section_levels(data_sheet, columns, max(len(items), 1))
         data_count = len(items)
     data_sheet.freeze_panes = "A2"
 
@@ -257,6 +259,12 @@ def _build_book(connection: Any, path: str, report_type: str,
         link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
         pivot.write_openpyxl_sheet(pivot_sheet,
                                    pivot.build(link_items, key_columns=pivot.KIT_KEY))
+    elif report_type == CABLE_LOG:
+        from core import kzh as kzh_model
+
+        # У КЖ сводная своя: тип кабеля -> марка и жильность -> длина и число строк.
+        kzh_model.write_pivot_sheet(pivot_sheet,
+                                    kzh_model.pivot_groups(values for _source, values in items))
     else:
         pivot.write_openpyxl_rows(
             pivot_sheet,

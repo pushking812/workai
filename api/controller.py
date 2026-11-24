@@ -15,7 +15,7 @@ import time
 from collections.abc import Iterable
 from typing import Any
 
-from core import (column_rules, database, doc_types, documents_store, excel_refresh,
+from core import (cable_link, column_rules, database, doc_types, documents_store, excel_refresh,
                   header_dictionary, header_roles, kit_report, kit_rows, kits, query_builder,
                   reference_exchange, reference_store, report_merge, type_probe)
 from core.statuses import FileStatus
@@ -295,7 +295,8 @@ class Controller:
             out["refresh"] = refresh
         return out
 
-    def build_reports(self, file_ids: list[int], force: bool = False) -> dict[str, Any]:
+    def build_reports(self, file_ids: list[int], force: bool = False,
+                       drop_stale: bool = False) -> dict[str, Any]:
         """Кнопка «Сформировать отчеты» (ТЗ §6).
 
         Выделенные документы группируются по комплектам; для каждого комплекта
@@ -310,6 +311,10 @@ class Controller:
 
         `force` — лёгкий force-режим: отчёты пересобираются из данных БД,
         устаревшие записи по этим документам удаляются.
+
+        `drop_stale` — настройка «Удалять устаревшие отчёты»: записи и книги,
+        которые новый план не пересоберёт, удаляются и без `force` (готовые
+        отчёты при этом остаются как есть и не пересобираются).
         """
         if not file_ids:
             return {"status": "error", "message": "Не выбрано ни одного файла"}
@@ -323,7 +328,7 @@ class Controller:
                     "message": "Нет данных для отчётов: сначала «Сохранить»"}
 
         plans = [self._kit_report_plan(group) for group in groups]
-        if force:
+        if force or drop_stale:
             self._drop_stale_reports(groups, plans)
         pending: list[dict[str, Any]] = []
         skipped_existing = 0
@@ -438,8 +443,10 @@ class Controller:
 
         Когда отчёт по тем же источникам уже был, книга пересобирается под новым
         именем: прежний файл удаляется, иначе на диске копились бы книги, на
-        которые не ссылается ни одна запись `reports`. Возвращает id отчётов и
-        пути удалённых прежних книг (`replaced_books`).
+        которые не ссылается ни одна запись `reports`. Связи КЖ–СО, которые
+        посчитала книга, пишутся в `links` (`cable_link.LINK_TYPE`): прежние
+        записи этих журналов заменяются. Возвращает id отчётов и пути удалённых
+        прежних книг (`replaced_books`).
         """
         pending_keys = {(g["code"], g["revision"], str(g["date"])) for g in pending}
         connection = database.init_db(self.db_path)
@@ -480,6 +487,18 @@ class Controller:
                     new_path = str(book.get("path") or "")
                     if previous_path and previous_path != new_path:
                         replaced.append(previous_path)
+                    # Связь КЖ–СО книга посчитала заново: прежние записи `links`
+                    # этого типа у журналов заменяются, дублей не остаётся.
+                    link_info = book.get("links") or {}
+                    if link_info:
+                        documents_store.clear_links(
+                            connection, link_info.get("source_ids") or [],
+                            cable_link.LINK_TYPE)
+                        for source in link_info.get("source_ids") or []:
+                            for target in link_info.get("target_ids") or []:
+                                documents_store.add_link(connection, source, target,
+                                                          cable_link.LINK_TYPE,
+                                                          link_info.get("summary"))
                     for file_id in item["source_document_ids"]:
                         connection.execute(
                             "UPDATE files SET status = ? WHERE id = ?",
@@ -940,9 +959,10 @@ def delete_document_data(file_id) -> dict[str, Any]:
     return get_controller().delete_document_data(file_id)
 
 
-def build_reports(file_ids: list[int], force: bool = False) -> dict[str, Any]:
+def build_reports(file_ids: list[int], force: bool = False,
+                  drop_stale: bool = False) -> dict[str, Any]:
     """Кнопка «Сформировать отчеты»: книги по комплектам и отчёты в БД."""
-    return get_controller().build_reports(file_ids, force=force)
+    return get_controller().build_reports(file_ids, force=force, drop_stale=drop_stale)
 
 
 def merge_reports(report_ids) -> dict[str, Any]:

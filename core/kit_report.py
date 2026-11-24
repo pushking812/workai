@@ -26,7 +26,7 @@ import zipfile
 from typing import Any
 
 from core import database, kit_rows, pivot, report_book, versions
-from core.doc_types import SPEC, VOR
+from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import build as pq_build
 
 REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
@@ -38,6 +38,9 @@ LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
     ("Только_в_СО", "only_so", "ТолькоВСОДанные"),
     ("Только_в_ВОР", "only_vor", "ТолькоВВОРДанные"),
 )
+# Связь кабельного журнала со спецификацией (`core.cable_link`): лист и его таблица.
+CABLE_LINK_SHEET = "Связь_КЖ_СО"
+CABLE_LINK_TABLE = "СвязьКЖСОДанные"
 # Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
 META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
 ERRORS_HEADER = ("Документ", "Замечание")
@@ -120,6 +123,7 @@ def _write_data(sheet: Any, columns: list[str], rows: list[list[Any]],
         sheet.append([None] * len(header))
     report_book.add_data_table(sheet, len(header), max(len(rows), 1), table)
     report_book.apply_model_formats(sheet, header, max(len(rows), 1))
+    report_book.apply_section_levels(sheet, header, max(len(rows), 1))
     sheet.freeze_panes = "A2"
     return len(rows)
 
@@ -213,8 +217,9 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     """Книга одного типа документа: `Метаданные`, `Данные`, `Ошибки`.
 
     Сводной у книги типа нет (ТЗ п. 6.5: сводная — у парного отчёта); суммы
-    одиночного ВОР и СО сверяются с объединённой книгой по её сводной. У КЖ
-    строки — канонический состав журнала (`core.kzh`).
+    одиночного ВОР и СО сверяются с объединённой книгой по её сводной. Исключение —
+    КЖ: у него сводная по типу и марке кабеля (`core.kzh`), потому что пары у
+    журнала нет. У КЖ строки — канонический состав журнала (`core.kzh`).
     """
     import openpyxl
 
@@ -227,15 +232,37 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     _write_meta(meta_sheet, connection, group, doc_type, ids, path, created)
     data_sheet = book.create_sheet(report_book.SHEET_DATA)
     _write_data(data_sheet, columns, rows, DATA_TABLE)
+    sheets = [meta_sheet, data_sheet]
+    pivot_rows = 0
+    link_info: dict[str, Any] = {}
+    if doc_type == CABLE_LOG:
+        from core import kzh as kzh_model
+
+        pivot_sheet = book.create_sheet(kzh_model.PIVOT_SHEET)
+        pivot_rows = kzh_model.write_pivot_sheet(
+            pivot_sheet, kzh_model.pivot_groups(rows, columns))
+        sheets.append(pivot_sheet)
+        so_ids = [int(i) for i in group["ids_by_type"].get(SPEC) or []]
+        if so_ids:
+            from core import cable_link
+
+            records = cable_link.from_documents(connection, ids, so_ids)
+            link_sheet = book.create_sheet(CABLE_LINK_SHEET)
+            _write_data(link_sheet, list(cable_link.LINK_COLUMNS),
+                        [[record.get(name) for name in cable_link.LINK_COLUMNS]
+                         for record in records], CABLE_LINK_TABLE)
+            sheets.append(link_sheet)
+            link_info = {"source_ids": sorted(ids), "target_ids": sorted(so_ids),
+                         "summary": cable_link.summary(records)}
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
     errors = _write_errors(errors_sheet, connection, ids)
-    sheets = [meta_sheet, data_sheet, errors_sheet]
+    sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
     book.save(path)
     book.close()
     return _book(connection, group, doc_type, path, len(rows), ids,
-                 errors=errors, pivot_rows=0)
+                 errors=errors, pivot_rows=pivot_rows, links=link_info)
 
 
 def _build_link_book(connection: Any, group: dict[str, Any], path: str,

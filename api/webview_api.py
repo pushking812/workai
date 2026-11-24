@@ -85,9 +85,15 @@ class Api:
     def delete_document_data(self, file_id) -> dict[str, Any]:
         return controller.delete_document_data(file_id)
 
-    def build_reports(self, file_ids, force=False) -> dict[str, Any]:
-        """Кнопка «Сформировать отчеты»: книги по комплектам, отчёты в БД."""
-        return controller.build_reports(file_ids, force=force)
+    def build_reports(self, file_ids, force=False, drop_stale=None) -> dict[str, Any]:
+        """Кнопка «Сформировать отчеты»: книги по комплектам, отчёты в БД.
+
+        `drop_stale` — настройка «Удалять устаревшие отчёты»; `None` — взять
+        значение из конфига (окно свой флаг не передаёт).
+        """
+        if drop_stale is None:
+            drop_stale = bool(config.load_config().get("drop_stale_reports"))
+        return controller.build_reports(file_ids, force=force, drop_stale=drop_stale)
 
     def merge_reports(self, report_ids) -> dict[str, Any]:
         """Кнопка «Объединить отчеты»."""

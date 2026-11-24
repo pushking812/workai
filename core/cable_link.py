@@ -13,6 +13,10 @@ import re
 
 TOLERANCE = 0.005
 
+# Тип связи в таблице `links` и колонки листа `Связь_КЖ_СО` книги КЖ.
+LINK_TYPE = "КЖ-СО"
+LINK_COLUMNS = ("Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО")
+
 # Кириллица, неотличимая от латиницы -> латиница (после lower()).
 _LOOKALIKE = str.maketrans("авекмнорстух", "abekmhopctyx")
 _SEC_RE = re.compile(r"\d+(?:[.,]\d+)?(?:\s*[xх×*]\s*\d+(?:[.,]\d+)?)+", re.IGNORECASE)
@@ -177,3 +181,48 @@ def link(kzh_rows, so_rows):
             out.append({"Статус": "только в СО", "Режим": "", "МаркаКЖ": "", "Сечение": skey[1], "КЖ_м": 0.0,
                         "СО_м": round(g["Длина"], 3), "Разница": round(-g["Длина"], 3), "КлючСО": "|".join(skey)})
     return out
+
+
+def _cell(row, columns, name):
+    """Значение колонки строки-списка по её имени (колонки нет — пусто)."""
+    try:
+        return row[columns.index(name)]
+    except (AttributeError, ValueError):
+        return ""
+
+
+def from_documents(connection, kzh_ids, so_ids):
+    """Пары КЖ–СО по сохранённым данным документов (`document_rows` в БД).
+
+    КЖ берётся каноническим составом книги (`core.kzh.build`): марка, жильность и
+    длина; СО — моделью `ФайлBinary` (`core.pq_model`, вид `so`), где количества уже
+    сведены по повторяющимся пунктам. Дальше работает `link`: ключ — марка и
+    сечение, объёмы суммируются, допуск 0,5%. Если журнала или спецификации нет
+    данных, пар нет.
+    """
+    from core import kzh as kzh_model
+    from core.pq_model import build as pq_build
+
+    kzh_columns, kzh_rows = kzh_model.build(connection, list(kzh_ids or []))
+    so_columns, so_rows = pq_build("so", connection, list(so_ids or []))
+    if not kzh_rows or not so_rows:
+        return []
+    kzh_items = [{"Марка": _cell(row, kzh_columns, kzh_model.MARK_COLUMN),
+                  "Сечение": _cell(row, kzh_columns, kzh_model.SECTION_COLUMN),
+                  "Длина": _cell(row, kzh_columns, kzh_model.LENGTH_COLUMN)}
+                 for row in kzh_rows]
+    so_items = [{"Наименование": _cell(row, so_columns, "НаименованиеИТехХар"),
+                 "Тип": _cell(row, so_columns, "ТипМаркаОбозначение"),
+                 "Ед": _cell(row, so_columns, "ЕдИзм"),
+                 "Кол": _cell(row, so_columns, "КолВо")}
+                for row in so_rows]
+    return link(kzh_items, so_items)
+
+
+def summary(records):
+    """Сводка связи для `links.key_data`: число пар и счётчики по статусам."""
+    statuses = {}
+    for record in records or []:
+        name = _t(record.get("Статус"))
+        statuses[name] = statuses.get(name, 0) + 1
+    return {"records": len(records or []), "statuses": dict(sorted(statuses.items()))}

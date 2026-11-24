@@ -77,6 +77,15 @@ def test_viewer_geometry_survives_ui_state_updates(tmp_path):
 
 
 
+def test_drop_stale_reports_setting_normalized(tmp_path):
+    """Настройка «Удалять устаревшие отчёты»: по умолчанию выключена, не bool отбрасывается."""
+    path = str(tmp_path / "config.json")
+    assert config.load_config(path)["drop_stale_reports"] is False
+    assert config.save_config({"drop_stale_reports": True}, path)["drop_stale_reports"] is True
+    assert config.load_config(path)["drop_stale_reports"] is True
+    assert config.save_config({"drop_stale_reports": "да"}, path)["drop_stale_reports"] is False
+
+
 def test_list_subfolders(tmp_path):
     from api import controller
 

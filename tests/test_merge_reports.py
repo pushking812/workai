@@ -280,11 +280,18 @@ def test_merged_kzh_uses_book_columns(tmp_path):
     book = result["books"][0]
     assert book["report_type"] == "КЖ"
     merged = openpyxl.load_workbook(book["path"])
+    assert merged.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
     header = [cell.value for cell in merged["Данные"][1]]
     assert header == ["Источник"] + list(kzh.COLUMNS)
     assert dropped not in header
     length_column = header.index("КабельПровод|ПоПроекту|ДлинаМ") + 1
     assert merged["Данные"].cell(row=2, column=length_column).value == 12.5
+    # Сводная книги КЖ — по типу и марке кабеля (не пустая, как у прочих типов без пары).
+    pivot_sheet = merged["Сводная"]
+    assert [cell.value for cell in pivot_sheet[1]] == list(kzh.PIVOT_HEADERS)
+    assert pivot_sheet["A2"].value == "ВВГ"
+    assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+        ("3х2,5", 12.5, 1)
     merged.close()
 
 

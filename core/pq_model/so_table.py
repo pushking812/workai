@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import re
 from typing import Any
 
 from core.pq_model import common
@@ -385,11 +386,40 @@ def _sections(infos: list[dict[str, Any]], комплект: list[str]) -> list[
             marks.append(_deleted(комплект[index]))
         else:
             depth = 0 if not info["н"] else len(info["н"].split("."))
+            number, name = info["н"], info["наим"]
+            if not number:
+                # Номер раздела набран в названии («1.Оборудование»): он уходит в
+                # «РазделНПП», а «Раздел» остаётся без номера (прав Python, см.
+                # docs/pq_parity.md; PQ такие уровни оставляет без номера).
+                number, name = _split_section_number(name)
             stack = [level for level in stack if level["гл"] < depth] + [
-                {"гл": depth, "н": info["н"], "имя": info["наим"]}]
+                {"гл": depth, "н": number, "имя": name}]
             last = index
             marks.append(_deleted(комплект[index]))
     return marks
+
+
+# Номер в начале названия раздела: «1.Оборудование» -> «1», «2.1. ОКЛ» -> «2.1».
+# После номера обязателен разделитель (точка или пробел), поэтому «1.5м кабель»
+# номером раздела не считается.
+SECTION_NUMBER = re.compile(r"^\s*(\d+(?:\.\d+)*)(?:\.\s*(?!\d)|\s+)")
+
+
+def _split_section_number(name: str) -> tuple[str, str]:
+    """Номер из начала названия раздела и название без него.
+
+    Нужен, когда номер раздела набран в наименовании, а «Поз.» пустая: в PQ такой
+    уровень остаётся без номера (`путьНпп` берёт только NПП), здесь номер попадает
+    в `РазделНПП` — решение пользователя, расхождение с эталоном записано в
+    `docs/pq_parity.md`. Если после номера ничего не осталось, название не меняем.
+    """
+    match = SECTION_NUMBER.match(name or "")
+    if not match:
+        return "", name
+    rest = (name or "")[match.end():].strip()
+    if not rest:
+        return "", name
+    return match.group(1), rest
 
 
 def _deleted(комплект: str) -> dict[str, Any]:

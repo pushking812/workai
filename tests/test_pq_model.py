@@ -465,6 +465,46 @@ def test_so_numbered_header_without_first_subordinate():
     assert marks[0]["Удалить"] is True  # есть N.1 — это раздел
     assert marks[1]["Раздел"] == "ОКЛ «Спецкаблайн»" and marks[1]["РазделНПП"] == "2.16"
 
+def test_so_section_number_from_title():
+    """Номер раздела в названии («1.Оборудование») — в `РазделНПП`, `Раздел` без номера.
+
+    Решение пользователя: PQ такие уровни оставляет без номера (`путьНпп` берёт
+    только NПП), Python берёт номер из начала названия. Файл-пример —
+    `Cпецификация оборудования ЕСТ ЕДЦ ПМ РД 1 АПС.doc`.
+    """
+    rows = [
+        _so_row(name="1.Оборудование"),
+        _so_row("1.1", "Прибор", ЕдИзм="шт.", КолВо="1"),
+        _so_row(name="2.Материалы"),
+        _so_row("2.1", "Кабель", ЕдИзм="м", КолВо="5"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert [mark["Удалить"] for mark in marks] == [True, False, True, False]
+    assert marks[1]["Раздел"] == "Оборудование" and marks[1]["РазделНПП"] == "1"
+    assert marks[3]["Раздел"] == "Материалы" and marks[3]["РазделНПП"] == "2"
+
+
+def test_so_section_number_from_npp_wins():
+    """Номер в NПП главнее: название с числом не разрезается, номер берётся из «Поз.»."""
+    rows = [
+        _so_row("4", "4.Оборудование"),
+        _so_row("4.1", "Прибор", ЕдИзм="шт.", КолВо="1"),
+    ]
+    marks = so_table.mark_sections(rows)
+    assert marks[1]["Раздел"] == "4.Оборудование" and marks[1]["РазделНПП"] == "4"
+
+
+def test_so_section_title_split_cases():
+    """`_split_section_number`: номер отрезается только с разделителем после него."""
+    split = so_table._split_section_number
+    assert split("1.Оборудование") == ("1", "Оборудование")
+    assert split("2.1. ОКЛ «Спецкаблайн»") == ("2.1", "ОКЛ «Спецкаблайн»")
+    assert split("3 Оборудование") == ("3", "Оборудование")
+    assert split("1.5м кабель") == ("", "1.5м кабель")
+    assert split("Оборудование") == ("", "Оборудование")
+    assert split("2.") == ("", "2.")  # после номера ничего не осталось
+
+
 
 def test_so_header_with_volume_stays_data():
     """Строка «наименование + ЕдИзм + КолВо» — возможный раздел с объёмом, но остаётся данными."""

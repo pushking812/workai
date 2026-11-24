@@ -490,7 +490,7 @@ def test_stop_long_search_keeps_partial_result(tmp_path):
 
 
 def test_kit_report_plan_links_only_vor_and_so(tmp_path):
-    """План отчёта ВОР+СО: источники — только ВОР и СО, КЖ в отчёт не попадает."""
+    """План отчётов: ВОР+СО — только ВОР и СО, КЖ+СО — только КЖ и СО."""
     ctl, _db = _make(tmp_path)
     plan = ctl._kit_report_plan({
         "kit_id": 7,
@@ -500,6 +500,9 @@ def test_kit_report_plan_links_only_vor_and_so(tmp_path):
     })
     linked = next(item for item in plan if item["report_type"] == "ВОР+СО")
     assert linked["source_document_ids"] == [10, 11]
+    cable_link = next(item for item in plan if item["report_type"] == "КЖ+СО")
+    assert cable_link["source_document_ids"] == [11, 12]
     by_type = {item["report_type"]: item["source_document_ids"] for item in plan}
-    assert by_type == {"ВОР": [10], "СО": [11], "КЖ": [12], "ВОР+СО": [10, 11]}
+    assert by_type == {"ВОР": [10], "СО": [11], "КЖ": [12], "ВОР+СО": [10, 11],
+                       "КЖ+СО": [11, 12]}
 

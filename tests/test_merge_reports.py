@@ -12,7 +12,7 @@ import openpyxl
 
 from api import controller
 from api.controller import Controller
-from core import database, documents_store, kzh, pivot, report_merge
+from core import cable_link, database, documents_store, kzh, pivot, report_merge
 from core import workbook as core_workbook
 from core.pq_model import link_table, so_table, vor_table
 
@@ -293,6 +293,42 @@ def test_merged_kzh_uses_book_columns(tmp_path):
     assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
         ("3х2,5", 12.5, 1)
     merged.close()
+
+
+def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
+    """Объединённая книга `КЖ+СО`: пары журнала и спецификации, сводная по марке и сечению."""
+    db = str(tmp_path / "t.db")
+    values = ["КЛ-1", "Щит", "Прибор", "1", "ВВГнг(А)-LS", "3х2,5", "10"]
+    canonical_so = {"NПП": "1", "НаименованиеИТехХар": "Кабель ВВГнг(А)-LS",
+                    "ТипМаркаОбозначение": "ВВГнг(А)-LS 3х2,5", "ЕдИзм": "м", "КолВо": "10"}
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_file_tables(connection, "kzh.docx", "КЖ", [(values, dict(zip(kzh.KZH_ORDER, values)))])
+        so_id = _add_file_tables(
+            connection, "so.docx", "СО",
+            [(["1", "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х2,5", "м", "10"], canonical_so)])
+        report_id = documents_store.add_report(connection, "КЖ+СО", [kzh_id, so_id], file_path=None)
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    assert result["status"] == "ok"
+    book = result["books"][0]
+    assert book["report_type"] == "КЖ+СО" and book["rows"] == 1
+    merged = openpyxl.load_workbook(book["path"])
+    try:
+        assert merged.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+        header = [cell.value for cell in merged["Данные"][1]]
+        assert header == ["Источник"] + list(cable_link.LINK_COLUMNS)
+        row = [cell.value for cell in merged["Данные"][2]]
+        assert (row[1], row[3], row[5], row[6]) == ("совпало", "ВВГнг(А)-LS", 10, 10)
+        pivot_sheet = merged["Сводная"]
+        assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
+        assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"
+        assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+            ("3x2.5", 10, 10)
+    finally:
+        merged.close()
 
 
 def _reports_for_controller(db):

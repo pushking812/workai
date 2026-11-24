@@ -18,13 +18,15 @@ from core.pq_model import build as pq_build
 
 # Отчёт «связь ВОР и СО»: своего типа документа у него нет.
 LINKED_TYPE = "ВОР+СО"
+# Отчёт «связь кабельного журнала со спецификацией»: тоже без своего типа документа.
+CABLE_LINKED_TYPE = "КЖ+СО"
 # Тип отчёта -> вид таблицы модели Python (`core.pq_model.build`).
 MODEL_BY_TYPE: dict[str, str] = {VOR: "vor", SPEC: "so", LINKED_TYPE: "link"}
 # Типы, для которых продукт собирает книги: модель Python или собственный
 # сборщик строк (`core.kzh` для кабельного журнала).
 SUPPORTED_TYPES = (VOR, SPEC, CABLE_LOG)
-# Порядок книг в папке комплекта: сначала книги типов, затем общая.
-BOOK_ORDER = (VOR, SPEC, CABLE_LOG, LINKED_TYPE)
+# Порядок книг в папке комплекта: сначала книги типов, затем общие.
+BOOK_ORDER = (VOR, SPEC, CABLE_LOG, LINKED_TYPE, CABLE_LINKED_TYPE)
 
 
 def safe_folder(name: Any) -> str:

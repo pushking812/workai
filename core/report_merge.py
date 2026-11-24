@@ -30,7 +30,7 @@ import datetime as dt
 import os
 from typing import Any
 
-from core import database, documents_store, kit_rows, pivot, report_book
+from core import cable_link, database, documents_store, kit_rows, pivot, report_book
 from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import link_table
 
@@ -42,6 +42,8 @@ SHEET_PIVOT = report_book.SHEET_PIVOT
 SHEET_ERRORS = report_book.SHEET_ERRORS
 # Тип отчёта, у которого данные — таблица связи, а лист `Сводная` повторяет сводную книги ВОР+СО.
 LINKED_TYPE = "ВОР+СО"
+# Связь кабельного журнала со спецификацией: данные — пары `core.cable_link`.
+CABLE_LINKED_TYPE = "КЖ+СО"
 # Имя таблицы-списка листа `Данные`: её читает M-запрос сводной (`scripts/merged_pivot.ps1`).
 # Имя не совпадает с именем листа: Excel не даёт таблице имя, занятое листом.
 DATA_TABLE = "ДанныеОбъединённые"
@@ -143,6 +145,27 @@ def _report_rows(connection: Any, report: dict[str, Any],
     return _document_rows(connection, report)
 
 
+def _cable_link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
+    """Строки связи КЖ–СО одного отчёта: колонка `Источник` плюс пары связи.
+
+    Источники отчёта `КЖ+СО` — журналы и спецификации комплекта; документы
+    делятся по типу из БД. Пары считает `core.cable_link` по сохранённым данным,
+    поэтому объединённая книга и книга комплекта показывают одно и то же.
+    """
+    kzh_ids: list[int] = []
+    so_ids: list[int] = []
+    for file_id in report.get("source_document_ids") or []:
+        document = database.get_file_by_id(connection, int(file_id)) or {}
+        target = kzh_ids if document.get("doc_type") == CABLE_LOG else so_ids
+        target.append(int(file_id))
+    records = cable_link.from_documents(connection, kzh_ids, so_ids)
+    columns = ["Источник"] + list(cable_link.LINK_COLUMNS)
+    source = "Отчет %s" % report["id"]
+    rows = [[source] + [record.get(name) for name in cable_link.LINK_COLUMNS]
+            for record in records]
+    return columns, rows
+
+
 def merge_reports(
     connection: Any, report_ids: list[int], root: str | None = None, now: dt.datetime | None = None
 ) -> dict[str, Any]:
@@ -177,18 +200,20 @@ def _build_book(connection: Any, path: str, report_type: str,
     """Книга одного типа: метаданные, данные с `Источник`, сводная, ошибки.
 
     `Данные` — вывод модели Python (`_report_rows`): то, что в шаблонах PQ лежит на
-    листе `ФайлBinary`, а у `ВОР+СО` — таблица связи `Связь_ВОР_СО`. Сводная
-    считается по тем же строкам листа: у `ВОР+СО` связь (`core.pivot.build`, ключ —
-    комплект), у `ВОР` и `СО` один уровень (`core.pivot.build_flat`). Даты и
-    количества пишутся значениями: `DD.MM.YYYY`, `#,##0.############`
-    (целым — `#,##0`), локаль только ru_RU.
+    листе `ФайлBinary`, у `ВОР+СО` — таблица связи `Связь_ВОР_СО`, у `КЖ+СО` —
+    пары журнала и спецификации (`core.cable_link`). Сводная считается по тем же
+    строкам листа: у `ВОР+СО` связь (`core.pivot.build`, ключ — комплект), у
+    `КЖ+СО` — марка и сечение кабеля, у `ВОР` и `СО` один уровень
+    (`core.pivot.build_flat`). Даты и количества пишутся значениями: `DD.MM.YYYY`,
+    `#,##0.############` (целым — `#,##0`), локаль только ru_RU.
     """
     import openpyxl
 
     linked = report_type == LINKED_TYPE
+    cable_linked = report_type == CABLE_LINKED_TYPE
     # Типы, где `Данные` — модель: у них значения уже типизированы (дата — серийник).
-    model_based = not linked and (report_type in kit_rows.MODEL_BY_TYPE
-                                  or report_type == CABLE_LOG)
+    model_based = not linked and not cable_linked and (
+        report_type in kit_rows.MODEL_BY_TYPE or report_type == CABLE_LOG)
     meta_rows: list[list[str]] = [list(META_HEADER)]
     error_rows: list[list[str]] = [list(ERRORS_HEADER)]
     columns: list[str] = ["Источник"]
@@ -204,6 +229,10 @@ def _build_book(connection: Any, path: str, report_type: str,
         source = "Отчет %s" % report["id"]
         if linked:
             link_columns, rows = _link_rows(connection, report)
+            link_rows.extend(rows)
+            continue
+        if cable_linked:
+            link_columns, rows = _cable_link_rows(connection, report)
             link_rows.extend(rows)
             continue
         header, rows = _report_rows(connection, report, report_type)
@@ -226,7 +255,7 @@ def _build_book(connection: Any, path: str, report_type: str,
         meta_sheet.append(line)
 
     data_sheet = book.create_sheet(SHEET_DATA)
-    if linked:
+    if linked or cable_linked:
         data_sheet.append(link_columns)
         for row in link_rows:
             data_sheet.append([row[0]] + [report_book.typed(name, value)
@@ -259,6 +288,9 @@ def _build_book(connection: Any, path: str, report_type: str,
         link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
         pivot.write_openpyxl_sheet(pivot_sheet,
                                    pivot.build(link_items, key_columns=pivot.KIT_KEY))
+    elif cable_linked:
+        link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
+        cable_link.write_pivot_sheet(pivot_sheet, cable_link.pivot_groups(link_items))
     elif report_type == CABLE_LOG:
         from core import kzh as kzh_model
 

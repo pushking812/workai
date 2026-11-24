@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 
 import openpyxl
 import pytest
@@ -245,7 +246,7 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
 
 
 def test_kit_book_links_kzh_with_so(tmp_path):
-    """Комплект КЖ + СО: лист `Связь_КЖ_СО`, записи `links` и замена их при пересборке."""
+    """Комплект КЖ + СО: отдельная книга `КЖ+СО`, записи `links` и замена их при пересборке."""
     db = str(tmp_path / "t.db")
     connection = database.init_db(db)
     try:
@@ -264,15 +265,32 @@ def test_kit_book_links_kzh_with_so(tmp_path):
     ctl = Controller(db)
     result = ctl.build_reports([kzh_id, so_id])
     assert result["status"] == "ok"
-    book = next(item for item in result["books"] if item["doc_type"] == "КЖ")
-    workbook = openpyxl.load_workbook(book["path"])
+    by_type = {item["doc_type"]: item for item in result["books"]}
+    assert sorted(by_type) == ["КЖ", "КЖ+СО", "СО"]
+    # В книге КЖ листа связи больше нет: связь — отдельная книга.
+    workbook = openpyxl.load_workbook(by_type["КЖ"]["path"])
     try:
-        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная",
-                                       "Связь_КЖ_СО", "Ошибки"]
-        sheet = workbook["Связь_КЖ_СО"]
+        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+    finally:
+        workbook.close()
+
+    link = by_type["КЖ+СО"]
+    assert os.path.basename(link["path"]).startswith("КЖ+СО_")
+    assert link["links"]["summary"] == {"records": 1, "statuses": {"совпало": 1}}
+    workbook = openpyxl.load_workbook(link["path"])
+    try:
+        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+        sheet = workbook["Данные"]
         assert [cell.value for cell in sheet[1]] == list(cable_link.LINK_COLUMNS)
         row = [cell.value for cell in sheet[2]]
         assert (row[0], row[2], row[4], row[5]) == ("совпало", "ВВГнг(А)-LS", 10, 10)
+        pivot_sheet = workbook["Сводная"]
+        assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
+        assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"
+        assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+            ("3x2.5", 10, 10)
+        # все пары совпали — замечаний нет
+        assert workbook["Ошибки"].cell(row=2, column=2).value == "Замечаний нет"
     finally:
         workbook.close()
 
@@ -291,6 +309,61 @@ def test_kit_book_links_kzh_with_so(tmp_path):
         assert len(documents_store.list_links(connection, link_type=cable_link.LINK_TYPE)) == 1
     finally:
         connection.close()
+
+
+def test_cable_link_errors_sheet_lists_mismatches(tmp_path):
+    """`Ошибки` книги `КЖ+СО`: строки со статусом, отличным от «совпало»."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_cable(connection, rows=[{
+            "row_index": 1, "cells": ["1"], "is_empty": False,
+            "canonical": {"ОбозначениеКабеляПро": "КЛ-1", "Трасса|Начало": "Щит",
+                          "Трасса|Конец": "Прибор",
+                          "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+                          "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х2,5",
+                          "КабельПровод|ПоПроекту|ДлинаМ": "12"},
+        }])
+        so_id = _add_so(connection)
+    finally:
+        connection.close()
+
+    group = _run(db, lambda conn, ids: kit_rows.collect_groups(conn, ids)[0], [kzh_id, so_id])
+    result = kit_report.build_kit_reports(group, out_dir=str(tmp_path / "kits"), db_path=db,
+                                          now=dt.datetime(2026, 5, 20, 12, 0, 0))
+    link = next(item for item in result if item["doc_type"] == "КЖ+СО")
+    assert link["errors"] == 1
+    workbook = openpyxl.load_workbook(link["path"])
+    try:
+        sheet = workbook["Ошибки"]
+        assert [cell.value for cell in sheet[1]] == list(kit_report.CABLE_LINK_ERRORS_HEADER)
+        assert sheet.cell(row=2, column=1).value == "ВВГнг(А)-LS 3x2.5"  # сечение нормализовано
+        assert sheet.cell(row=2, column=2).value == "КЖ больше: КЖ 12 м, СО 10 м"
+    finally:
+        workbook.close()
+
+
+def test_old_kzh_book_rebuilds_by_version(tmp_path):
+    """Книга КЖ прежней версии алгоритма не считается готовой и пересобирается без force."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection)
+    finally:
+        connection.close()
+
+    ctl = Controller(db)
+    assert ctl.build_reports([file_id])["status"] == "ok"
+    connection = database.init_db(db)
+    try:
+        report = documents_store.list_reports(connection, report_type="КЖ")[0]
+        documents_store.update_report(connection, int(report["id"]), algorithm_version="1")
+    finally:
+        connection.close()
+
+    again = ctl.build_reports([file_id])
+    assert again.get("reused") is not True
+    assert again["status"] == "ok" and again["books"]
 
 
 def test_controller_builds_and_reuses_kzh_report(cable, tmp_path, monkeypatch):

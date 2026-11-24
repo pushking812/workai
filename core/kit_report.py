@@ -4,7 +4,7 @@
 запросов, ни соединений, ни M-кода в отчёте нет. Состав и вид листов — как у
 объединённых отчётов (`core.report_merge`): `Метаданные`, `Данные`, `Ошибки`;
 у `ВОР+СО` ещё `Сводная` и листы диагностики связи `Пересечение`,
-`Только_в_СО`, `Только_в_ВОР`.
+`Только_в_СО`, `Только_в_ВОР`, у `КЖ+СО` — `Сводная` по марке и сечению кабеля.
 
 `Данные` — вывод модели Python (`core.pq_model`, сверен с запросами,
 `docs/pq_parity.md`): `vor` и `so` — таблица `ФайлBinary` шаблонов, `link` —
@@ -38,9 +38,9 @@ LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
     ("Только_в_СО", "only_so", "ТолькоВСОДанные"),
     ("Только_в_ВОР", "only_vor", "ТолькоВВОРДанные"),
 )
-# Связь кабельного журнала со спецификацией (`core.cable_link`): лист и его таблица.
-CABLE_LINK_SHEET = "Связь_КЖ_СО"
-CABLE_LINK_TABLE = "СвязьКЖСОДанные"
+# Связь кабельного журнала со спецификацией — отдельная книга `КЖ+СО` (core.cable_link):
+# её лист `Ошибки` перечисляет пары, где объёмы или марка не совпали.
+CABLE_LINK_ERRORS_HEADER = ("Марка и сечение", "Замечание")
 # Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
 META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
 ERRORS_HEADER = ("Документ", "Замечание")
@@ -185,8 +185,9 @@ def _book(connection: Any, group: dict[str, Any], doc_type: str, path: str, rows
     """Словарь книги для `Controller` — те же ключи, что у книг стенда.
 
     `check_ids` — документы для проверки версий и заголовков без роли (по умолчанию
-    все источники книги). У книги `ВОР+СО` источники разных типов, поэтому проверка
-    не делается: штатная пара ВОР/СО одного комплекта выглядела бы неоднозначной.
+    все источники книги). У книг `ВОР+СО` и `КЖ+СО` источники разных типов,
+    поэтому проверка не делается: штатная пара документов комплекта выглядела бы
+    неоднозначной.
     """
     ids = [int(i) for i in source_ids]
     checked = ids if check_ids is None else [int(i) for i in check_ids]
@@ -234,7 +235,6 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     _write_data(data_sheet, columns, rows, DATA_TABLE)
     sheets = [meta_sheet, data_sheet]
     pivot_rows = 0
-    link_info: dict[str, Any] = {}
     if doc_type == CABLE_LOG:
         from core import kzh as kzh_model
 
@@ -242,18 +242,6 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
         pivot_rows = kzh_model.write_pivot_sheet(
             pivot_sheet, kzh_model.pivot_groups(rows, columns))
         sheets.append(pivot_sheet)
-        so_ids = [int(i) for i in group["ids_by_type"].get(SPEC) or []]
-        if so_ids:
-            from core import cable_link
-
-            records = cable_link.from_documents(connection, ids, so_ids)
-            link_sheet = book.create_sheet(CABLE_LINK_SHEET)
-            _write_data(link_sheet, list(cable_link.LINK_COLUMNS),
-                        [[record.get(name) for name in cable_link.LINK_COLUMNS]
-                         for record in records], CABLE_LINK_TABLE)
-            sheets.append(link_sheet)
-            link_info = {"source_ids": sorted(ids), "target_ids": sorted(so_ids),
-                         "summary": cable_link.summary(records)}
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
     errors = _write_errors(errors_sheet, connection, ids)
     sheets.append(errors_sheet)
@@ -262,7 +250,7 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     book.save(path)
     book.close()
     return _book(connection, group, doc_type, path, len(rows), ids,
-                 errors=errors, pivot_rows=pivot_rows, links=link_info)
+                 errors=errors, pivot_rows=pivot_rows)
 
 
 def _build_link_book(connection: Any, group: dict[str, Any], path: str,
@@ -312,13 +300,89 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
                  errors=errors, pivot_rows=pivot_rows)
 
 
+def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
+                           created: str) -> dict[str, Any]:
+    """Книга `КЖ+СО`: `Метаданные`, `Данные` (пары), `Сводная` и `Ошибки`.
+
+    Связь считает `core.cable_link.from_documents`: КЖ — канонический состав
+    журнала, СО — модель `ФайлBinary` (вид `so`); ключ — марка и сечение, объёмы
+    суммируются, допуск 0,5%. `Сводная` — марка → сечение → метры журнала и СО.
+    `Ошибки` — пары, где объёмы или марка не совпали (статус не `совпало`).
+
+    Источники книги — только КЖ и СО комплекта; итог связи уходит в `links`
+    (`book["links"]`, `link_type = "КЖ-СО"`).
+    """
+    import openpyxl
+
+    from core import cable_link
+
+    kzh_ids = sorted(int(i) for i in group["ids_by_type"].get(CABLE_LOG) or [])
+    so_ids = sorted(int(i) for i in group["ids_by_type"].get(SPEC) or [])
+    records = cable_link.from_documents(connection, kzh_ids, so_ids)
+    columns = list(cable_link.LINK_COLUMNS)
+    rows = [[record.get(name) for name in columns] for record in records]
+    source_ids = sorted(kzh_ids + so_ids)
+    doc_type = kit_rows.CABLE_LINKED_TYPE
+
+    book = openpyxl.Workbook()
+    meta_sheet = book.active
+    meta_sheet.title = report_book.SHEET_META
+    _write_meta(meta_sheet, connection, group, doc_type, source_ids, path, created)
+    data_sheet = book.create_sheet(report_book.SHEET_DATA)
+    _write_data(data_sheet, columns, rows, DATA_TABLE)
+    pivot_sheet = book.create_sheet(report_book.SHEET_PIVOT)
+    pivot_rows = cable_link.write_pivot_sheet(
+        pivot_sheet, cable_link.pivot_groups(records))
+    errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
+    errors = _write_cable_link_errors(errors_sheet, records)
+    sheets = [meta_sheet, data_sheet, pivot_sheet, errors_sheet]
+    for sheet in sheets:
+        report_book.bold_header(sheet)
+    book.save(path)
+    book.close()
+    return _book(connection, group, doc_type, path, len(rows), source_ids, check_ids=[],
+                 errors=errors, pivot_rows=pivot_rows,
+                 links={"source_ids": kzh_ids, "target_ids": so_ids,
+                        "summary": cable_link.summary(records)})
+
+
+def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]]) -> int:
+    """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `совпало`."""
+    from core import cable_link
+
+    sheet.append(list(CABLE_LINK_ERRORS_HEADER))
+    rows: list[list[str]] = []
+    for record in records:
+        status = str(record.get("Статус") or "")
+        if status == cable_link.LINK_OK:
+            continue
+        label = " ".join(str(record.get(name) or "").strip()
+                         for name in ("МаркаКЖ", "Сечение")).strip()
+        rows.append([label, "%s: КЖ %s м, СО %s м" % (
+            status, _meters(record.get("КЖ_м")), _meters(record.get("СО_м")))])
+    for row in rows:
+        sheet.append(row)
+    if not rows:
+        sheet.append(["", report_book.NO_ERRORS])
+    sheet.freeze_panes = "A2"
+    return len(rows)
+
+
+def _meters(value: Any) -> str:
+    """Метры для текста замечания: целое без дробей, дробное — с запятой."""
+    number = pivot.as_number(value)
+    if number is None:
+        return "0"
+    return ("%d" % number) if float(number).is_integer() else ("%.3f" % number).rstrip("0").rstrip(".").replace(".", ",")
+
+
 def build_kit_reports(
     groups: list[dict[str, Any]],
     out_dir: str | None = None,
     db_path: str | None = None,
     now: dt.datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Книги комплектов: папка на комплект, книга на тип и общая `ВОР+СО`.
+    """Книги комплектов: папка на комплект, книга на тип, `ВОР+СО` и `КЖ+СО`.
 
     Заменяет сборку копий шаблонов Power Query в приложении: книги пишет Python,
     запросов и M-кода в них нет. Возвращает список словарей с теми же ключами,
@@ -348,6 +412,11 @@ def build_kit_reports(
                 books.append(_build_link_book(
                     connection, group,
                     os.path.join(folder, book_name(kit_rows.LINKED_TYPE, stamp)), created))
+            if {CABLE_LOG, SPEC} <= set(types):
+                books.append(_build_cable_link_book(
+                    connection, group,
+                    os.path.join(folder, book_name(kit_rows.CABLE_LINKED_TYPE, stamp)),
+                    created))
     finally:
         connection.close()
     return books

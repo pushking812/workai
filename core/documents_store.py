@@ -15,7 +15,7 @@ from typing import Any, Iterable
 
 from core import database, kits
 
-REPORT_TYPES = ("ВОР", "СО", "ВОР+СО", "КЖ", "СВОР")
+REPORT_TYPES = ("ВОР", "СО", "ВОР+СО", "КЖ", "КЖ+СО", "СВОР")
 
 
 def _dumps(value: Any) -> str:

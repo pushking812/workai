@@ -13,9 +13,17 @@ import re
 
 TOLERANCE = 0.005
 
-# Тип связи в таблице `links` и колонки листа `Связь_КЖ_СО` книги КЖ.
+# Тип связи в таблице `links` и колонки листа `Связь_КЖ_СО` книги `КЖ+СО`.
 LINK_TYPE = "КЖ-СО"
 LINK_COLUMNS = ("Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО")
+# Статус пары, при котором замечаний нет.
+LINK_OK = "совпало"
+# Лист `Сводная` книги `КЖ+СО`: марка -> сечение -> метры журнала и СО.
+PIVOT_HEADERS = ("Марка кабеля", "Сечение", "КЖ, м", "СО, м", "Разница, м", "Пар")
+PIVOT_WIDTHS = (40, 16, 14, 14, 14, 8)
+# В сводной нужны и пары без марки (только в СО) — иначе их метры теряются.
+EMPTY_MARK = "марка не указана"
+EMPTY_SECTION = "сечение не указано"
 
 # Кириллица, неотличимая от латиницы -> латиница (после lower()).
 _LOOKALIKE = str.maketrans("авекмнорстух", "abekmhopctyx")
@@ -226,3 +234,73 @@ def summary(records):
         name = _t(record.get("Статус"))
         statuses[name] = statuses.get(name, 0) + 1
     return {"records": len(records or []), "statuses": dict(sorted(statuses.items()))}
+
+
+def pivot_groups(records):
+    """Сводная книги `КЖ+СО`: марка кабеля → сечение → метры журнала и СО.
+
+    Суммируются `КЖ_м` и `СО_м` пар (в том числе `только в КЖ` / `только в СО`),
+    разница считается как КЖ минус СО, число пар тоже пишется. Пары без марки
+    (только в СО) собираются в группу `EMPTY_MARK`, чтобы их метры не терялись.
+    """
+    groups = {}
+    for record in records or []:
+        mark = _t(record.get("МаркаКЖ")).strip() or EMPTY_MARK
+        section = _t(record.get("Сечение")).strip() or EMPTY_SECTION
+        entry = groups.setdefault(mark, {}).setdefault(section, [0.0, 0.0, 0])
+        entry[0] += to_number(record.get("КЖ_м")) or 0.0
+        entry[1] += to_number(record.get("СО_м")) or 0.0
+        entry[2] += 1
+    result = []
+    for mark in sorted(groups, key=lambda name: (name == EMPTY_MARK, name.lower())):
+        rows = []
+        for section in sorted(groups[mark], key=lambda name: (name == EMPTY_SECTION, name.lower())):
+            kzh_m, so_m, pairs = groups[mark][section]
+            rows.append((section, round(kzh_m, 3), round(so_m, 3), round(kzh_m - so_m, 3), pairs))
+        result.append({"Группа": mark, "Строки": rows})
+    return result
+
+
+def write_pivot_sheet(sheet, groups):
+    """Лист `Сводная` книги `КЖ+СО`; возвращает число строк сечений (0 — пар нет).
+
+    Марка — заголовок группы, сечения — уровень структуры 1: сводная
+    сворачивается до списка марок. Метры пишутся числами, число пар — целым.
+    """
+    from openpyxl.styles import Font
+
+    from core import workbook
+
+    sheet.append(list(PIVOT_HEADERS))
+    for cell in sheet[1]:
+        cell.font = Font(bold=True)
+    count = 0
+    for group in groups:
+        sheet.append([group["Группа"], None, None, None, None, None])
+        for name, kzh_m, so_m, difference, pairs in group["Строки"]:
+            sheet.append([None, name, kzh_m, so_m, difference, pairs])
+            number = sheet.max_row
+            sheet.row_dimensions[number].outline_level = 1
+            _number(sheet.cell(row=number, column=3), kzh_m)
+            _number(sheet.cell(row=number, column=4), so_m)
+            _number(sheet.cell(row=number, column=5), difference)
+            sheet.cell(row=number, column=6).number_format = workbook.INTEGER_FORMAT
+            count += 1
+    if count:
+        sheet.sheet_properties.outlinePr.summaryBelow = False
+        sheet.sheet_format.outlineLevelRow = 1
+    for index, width in enumerate(PIVOT_WIDTHS, 1):
+        sheet.column_dimensions[workbook.col_letter(index - 1)].width = width
+    sheet.freeze_panes = "A2"
+    return count
+
+
+def _number(cell, value):
+    """Формат метров: целому — `#,##0`, иначе `#,##0.###` (как в сводной ВОР+СО)."""
+    from core import workbook
+
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return
+    cell.number_format = workbook.INTEGER_FORMAT if number.is_integer() else workbook.NUMBER_FORMAT

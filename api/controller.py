@@ -17,7 +17,7 @@ from typing import Any
 
 from core import (cable_link, column_rules, database, doc_types, documents_store, excel_refresh,
                   header_dictionary, header_roles, kit_report, kit_rows, kits, query_builder,
-                  reference_exchange, reference_store, report_merge, type_probe)
+                  reference_exchange, reference_store, report_merge, type_probe, versions)
 from core.statuses import FileStatus
 from core.search.manager import SearchManager
 from core.search.registrar import FileRegistrar
@@ -357,7 +357,7 @@ class Controller:
         }
 
     def _kit_report_plan(self, group: dict[str, Any]) -> list[dict[str, Any]]:
-        """Отчёты одного комплекта: по отчёту на тип и `ВОР+СО`, если есть оба типа."""
+        """Отчёты одного комплекта: по отчёту на тип, `ВОР+СО` и `КЖ+СО`."""
         types = sorted(group["by_type"])
         plan = [
             {"report_type": doc_type, "kit_id": group.get("kit_id"),
@@ -371,14 +371,24 @@ class Controller:
                          "source_document_ids": sorted(
                              group["ids_by_type"].get(doc_types.VOR, [])
                              + group["ids_by_type"].get(doc_types.SPEC, []))})
+        if doc_types.CABLE_LOG in types and doc_types.SPEC in types:
+            # Связь журнала со спецификацией — отдельная книга `КЖ+СО`.
+            plan.append({"report_type": kit_rows.CABLE_LINKED_TYPE,
+                         "kit_id": group.get("kit_id"),
+                         "source_document_ids": sorted(
+                             group["ids_by_type"].get(doc_types.CABLE_LOG, [])
+                             + group["ids_by_type"].get(doc_types.SPEC, []))})
         return [item for item in plan if item["source_document_ids"]]
 
     def _plan_reports_ready(self, plan: list[dict[str, Any]]) -> bool:
-        """Все отчёты комплекта уже в БД, и файлы на диске — книги Python-сборки.
+        """Все отчёты комплекта уже в БД, книги Python-сборки и версии актуальны.
 
         Книги прежней сборки (копии шаблонов Power Query) готовыми не считаются:
         их пересобирает `core.kit_report`, иначе после обновления в дереве
-        остались бы старые книги с запросами.
+        остались бы старые книги с запросами. Отчёт, собранный прежней версией
+        алгоритма (`reports.algorithm_version` не равен текущему
+        `core.versions.algorithm_version`), тоже не готов: после изменения
+        состава листов книги старая копия пересобирается без форсирования.
         """
         if not plan:
             return False
@@ -392,6 +402,10 @@ class Controller:
                 if not report or not path or not os.path.isfile(path):
                     return False
                 if not kit_report.is_python_book(path):
+                    return False
+                stored = str(report.get("algorithm_version") or "")
+                expected = versions.algorithm_version(item["report_type"]) or ""
+                if stored and expected and stored != expected:
                     return False
             return True
         finally:

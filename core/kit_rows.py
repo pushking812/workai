@@ -14,6 +14,7 @@ from typing import Any, Callable
 
 from core import database, documents_store, kits
 from core.doc_types import CABLE_LOG, SPEC, VOR
+from core.pq_model import build as pq_build
 
 # Отчёт «связь ВОР и СО»: своего типа документа у него нет.
 LINKED_TYPE = "ВОР+СО"
@@ -141,6 +142,30 @@ def document_errors(connection: Any, file_ids: list[int]) -> list[list[str]]:
         for issue in meta.get("number_issues") or []:
             rows.append([name, "сомнительный № п/п: %s" % issue])
     return rows
+
+
+def model_table(connection: Any, doc_type: str,
+                file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
+    """Колонки и строки листа `Данные`: вывод модели Python для типа документа.
+
+    `Данные` книг отчётов — не строки документа, а результат обработки, как листы
+    `ФайлBinary` и `Связь_ВОР_СО` в шаблонах Power Query: у ВОР и СО это таблицы
+    `core.pq_model` (разметка разделов, разбор `КолВо`, ключи связи), у КЖ —
+    канонический состав журнала (`core.kzh`). Строки берутся из всех таблиц
+    документа, а не только из первой (`core.pq_model.common.document_rows`).
+    Для типов без модели (СВОР и прочие) — пустые списки: сборщик сам решает,
+    что писать на лист.
+    """
+    if doc_type == CABLE_LOG:
+        from core import kzh  # локальный импорт: `column_rules` берёт роли из `kzh`
+
+        return kzh.build(connection, list(file_ids or []))
+    kind = MODEL_BY_TYPE.get(doc_type)
+    if kind is None:
+        return [], []
+    columns, rows = pq_build(kind, connection, list(file_ids or []))
+    return list(columns), [list(row) if not isinstance(row, dict) else
+                           [row.get(name) for name in columns] for row in rows]
 
 
 def collect_groups(

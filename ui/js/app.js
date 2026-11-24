@@ -65,7 +65,9 @@ function api() {
   return window.pywebview.api;
 }
 
-// Состояние основного окна (сортировка, фильтр, раскрытые группы) хранится в конфиге.
+// Состояние основного окна (сортировка, раскрытые группы) хранится в конфиге.
+// Фильтр не сохраняем: непустой фильтр раскрывает дерево целиком, и после
+// перезапуска окно выглядело так, будто узлы перестали сворачиваться.
 let uiTimer = null;
 function saveUi() {
   clearTimeout(uiTimer);
@@ -74,7 +76,6 @@ function saveUi() {
       api().save_settings({
         ui: {
           sort: state.sort,
-          filter: state.filter,
           expanded: [...state.expanded],
         },
       });
@@ -85,10 +86,7 @@ function saveUi() {
 function applyUi(ui) {
   if (!ui) return;
   if (ui.sort) state.sort = ui.sort;
-  if (typeof ui.filter === "string") {
-    state.filter = ui.filter;
-    el.filter.value = ui.filter;
-  }
+  // Фильтр из конфига не применяем — см. комментарий к `saveUi`.
   if (Array.isArray(ui.expanded)) state.expanded = new Set(ui.expanded);
 }
 
@@ -267,7 +265,7 @@ function renderKitTree(rows) {
         el.body.appendChild(kitHead.tr);
         if (!kitHead.open) continue;
         const docsKey = "kit:docs:" + kit.key;
-        const docsOpen = state.filter.trim() !== "" || state.expanded.has(docsKey);
+        const docsOpen = state.expanded.has(docsKey);
         el.body.appendChild(subGroupRow("Документы", docsKey, docsOpen, kit.files.length));
         if (docsOpen) {
           for (const row of kit.files) {
@@ -276,7 +274,7 @@ function renderKitTree(rows) {
         }
         const reports = reportsForKit(kit.kitId);
         const reportsKey = "kit:reports:" + kit.key;
-        const reportsOpen = state.filter.trim() !== "" || state.expanded.has(reportsKey);
+        const reportsOpen = state.expanded.has(reportsKey);
         el.body.appendChild(subGroupRow("Отчеты", reportsKey, reportsOpen, reports.length));
         if (reportsOpen) {
           if (reports.length) {
@@ -434,7 +432,7 @@ function reportRow(report) {
 }
 
 function groupRow(label, key, level, files) {
-  const open = state.filter.trim() !== "" || state.expanded.has(key);
+  const open = state.expanded.has(key);
   const chosen = files.filter((r) => state.selected.has(r.id)).length;
 
   const tr = document.createElement("tr");
@@ -491,16 +489,30 @@ function fitColumns() {
   }
 }
 
-// Свернуть/развернуть всё дерево: если что-то раскрыто, сворачиваем, иначе раскрываем все узлы.
-function toggleTree() {
+// Ключи всех видимых узлов дерева: шифр → Изм.N → комплект → подгруппы.
+function treeKeys() {
   const keys = [];
   for (const c of buildKitTree(visibleRows())) {
     keys.push(c.key);
     for (const r of c.revisions) {
       keys.push(r.key);
-      for (const d of r.dates) keys.push(d.key);
+      for (const d of r.dates) {
+        // до последнего узла: подгруппы «Документы» и «Отчеты» комплекта
+        keys.push(d.key, "kit:docs:" + d.key, "kit:reports:" + d.key);
+      }
     }
   }
+  return keys;
+}
+
+// Раскрыть дерево до последнего узла: кнопка «Развернуть» и ввод в «Фильтр…».
+function expandTree() {
+  for (const key of treeKeys()) state.expanded.add(key);
+}
+
+// Свернуть/развернуть всё дерево: если что-то раскрыто, сворачиваем, иначе раскрываем все узлы.
+function toggleTree() {
+  const keys = treeKeys();
   if (keys.some((k) => state.expanded.has(k))) {
     for (const k of keys) state.expanded.delete(k);
   } else {
@@ -596,9 +608,12 @@ function unchecked() {
 
 function updateControls() {
   const rows = visibleRows();
+  const reports = visibleReports();
   const allSelected = rows.length > 0 && rows.every((r) => state.selected.has(r.id));
+  const allItems = allSelected && rows.length + reports.length > 0
+    && reports.every((report) => state.selectedReports.has(report.id));
   el.chkAll.checked = allSelected;
-  el.selectAll.title = allSelected ? "Снять выделение" : "Выделить все";
+  el.selectAll.title = allItems ? "Снять выделение" : "Выделить все";
   el.count.textContent = String(state.selected.size);
   el.hide.disabled = state.hiddenMode || state.selected.size === 0;
   el.save.disabled = state.hiddenMode
@@ -652,11 +667,37 @@ function toggle(id, on) {
   render();
 }
 
-function toggleAll() {
+// Отчёты видимых комплектов: «Выделить все» отмечает и их. В скрытом режиме
+// (возврат файлов в список) отчёты не трогаются.
+function visibleReports() {
+  if (state.hiddenMode) return [];
+  const kitIds = new Set(visibleRows().map((row) => row.kit_id ?? null));
+  return state.reports.filter((report) => kitIds.has(report.kit_id ?? null));
+}
+
+// Чек-бокс в шапке таблицы: только документы.
+function toggleAllDocuments() {
   const rows = visibleRows();
   const allSelected = rows.length > 0 && rows.every((r) => state.selected.has(r.id));
   for (const row of rows) {
     if (allSelected) state.selected.delete(row.id); else state.selected.add(row.id);
+  }
+  render();
+}
+
+// Кнопка «Выделить все»: документы и отчёты видимых комплектов.
+function toggleAll() {
+  const rows = visibleRows();
+  const reports = visibleReports();
+  const allSelected = rows.length + reports.length > 0
+    && rows.every((r) => state.selected.has(r.id))
+    && reports.every((report) => state.selectedReports.has(report.id));
+  for (const row of rows) {
+    if (allSelected) state.selected.delete(row.id); else state.selected.add(row.id);
+  }
+  for (const report of reports) {
+    if (allSelected) state.selectedReports.delete(report.id);
+    else state.selectedReports.add(report.id);
   }
   render();
 }
@@ -2159,8 +2200,14 @@ function bind() {
   $("settings-close").addEventListener("click", () => { $("settings-popup").hidden = true; });
   el.selectAll.addEventListener("click", toggleAll);
 $("btn-toggle-tree").addEventListener("click", toggleTree);
-  el.chkAll.addEventListener("change", toggleAll);
-  el.filter.addEventListener("input", () => { state.filter = el.filter.value; saveUi(); render(); });
+  el.chkAll.addEventListener("change", toggleAllDocuments);
+  el.filter.addEventListener("input", () => {
+    state.filter = el.filter.value;
+    // Совпадения видны сразу: при вводе раскрываем дерево, свернуть узел можно кликом.
+    if (state.filter.trim()) expandTree();
+    saveUi();
+    render();
+  });
   $("error-close").addEventListener("click", () => { $("error-popup").hidden = true; });
   for (const th of document.querySelectorAll("th[data-sort]")) {
     th.addEventListener("click", () => {

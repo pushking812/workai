@@ -25,8 +25,8 @@ import os
 import zipfile
 from typing import Any
 
-from core import database, kit_rows, kzh, pivot, report_book, versions
-from core.doc_types import CABLE_LOG, SPEC, VOR
+from core import database, kit_rows, pivot, report_book, versions
+from core.doc_types import SPEC, VOR
 from core.pq_model import build as pq_build
 
 REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
@@ -93,15 +93,14 @@ def _model(connection: Any, kind: str, file_ids: list[int]) -> tuple[list[str], 
 
 def _type_rows(connection: Any, doc_type: str,
                file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
-    """Колонки и строки книги типа документа.
+    """Колонки и строки книги типа документа — вывод модели (`core.kit_rows`).
 
-    У ВОР и СО строки — вывод модели (`core.pq_model`); у КЖ — канонический
-    состав журнала (`core.kzh`): 7 колонок в своём порядке, без прохода через
-    трубу и бирок (они остаются только в сохранённых данных документа).
+    У ВОР и СО строки — модель `ФайлBinary` (`core.pq_model`), у КЖ — канонический
+    состав журнала (`core.kzh`) без прохода через трубу и бирок (они остаются
+    только в сохранённых данных документа). Выбор модели общий с объединёнными
+    отчётами, поэтому живёт в `core.kit_rows.model_table`.
     """
-    if doc_type == CABLE_LOG:
-        return kzh.build(connection, file_ids)
-    return _model(connection, kit_rows.MODEL_BY_TYPE[doc_type], file_ids)
+    return kit_rows.model_table(connection, doc_type, file_ids)
 
 
 def _write_data(sheet: Any, columns: list[str], rows: list[list[Any]],
@@ -246,10 +245,14 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
     `Данные` — таблица связи `Связь_ВОР_СО` под именем `Данные` (34 колонки),
     сводная считается по её строкам с ключом комплекта, поэтому два комплекта
     одного шифра не сливаются в одну ветку.
+
+    Источники книги — только ВОР и СО: КЖ и прочие документы комплекта в отчёт
+    `ВОР+СО` не входят (ТЗ п. 7.3.2), поэтому их нет и в листе `Метаданные`.
     """
     import openpyxl
 
-    ids = [int(i) for i in group["file_ids"]]
+    ids = sorted(int(i) for i in (group["ids_by_type"].get(VOR, [])
+                                  + group["ids_by_type"].get(SPEC, [])))
     link_type = kit_rows.LINKED_TYPE
     columns, rows = _model(connection, "link", ids)
 

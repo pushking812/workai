@@ -440,3 +440,19 @@ def test_stop_long_search_keeps_partial_result(tmp_path):
     finally:
         connection.close()
     assert 0 < saved < 40
+
+
+def test_kit_report_plan_links_only_vor_and_so(tmp_path):
+    """План отчёта ВОР+СО: источники — только ВОР и СО, КЖ в отчёт не попадает."""
+    ctl, _db = _make(tmp_path)
+    plan = ctl._kit_report_plan({
+        "kit_id": 7,
+        "by_type": {"ВОР": [], "СО": [], "КЖ": []},
+        "ids_by_type": {"ВОР": [10], "СО": [11], "КЖ": [12]},
+        "file_ids": [10, 11, 12],
+    })
+    linked = next(item for item in plan if item["report_type"] == "ВОР+СО")
+    assert linked["source_document_ids"] == [10, 11]
+    by_type = {item["report_type"]: item["source_document_ids"] for item in plan}
+    assert by_type == {"ВОР": [10], "СО": [11], "КЖ": [12], "ВОР+СО": [10, 11]}
+

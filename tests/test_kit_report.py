@@ -16,7 +16,7 @@ import openpyxl
 import pytest
 
 from api.controller import Controller
-from core import database, documents_store, kit_report, kit_rows, versions
+from core import database, documents_store, kit_report, kit_rows, kzh, versions
 from core import workbook as core_workbook
 
 KIT_CODE = "ЕСТ-ПМ-80825-Р-1-АПС"
@@ -108,7 +108,7 @@ def test_data_sheet_writes_values_and_formats(kit, tmp_path, monkeypatch):
     db, ids = kit
     columns = ["ИдСтроки", "ДатаИзм", "КолВо", "ДопКолВО", "НаименованиеРабот"]
     row = ["7_table_1|2", DATE_SERIAL, 5, "32 шт.", "Монтаж прибора"]
-    monkeypatch.setattr(kit_report, "pq_build",
+    monkeypatch.setattr(kit_rows, "pq_build",
                         lambda kind, connection, file_ids: (list(columns), [list(row)]))
 
     books = _build(db, ids, tmp_path / "kits", monkeypatch)
@@ -129,7 +129,7 @@ def test_data_sheet_writes_values_and_formats(kit, tmp_path, monkeypatch):
 def test_empty_model_rows_keep_table_valid(kit, tmp_path, monkeypatch):
     """Нет строк модели — лист `Данные` держит одну пустую строку (иначе Excel не откроет)."""
     db, ids = kit
-    monkeypatch.setattr(kit_report, "pq_build",
+    monkeypatch.setattr(kit_rows, "pq_build",
                         lambda kind, connection, file_ids: (["ИдСтроки", "КолВо"], []))
     books = _build(db, ids, tmp_path / "kits", monkeypatch)
     vor = next(book for book in books if book["doc_type"] == "ВОР")
@@ -180,6 +180,7 @@ def test_is_python_book_separates_new_and_template_books(kit, tmp_path, monkeypa
     book = openpyxl.Workbook()
     book.active.title = "ФайлBinary"
     book.save(legacy)
+
     assert kit_report.is_python_book(str(legacy)) is False
 
     broken = tmp_path / "broken.xlsx"
@@ -213,5 +214,35 @@ def test_controller_builds_reports_and_rebuilds_template_book(kit, tmp_path, mon
     assert ctl.build_reports(ids).get("reused") is not True
     again = ctl.build_reports(ids)
     assert again.get("reused") is True and again["skipped_existing"] == 1
+
+
+def test_link_book_sources_are_vor_and_so_only(tmp_path, monkeypatch):
+    """В комплекте с КЖ отчёт ВОР+СО берёт источники только ВОР и СО (ТЗ п. 7.3.2)."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        vor = _add_file(connection, "вор.docx", "ВОР",
+                        ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во"],
+                        {"NПП": "1.8", "НаименованиеРабот": "Монтаж прибора",
+                         "ЕдИзм": "шт.", "КолВо": "2"})
+        so = _add_file(connection, "со.doc", "СО",
+                       ["Поз.", "Наименование и техническая характеристика", "Ед. изм.", "Кол-во"],
+                       {"NПП": "1.8", "НаименованиеИТехХар": "Прибор",
+                        "ЕдИзм": "шт.", "КолВо": "2"})
+        kzh_id = _add_file(connection, "кж.doc", "КЖ", list(kzh.KZH_ORDER),
+                           dict(zip(kzh.KZH_ORDER, ["КЛ-1", "Щит", "Прибор", "1",
+                                                    "ВВГ", "3х2,5", "12,5"])))
+    finally:
+        connection.close()
+
+    books = _build(db, [vor, so, kzh_id], tmp_path / "kits", monkeypatch)
+    link = next(book for book in books if book["doc_type"] == "ВОР+СО")
+    assert link["files"] == 2
+    workbook = openpyxl.load_workbook(link["path"])
+    try:
+        meta = list(workbook["Метаданные"].iter_rows(min_row=2, values_only=True))
+        assert [row[2] for row in meta] == ["вор.docx", "со.doc"]
+    finally:
+        workbook.close()
 
 

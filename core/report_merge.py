@@ -3,17 +3,25 @@
 Тип выбирать не нужно: берутся выделенные отчёты (любых типов и комплектов),
 группируются по `report_type`, на каждый тип собирается отдельная книга.
 Листы: `Метаданные`, `Данные`, `Сводная`, `Ошибки`; в таблицах колонка `Источник`
-(ссылка на отчёт, из которого пришла строка). Состав листов одинаков для всех
-типов (ТЗ §7): сводную считает Python (`core/pivot.py`), модель данных, сводная
-таблица и Excel при сборке не нужны.
+(ссылка на отчёт, из которого пришла строка).
 
-Для отчётов `ВОР+СО` лист `Данные` — объединённая таблица связи: 34 колонки
-`core.pq_model.link_table` (эталон запроса `Связь_ВОР_СО`) плюс `Источник`
-(ТЗ п. 7.3.2). Строки сводной идут комплект → работа → материал → строка СО,
-группировка — Excel «Структура»; комплекты одного шифра разделяются (ключ
-`core.pivot.KIT_KEY`). Для `ВОР` и `СО` сводная одного уровня: работы ВОР
+`Данные` — вывод модели Python, то есть результат обработки, как лист `ФайлBinary`
+в шаблонах Power Query: у ВОР и СО строки `core.pq_model` с вычисляемыми полями
+(`Раздел`, `ДопКолВО`, `ЛистыРД`, `NППРДСО`, `Проверка`), у КЖ — канонический
+состав журнала (`core.kzh`), у `ВОР+СО` — таблица связи `Связь_ВОР_СО`
+(34 колонки `core.pq_model.link_table`, ТЗ п. 7.3.2). Модель читает все таблицы
+документа (`core.pq_model.common.document_rows`), а не только первую. Модель типа
+выбирает `core.kit_rows.model_table`, поэтому объединённая книга и книга
+комплекта показывают одни и те же обработанные данные. Типы без модели (СВОР и
+прочие) остаются строками документа с колонками `Документ | Файл | Пусто`.
+
+Сводную считает Python (`core/pivot.py`) по тем же строкам листа `Данные`:
+у `ВОР+СО` строки сводной идут комплект → работа → материал → строка СО
+(группировка — Excel «Структура»; ключ `core.pivot.KIT_KEY`, чтобы комплекты
+одного шифра не сливались), у `ВОР` и `СО` сводная одного уровня: работы ВОР
 (`СуммаВОР`) и материалы СО (`СуммаСО`). Даты и количества пишутся значениями,
-не текстом: `DD.MM.YYYY`, `#,##0.############` (целым — `#,##0`), локаль только ru_RU.
+не текстом: `DD.MM.YYYY`, `#,##0.############` (целым — `#,##0`), локаль только
+ru_RU.
 """
 
 from __future__ import annotations
@@ -23,7 +31,7 @@ import os
 from typing import Any
 
 from core import database, documents_store, kit_rows, pivot, report_book
-from core.doc_types import SPEC, VOR
+from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import link_table
 
 MERGED_ROOT = os.path.join("data", "reports", "_merged")
@@ -41,6 +49,11 @@ DATA_TABLE = "ДанныеОбъединённые"
 PIVOT_COLUMNS: dict[str, int] = {VOR: 1, SPEC: 2}
 PIVOT_NAME: dict[str, str] = {VOR: "НаименованиеРабот", SPEC: "НаименованиеИТехХар"}
 AMOUNT_COLUMN = "КолВо"
+# Шапки листов `Метаданные` и `Ошибки`: дополняются строками отчётов.
+META_HEADER = ("Источник", "Тип отчёта", "Комплект", "Файл отчёта", "Документ", "Дата")
+ERRORS_HEADER = ("Источник", "Документ", "Замечание")
+# Колонки листа `Данные` для типов без модели (`_document_rows`).
+DOCUMENT_COLUMNS = ("Документ", "Файл", "Пусто")
 
 
 def _kit_label(connection: Any, report: dict[str, Any]) -> str:
@@ -53,34 +66,26 @@ def _kit_label(connection: Any, report: dict[str, Any]) -> str:
     return ", ".join(part for part in parts if part)
 
 
-def _collect(connection: Any, report: dict[str, Any], report_type: str,
-             with_rows: bool = True) -> dict[str, Any]:
-    """Метаданные, строки документов и ошибки одного отчёта.
+def _collect(connection: Any, report: dict[str, Any], report_type: str) -> dict[str, Any]:
+    """Метаданные, ошибки и метка комплекта одного отчёта.
 
-    `with_rows=False` — строки документов не нужны: у отчёта `ВОР+СО` лист
-    `Данные` собирается из таблицы связи (`_link_rows`).
+    Строки листа `Данные` собирает `_report_rows`: у отчёта `ВОР+СО` это таблица
+    связи, у остальных — вывод модели Python по документам этого отчёта.
     """
     source = "Отчет %s" % report["id"]
     kit_label = _kit_label(connection, report)
     meta_rows: list[list[str]] = []
-    data_rows: list[tuple[str, str, str, dict[str, str], bool]] = []
     error_rows: list[list[str]] = []
     for file_id in report.get("source_document_ids") or []:
         document = database.get_file_by_id(connection, int(file_id))
         if document is None:
             continue
-        filename = document.get("filename") or ""
         meta_rows.append([source, report_type, kit_label, report.get("file_path") or "",
-                          filename, str(report.get("created_at") or "")])
-        if with_rows:
-            document_data = documents_store.load_document(connection, int(file_id))
-            for row in document_data.get("rows") or []:
-                data_rows.append((source, str(file_id), filename, row.get("canonical") or {},
-                                  bool(row.get("is_empty"))))
+                          document.get("filename") or "",
+                          str(report.get("created_at") or "")])
         for name, message in kit_rows.document_errors(connection, [int(file_id)]):
             error_rows.append([source, name, message])
-    return {"meta": meta_rows, "data": data_rows, "errors": error_rows,
-            "kit": kit_label}
+    return {"meta": meta_rows, "errors": error_rows, "kit": kit_label}
 
 
 def _link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
@@ -93,6 +98,49 @@ def _link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list
     columns, rows = link_table.build(connection, ids)
     source = "Отчет %s" % report["id"]
     return ["Источник"] + list(columns), [[source] + list(row) for row in rows]
+
+
+def _document_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
+    """Строки документа для типов без модели (СВОР и прочие).
+
+    Модели обработки у таких типов нет (СВОР отложен), поэтому лист `Данные` —
+    сохранённые строки документа из **всех** его таблиц (`documents_store.load_tables`,
+    а не только первой). Колонки — `Документ | Файл | Пусто` плюс канонические
+    имена, объединённые по документам отчёта в порядке появления.
+    """
+    columns: list[str] = list(DOCUMENT_COLUMNS)
+    items: list[tuple[list[Any], dict[str, Any]]] = []
+    for file_id in report.get("source_document_ids") or []:
+        document = database.get_file_by_id(connection, int(file_id))
+        if document is None:
+            continue
+        filename = document.get("filename") or ""
+        for table in documents_store.load_tables(connection, int(file_id)):
+            for row in documents_store.load_rows(connection, table["id"]):
+                canonical = row.get("canonical") or {}
+                for name in canonical:
+                    if name not in columns:
+                        columns.append(name)
+                items.append(([filename, str(file_id), "да" if row.get("is_empty") else ""],
+                              canonical))
+    names = columns[len(DOCUMENT_COLUMNS):]
+    return columns, [prefix + [canonical.get(name, "") for name in names]
+                     for prefix, canonical in items]
+
+
+def _report_rows(connection: Any, report: dict[str, Any],
+                 report_type: str) -> tuple[list[str], list[list[Any]]]:
+    """Колонки и строки листа `Данные` одного отчёта (без колонки `Источник`).
+
+    ВОР, СО и КЖ — вывод модели Python (`kit_rows.model_table`): вычисляемые
+    столбцы и строки всех таблиц документа, как лист `ФайлBinary` шаблонов PQ.
+    Типы без модели — сохранённые строки документа (`_document_rows`).
+    """
+    ids = [int(i) for i in report.get("source_document_ids") or []]
+    columns, rows = kit_rows.model_table(connection, report_type, ids)
+    if columns:
+        return columns, rows
+    return _document_rows(connection, report)
 
 
 def merge_reports(
@@ -128,39 +176,45 @@ def _build_book(connection: Any, path: str, report_type: str,
                 reports: list[dict[str, Any]]) -> int:
     """Книга одного типа: метаданные, данные с `Источник`, сводная, ошибки.
 
-    Для `ВОР+СО` лист `Данные` — объединённая таблица связи (`_link_rows`), сводная
-    считается по её строкам (`core.pivot.build`, ключ — комплект). Для `ВОР` и `СО`
-    лист `Данные` — строки документов, сводная одного уровня (`core.pivot.build_flat`).
-    Даты и количества пишутся значениями: `DD.MM.YYYY`, `#,##0.############`
+    `Данные` — вывод модели Python (`_report_rows`): то, что в шаблонах PQ лежит на
+    листе `ФайлBinary`, а у `ВОР+СО` — таблица связи `Связь_ВОР_СО`. Сводная
+    считается по тем же строкам листа: у `ВОР+СО` связь (`core.pivot.build`, ключ —
+    комплект), у `ВОР` и `СО` один уровень (`core.pivot.build_flat`). Даты и
+    количества пишутся значениями: `DD.MM.YYYY`, `#,##0.############`
     (целым — `#,##0`), локаль только ru_RU.
     """
     import openpyxl
 
     linked = report_type == LINKED_TYPE
-    meta_rows: list[list[str]] = [["Источник", "Тип отчёта", "Комплект",
-                                   "Файл отчёта", "Документ", "Дата"]]
-    error_rows: list[list[str]] = [["Источник", "Документ", "Замечание"]]
-    columns: list[str] = ["Источник"] if linked else []
-    data: list[tuple[str, str, str, dict[str, str], bool]] = []
+    # Типы, где `Данные` — модель: у них значения уже типизированы (дата — серийник).
+    model_based = not linked and (report_type in kit_rows.MODEL_BY_TYPE
+                                  or report_type == CABLE_LOG)
+    meta_rows: list[list[str]] = [list(META_HEADER)]
+    error_rows: list[list[str]] = [list(ERRORS_HEADER)]
+    columns: list[str] = ["Источник"]
+    items: list[tuple[str, dict[str, Any]]] = []
+    link_columns: list[str] = []
     link_rows: list[list[Any]] = []
     records: list[dict[str, Any]] = []
+    name_column = PIVOT_NAME.get(report_type)
     for report in reports:
-        collected = _collect(connection, report, report_type, with_rows=not linked)
+        collected = _collect(connection, report, report_type)
         meta_rows.extend(collected["meta"])
         error_rows.extend(collected["errors"])
+        source = "Отчет %s" % report["id"]
         if linked:
-            header, rows = _link_rows(connection, report)
-            columns = header
+            link_columns, rows = _link_rows(connection, report)
             link_rows.extend(rows)
             continue
-        for item in collected["data"]:
-            for name in item[3]:
-                if name not in columns:
-                    columns.append(name)
-            data.append(item)
-            name_column = PIVOT_NAME.get(report_type)
-            name = item[3].get(name_column) if name_column else None
-            amount = item[3].get(AMOUNT_COLUMN)
+        header, rows = _report_rows(connection, report, report_type)
+        for name in header:
+            if name not in columns:
+                columns.append(name)
+        for row in rows:
+            values = dict(zip(header, row))
+            items.append((source, values))
+            name = values.get(name_column) if name_column else None
+            amount = values.get(AMOUNT_COLUMN)
             # строки разделов и пустые строки документа в сводную не идут
             if name and amount not in (None, ""):
                 records.append({"Группа": collected["kit"], "Строка": name, "Объём": amount})
@@ -173,31 +227,36 @@ def _build_book(connection: Any, path: str, report_type: str,
 
     data_sheet = book.create_sheet(SHEET_DATA)
     if linked:
-        data_sheet.append(columns)
-        for row in link_rows or [[""] * len(columns)]:
+        data_sheet.append(link_columns)
+        for row in link_rows:
             data_sheet.append([row[0]] + [report_book.typed(name, value)
-                                          for name, value in zip(columns[1:], row[1:])])
-        report_book.add_data_table(data_sheet, len(columns), max(len(link_rows), 1), DATA_TABLE)
-        report_book.apply_formats(data_sheet, columns, max(len(link_rows), 1))
+                                          for name, value in zip(link_columns[1:], row[1:])])
+        if not link_rows:
+            data_sheet.append([""] * len(link_columns))
+        report_book.add_data_table(data_sheet, len(link_columns), max(len(link_rows), 1),
+                                   DATA_TABLE)
+        report_book.apply_formats(data_sheet, link_columns, max(len(link_rows), 1))
+        data_count = len(link_rows)
     else:
-        header = ["Источник", "Документ", "Файл", "Пусто"] + columns
-        data_sheet.append(header)
-        if data:
-            for source, file_id, filename, canonical, is_empty in data:
-                data_sheet.append([source, file_id, filename, "да" if is_empty else ""]
-                                  + [report_book.typed(name, canonical.get(name, ""))
-                                     for name in columns])
-        else:
-            data_sheet.append([""] * len(header))
-        report_book.add_data_table(data_sheet, len(header), max(len(data), 1), DATA_TABLE)
-        report_book.apply_formats(data_sheet, header, max(len(data), 1))
+        value_of = report_book.model_value if model_based else report_book.typed
+        data_sheet.append(columns)
+        for source, values in items:
+            data_sheet.append([source] + [value_of(name, values.get(name))
+                                          for name in columns[1:]])
+        if not items:
+            data_sheet.append([""] * len(columns))
+        report_book.add_data_table(data_sheet, len(columns), max(len(items), 1), DATA_TABLE)
+        format_rows = (report_book.apply_model_formats if model_based
+                       else report_book.apply_formats)
+        format_rows(data_sheet, columns, max(len(items), 1))
+        data_count = len(items)
     data_sheet.freeze_panes = "A2"
 
     pivot_sheet = book.create_sheet(SHEET_PIVOT)
     if linked:
-        items = [dict(zip(columns[1:], row[1:])) for row in link_rows]
+        link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
         pivot.write_openpyxl_sheet(pivot_sheet,
-                                   pivot.build(items, key_columns=pivot.KIT_KEY))
+                                   pivot.build(link_items, key_columns=pivot.KIT_KEY))
     else:
         pivot.write_openpyxl_rows(
             pivot_sheet,
@@ -213,4 +272,4 @@ def _build_book(connection: Any, path: str, report_type: str,
         report_book.bold_header(sheet)
     book.save(path)
     book.close()
-    return len(link_rows) if linked else len(data)
+    return data_count

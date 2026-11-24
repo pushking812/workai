@@ -359,8 +359,12 @@ class Controller:
             for doc_type in types
         ]
         if doc_types.VOR in types and doc_types.SPEC in types:
+            # Источники связи — только ВОР и СО: КЖ и прочие документы комплекта
+            # в отчёт `ВОР+СО` не входят (ТЗ п. 7.3.2).
             plan.append({"report_type": kit_rows.LINKED_TYPE, "kit_id": group.get("kit_id"),
-                         "source_document_ids": sorted(group["file_ids"])})
+                         "source_document_ids": sorted(
+                             group["ids_by_type"].get(doc_types.VOR, [])
+                             + group["ids_by_type"].get(doc_types.SPEC, []))})
         return [item for item in plan if item["source_document_ids"]]
 
     def _plan_reports_ready(self, plan: list[dict[str, Any]]) -> bool:

@@ -24,6 +24,11 @@ def run_gui() -> int:
     import webview
 
     from api.webview_api import Api
+    from core import doc_converter
+
+    # Кэш конвертаций `.doc` (data/converted): убираем версии, чей документ
+    # изменился или пропал, — папка не растёт от прогона к прогону.
+    doc_converter.prune_cache(doc_converter.CACHE_DIR)
 
     webview.create_window(
         title=WINDOW_TITLE,

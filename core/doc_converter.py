@@ -4,14 +4,24 @@
 сначала нужно привести к `.docx`. Используется COM-автоматизация Word
 (`pywin32`); если Word недоступен, вызывающий код получает `None` и
 обрабатывает файл как неподдерживаемый.
+
+Кэш (`data/converted`) ведёт реестр `_index.json`: файл кэша -> исходник, его
+размер и mtime. По реестру `prune_cache` убирает версии, чей исходник изменился
+или пропал, иначе папка росла бы после каждой правки документа. Файлы кэша без
+записи в реестре (старый формат имён) не трогаются: их мог создать прежний
+выпуск или скрипты стенда.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 
 WD_FORMAT_DOCX = 16
+# Каталог кэша продукта; стенд и скрипты передают свой (`CONVERTED_DIR`).
+CACHE_DIR = os.path.join("data", "converted")
+INDEX_NAME = "_index.json"
 
 
 def is_doc_file(file_path: str) -> bool:
@@ -73,14 +83,113 @@ def read_doc_stamp_source(file_path: str, cache_dir: str) -> str:
     """
     if not is_doc_file(file_path):
         return file_path
-    # Ключ кэша включает путь, размер и mtime: в папках ИЗМ0/ИЗМ1 файлы
-    # называются одинаково, а содержимое (штамп) разное.
+    target = cache_target(file_path, cache_dir)
+    if os.path.exists(target):
+        # Готовый файл мог остаться от прежнего выпуска: регистрируем его в
+        # реестре, иначе `prune_cache` о нём не узнает.
+        remember(cache_dir, target, file_path)
+        return target
+    converted = convert_doc_to_docx(file_path, target)
+    if not converted:
+        return file_path
+    remember(cache_dir, target, file_path)
+    prune_cache(cache_dir)
+    return converted
+
+
+def cache_target(file_path: str, cache_dir: str) -> str:
+    """Путь файла кэша для `.doc`: имя + хэш от пути, размера и mtime.
+
+    Ключ кэша включает путь, размер и mtime: в папках ИЗМ0/ИЗМ1 файлы
+    называются одинаково, а содержимое (штамп) разное.
+    """
     stat = os.stat(file_path)
     key = "|".join((os.path.abspath(file_path).lower(), str(stat.st_size), str(int(stat.st_mtime))))
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
     name = os.path.splitext(os.path.basename(file_path))[0] + "_" + digest + ".docx"
-    target = os.path.join(cache_dir, name)
-    if os.path.exists(target):
-        return target
-    converted = convert_doc_to_docx(file_path, target)
-    return converted or file_path
+    return os.path.join(cache_dir, name)
+
+
+def _index_path(cache_dir: str) -> str:
+    return os.path.join(cache_dir, INDEX_NAME)
+
+
+def load_index(cache_dir: str) -> dict[str, dict[str, object]]:
+    """Реестр кэша: имя файла -> `source`, `size`, `mtime`. Битый файл — пустой реестр."""
+    try:
+        with open(_index_path(cache_dir), encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_index(cache_dir: str, index: dict[str, dict[str, object]]) -> None:
+    """Пишет реестр кэша; без записей файл реестра удаляется."""
+    path = _index_path(cache_dir)
+    if not index:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    os.makedirs(cache_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(index, handle, ensure_ascii=False, indent=0, sort_keys=True)
+
+
+def remember(cache_dir: str, target: str, source_path: str) -> None:
+    """Записывает в реестр конвертацию (источник, размер и mtime).
+
+    Если запись уже такая же, файл реестра не переписывается: обращений к кэшу
+    много, а меняется он только при новой конвертации.
+    """
+    stat = os.stat(source_path)
+    entry = {
+        "source": os.path.abspath(source_path).lower(),
+        "size": int(stat.st_size),
+        "mtime": int(stat.st_mtime),
+    }
+    index = load_index(cache_dir)
+    name = os.path.basename(target)
+    if index.get(name) == entry:
+        return
+    index[name] = entry
+    save_index(cache_dir, index)
+
+
+def prune_cache(cache_dir: str) -> dict[str, int]:
+    """Убирает из кэша записи, чей исходник изменился или пропал.
+
+    Проверка по реестру `_index.json`: если размер или mtime исходника другие,
+    версия устарела (её заменит новая конвертация), если файла нет — запись
+    больше не нужна. Файлы кэша без записи в реестре не удаляются. Возвращает
+    число удалённых файлов и записей.
+    """
+    index = load_index(cache_dir)
+    if not index:
+        return {"files": 0, "entries": 0}
+    removed_files = 0
+    kept: dict[str, dict[str, object]] = {}
+    for name, entry in index.items():
+        path = os.path.join(cache_dir, name)
+        source = str((entry or {}).get("source") or "")
+        valid = False
+        if source:
+            try:
+                stat = os.stat(source)
+            except OSError:
+                stat = None
+            if stat is not None:
+                valid = (int((entry or {}).get("size") or -1) == int(stat.st_size)
+                         and int((entry or {}).get("mtime") or -1) == int(stat.st_mtime))
+        if valid and os.path.exists(path):
+            kept[name] = entry
+            continue
+        try:
+            os.remove(path)
+            removed_files += 1
+        except OSError:
+            pass
+    save_index(cache_dir, kept)
+    return {"files": removed_files, "entries": len(index) - len(kept)}

@@ -4,7 +4,9 @@
 запросов, ни соединений, ни M-кода в отчёте нет. Состав и вид листов — как у
 объединённых отчётов (`core.report_merge`): `Метаданные`, `Данные`, `Ошибки`;
 у `ВОР+СО` ещё `Сводная` и листы диагностики связи `Пересечение`,
-`Только_в_СО`, `Только_в_ВОР`, у `КЖ+СО` — `Сводная` по марке и сечению кабеля.
+`Только_в_СО`, `Только_в_ВОР`; у `КЖ+СО` — `Итоговая` (пары с суммами по марке и
+сечению), `Сводная` и те же листы диагностики `Пересечение`, `Только_в_СО`,
+`Только_в_КЖ`.
 
 `Данные` — вывод модели Python (`core.pq_model`, сверен с запросами,
 `docs/pq_parity.md`): `vor` и `so` — таблица `ФайлBinary` шаблонов, `link` —
@@ -39,11 +41,18 @@ LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
     ("Только_в_ВОР", "only_vor", "ТолькоВВОРДанные"),
 )
 # Связь кабельного журнала со спецификацией — отдельная книга `КЖ+СО` (core.cable_link):
-# её лист `Ошибки` перечисляет пары, где объёмы или марка не совпали.
+# её лист `Ошибки` перечисляет пары, где объёмы или марка не совпали. Листы книги
+# (`Данные`, `Итоговая`, отладочные) описаны в `core.cable_link.SHEETS`.
 CABLE_LINK_ERRORS_HEADER = ("Марка и сечение", "Замечание")
 # Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
 META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
 ERRORS_HEADER = ("Документ", "Замечание")
+# Сводная книги комплекта (`core.pivot`): тип -> колонка наименования строки.
+PIVOT_NAME: dict[str, str] = {VOR: "НаименованиеРабот", SPEC: "НаименованиеИТехХар"}
+# Тип -> заголовок колонки суммы в сводной: у ВОР объём работ, у СО — материалов.
+PIVOT_SUM: dict[str, str] = {VOR: "СуммаВОР", SPEC: "СуммаСО"}
+PIVOT_AMOUNT = "КолВо"
+PIVOT_SECTION = "Раздел"
 
 
 class KitReportError(Exception):
@@ -213,14 +222,32 @@ def _book(connection: Any, group: dict[str, Any], doc_type: str, path: str, rows
     return book
 
 
+def _pivot_records(columns: list[str], rows: list[list[Any]], doc_type: str) -> list[dict[str, Any]]:
+    """Строки сводной книги типа: раздел, наименование и объём.
+
+    Строки без наименования и без объёма (разделы документа, подписи «Итог»)
+    в сводную не идут — как в объединённых книгах.
+    """
+    name_column = PIVOT_NAME[doc_type]
+    records = []
+    for row in rows:
+        values = dict(zip(columns, row))
+        name = values.get(name_column)
+        amount = values.get(PIVOT_AMOUNT)
+        if name and amount not in (None, ""):
+            records.append({"Раздел": values.get(PIVOT_SECTION) or "",
+                            "Строка": name, "Объём": amount})
+    return records
+
+
 def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
                      path: str, created: str) -> dict[str, Any]:
-    """Книга одного типа документа: `Метаданные`, `Данные`, `Ошибки`.
+    """Книга одного типа документа: `Метаданные`, `Данные`, `Сводная`, `Ошибки`.
 
-    Сводной у книги типа нет (ТЗ п. 6.5: сводная — у парного отчёта); суммы
-    одиночного ВОР и СО сверяются с объединённой книгой по её сводной. Исключение —
-    КЖ: у него сводная по типу и марке кабеля (`core.kzh`), потому что пары у
-    журнала нет. У КЖ строки — канонический состав журнала (`core.kzh`).
+    Сводная есть у каждого типа (`core.pivot`): у ВОР — работы, у СО — материалы,
+    уровень раздела берётся из колонки `Раздел` (если она заполнена), итоги — по
+    разделам и «Общий итог»; у КЖ своя сводная (`core.kzh`: раздел → тип кабеля →
+    марка и жильность). У КЖ строки — канонический состав журнала.
     """
     import openpyxl
 
@@ -235,7 +262,13 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     _write_data(data_sheet, columns, rows, DATA_TABLE)
     sheets = [meta_sheet, data_sheet]
     pivot_rows = 0
-    if doc_type == CABLE_LOG:
+    if doc_type in PIVOT_NAME:
+        pivot_sheet = book.create_sheet(report_book.SHEET_PIVOT)
+        pivot_rows = pivot.write_sections(
+            pivot_sheet, pivot.build_sections(_pivot_records(columns, rows, doc_type)),
+            (pivot.ROW_HEADER, PIVOT_SUM[doc_type]))
+        sheets.append(pivot_sheet)
+    elif doc_type == CABLE_LOG:
         from core import kzh as kzh_model
 
         pivot_sheet = book.create_sheet(kzh_model.PIVOT_SHEET)
@@ -302,12 +335,16 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
 
 def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
                            created: str) -> dict[str, Any]:
-    """Книга `КЖ+СО`: `Метаданные`, `Данные` (пары), `Сводная` и `Ошибки`.
+    """Книга `КЖ+СО`: связь журнала и спецификации по строкам, суммам и отладке.
 
-    Связь считает `core.cable_link.from_documents`: КЖ — канонический состав
-    журнала, СО — модель `ФайлBinary` (вид `so`); ключ — марка и сечение, объёмы
-    суммируются, допуск 0,5%. `Сводная` — марка → сечение → метры журнала и СО.
-    `Ошибки` — пары, где объёмы или марка не совпали (статус не `совпало`).
+    Связь считает `core.cable_link.sheet`: КЖ — канонический состав журнала, СО —
+    модель `ФайлBinary` (вид `so`); ключ — марка и сечение, объёмы суммируются,
+    допуск 0,5%. Листы: `Данные` — плоская таблица «строка КЖ — строка СО»
+    (`cable_link.DATA_TAIL`), по ней видно, из каких строк документов сложилась
+    пара; `Итоговая` — пары с суммами по марке и сечению (`LINK_COLUMNS`);
+    `Сводная` — марка → сечение → метры журнала и СО; `Пересечение`,
+    `Только_в_СО`, `Только_в_КЖ` — те же строки `Данные`, отобранные по статусу и
+    режиму пары; `Ошибки` — пары, где объёмы или марка не совпали.
 
     Источники книги — только КЖ и СО комплекта; итог связи уходит в `links`
     (`book["links"]`, `link_type = "КЖ-СО"`).
@@ -318,9 +355,10 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
 
     kzh_ids = sorted(int(i) for i in group["ids_by_type"].get(CABLE_LOG) or [])
     so_ids = sorted(int(i) for i in group["ids_by_type"].get(SPEC) or [])
-    records = cable_link.from_documents(connection, kzh_ids, so_ids)
-    columns = list(cable_link.LINK_COLUMNS)
-    rows = [[record.get(name) for name in columns] for record in records]
+    link_info = cable_link.sheet(connection, kzh_ids, so_ids)
+    records = link_info["records"]
+    columns = list(link_info["columns"])
+    rows = link_info["rows"]
     source_ids = sorted(kzh_ids + so_ids)
     doc_type = kit_rows.CABLE_LINKED_TYPE
 
@@ -330,12 +368,21 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
     _write_meta(meta_sheet, connection, group, doc_type, source_ids, path, created)
     data_sheet = book.create_sheet(report_book.SHEET_DATA)
     _write_data(data_sheet, columns, rows, DATA_TABLE)
+    summary_sheet = book.create_sheet(cable_link.SUMMARY_SHEET)
+    _write_data(summary_sheet, list(cable_link.LINK_COLUMNS),
+                [[record.get(name) for name in cable_link.LINK_COLUMNS] for record in records],
+                cable_link.SUMMARY_TABLE)
     pivot_sheet = book.create_sheet(report_book.SHEET_PIVOT)
     pivot_rows = cable_link.write_pivot_sheet(
         pivot_sheet, cable_link.pivot_groups(records))
+    sheets = [meta_sheet, data_sheet, summary_sheet, pivot_sheet]
+    for title, select, table in cable_link.SHEETS:
+        sheet = book.create_sheet(title)
+        _write_data(sheet, columns, getattr(cable_link, select)(rows, columns), table)
+        sheets.append(sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
     errors = _write_cable_link_errors(errors_sheet, records)
-    sheets = [meta_sheet, data_sheet, pivot_sheet, errors_sheet]
+    sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
     book.save(path)

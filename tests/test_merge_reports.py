@@ -286,12 +286,14 @@ def test_merged_kzh_uses_book_columns(tmp_path):
     assert dropped not in header
     length_column = header.index("КабельПровод|ПоПроекту|ДлинаМ") + 1
     assert merged["Данные"].cell(row=2, column=length_column).value == 12.5
-    # Сводная книги КЖ — по типу и марке кабеля (не пустая, как у прочих типов без пары).
+    # Сводная книги КЖ — раздел → тип кабеля → марка и жильность, с итогами.
     pivot_sheet = merged["Сводная"]
     assert [cell.value for cell in pivot_sheet[1]] == list(kzh.PIVOT_HEADERS)
     assert pivot_sheet["A2"].value == "ВВГ"
-    assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+    assert (pivot_sheet["A3"].value, pivot_sheet["B3"].value, pivot_sheet["C3"].value) == \
         ("3х2,5", 12.5, 1)
+    assert pivot_sheet["A4"].value == "Итог по типу ВВГ"
+    assert pivot_sheet["A5"].value == "Общий итог"
     merged.close()
 
 
@@ -317,11 +319,27 @@ def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
     assert book["report_type"] == "КЖ+СО" and book["rows"] == 1
     merged = openpyxl.load_workbook(book["path"])
     try:
-        assert merged.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+        assert merged.sheetnames == [
+            "Метаданные", "Данные", "Итоговая", "Сводная",
+            "Пересечение", "Только_в_СО", "Только_в_КЖ", "Ошибки"]
+        # `Данные` — плоская связь: строка журнала слева, строка спецификации справа.
         header = [cell.value for cell in merged["Данные"][1]]
-        assert header == ["Источник"] + list(cable_link.LINK_COLUMNS)
-        row = [cell.value for cell in merged["Данные"][2]]
-        assert (row[1], row[3], row[5], row[6]) == ("совпало", "ВВГнг(А)-LS", 10, 10)
+        assert header[:5] == ["Источник", "Документ", "Таблица", "Строка", "Раздел"]
+        assert header[-3:] == ["Статус", "Режим", "КлючСО"]
+        row = dict(zip(header, [cell.value for cell in merged["Данные"][2]]))
+        assert (row["Источник"], row["Статус"], row["Режим"]) == ("Отчет 1", "совпало", "ключ")
+        assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 10
+        assert (row["СО_NПП"], float(row["СО_КолВо"])) == ("1", 10)
+        # `Итоговая` — пары с суммами по марке и сечению (бывший `Данные`).
+        summary_sheet = merged["Итоговая"]
+        assert [cell.value for cell in summary_sheet[1]] == \
+            ["Источник"] + list(cable_link.LINK_COLUMNS)
+        summary_row = [cell.value for cell in summary_sheet[2]]
+        assert (summary_row[1], summary_row[3], summary_row[5], summary_row[6]) == \
+            ("совпало", "ВВГнг(А)-LS", 10, 10)
+        assert row["КлючСО"] == summary_row[8]
+        assert merged["Пересечение"].max_row == 2
+        assert merged["Только_в_СО"].max_row == 1 and merged["Только_в_КЖ"].max_row == 1
         pivot_sheet = merged["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
         assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"

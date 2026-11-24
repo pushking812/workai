@@ -16,7 +16,7 @@ import openpyxl
 import pytest
 
 from api.controller import Controller
-from core import database, documents_import, documents_store, kit_report, kit_rows, kzh, versions
+from core import database, documents_import, documents_store, kit_report, kit_rows, kzh, pivot, versions
 from core import cable_link
 
 KIT_CODE = "ЕСТ-ПМ-80825-Р-1-ЭС1"
@@ -144,9 +144,10 @@ def _run(db, func, *args):
 
 
 def test_order_is_cable_columns_only():
-    """Порядок книги — 7 колонок журнала; остальные канонические имена отброшены."""
+    """Порядок книги — `Раздел` и 7 колонок журнала; остальные канонические имена отброшены."""
     assert kzh.KZH_ORDER == tuple(CABLE_SECTION_CANONICAL)
-    assert list(kzh.COLUMNS) == list(kzh.IDENTITY) + list(kzh.KZH_ORDER)
+    assert list(kzh.COLUMNS) == list(kzh.IDENTITY) + [kzh.SECTION] + list(kzh.KZH_ORDER)
+    assert kzh.SECTION not in kzh.KZH_ORDER
     assert set(kzh.KZH_ORDER) | set(kzh.KZH_DROPPED) == set(database.KZH_SYNONYMS)
     for name in kzh.KZH_DROPPED:
         assert name not in kzh.COLUMNS
@@ -188,20 +189,67 @@ def test_rows_follow_canonical_order_and_skip_empty(cable):
     assert not [name for name in columns if name in kzh.KZH_DROPPED]
 
 
-def test_pivot_groups_sum_by_mark_and_section():
-    """Сводная КЖ: тип -> марка и жильность, длины суммируются, строки считаются."""
+def test_section_row_becomes_section_column(tmp_path):
+    """Строка-раздел журнала не попадает в данные: её текст идёт в колонку `Раздел`."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            # Раздел — объединённая ячейка: одно и то же значение во всех колонках.
+            {"row_index": 1, "cells": ["КЛ-6кВ"], "is_empty": False,
+             "canonical": {name: "КЛ-6кВ" for name in kzh.KZH_ORDER}},
+            {"row_index": 2, "cells": ["1"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "КЛ-1", "Трасса|Начало": "Щит",
+                "Трасса|Конец": "Прибор", "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+                "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х2,5",
+                "КабельПровод|ПоПроекту|ДлинаМ": "10"}},
+            {"row_index": 3, "cells": ["КЛ-0,4кВ"], "is_empty": False,
+             "canonical": {name: "КЛ-0,4кВ" for name in kzh.KZH_ORDER}},
+            {"row_index": 4, "cells": ["2"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "КЛ-2", "Трасса|Начало": "Щит",
+                "Трасса|Конец": "Розетка", "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+                "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х1,5",
+                "КабельПровод|ПоПроекту|ДлинаМ": "5"}},
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    index = columns.index(kzh.SECTION)
+    assert [row[index] for row in rows] == ["КЛ-6кВ", "КЛ-0,4кВ"]
+    assert [row[columns.index("ОбозначениеКабеляПро")] for row in rows] == ["КЛ-1", "КЛ-2"]
+    # раздел — уровень сводной, а не марка: внутри разделов только настоящая марка
+    groups = kzh.pivot_groups(rows, columns)
+    assert {child["Имя"] for group in groups for child in group["Дети"]} == {"ВВГнг(А)-LS"}
+
+
+def test_pivot_groups_tree_by_section_and_mark():
+    """Сводная КЖ: раздел → тип кабеля → марка и жильность, длины суммируются."""
     columns = list(kzh.COLUMNS)
     rows = [
-        ["кж.docx", 1, 1, "КЛ-1", "А", "Б", "", "ВВГнг(А)-LS", "3х2,5", 10],
-        ["кж.docx", 1, 2, "КЛ-2", "А", "В", "", "ВВГнг(А)-LS", "3х2,5", "12,5"],
-        ["кж.docx", 1, 3, "КЛ-3", "А", "Г", "", "ВВГнг(А)-LS", "5х1,5", 7],
-        ["кж.docx", 1, 4, "КЛ-4", "А", "Д", "", "КПСЭСнг(А)-FRHF", "1x2x0,5", 3],
-        ["кж.docx", 1, 5, "КЛ-5", "А", "Е", "", "", "", 100],
+        ["кж.docx", 1, 1, "КЛ-6кВ", "КЛ-1", "А", "Б", "", "ВВГнг(А)-LS", "3х2,5", 10],
+        ["кж.docx", 1, 2, "КЛ-6кВ", "КЛ-2", "А", "В", "", "ВВГнг(А)-LS", "3х2,5", "12,5"],
+        ["кж.docx", 1, 3, "КЛ-6кВ", "КЛ-3", "А", "Г", "", "ВВГнг(А)-LS", "5х1,5", 7],
+        ["кж.docx", 1, 4, "КЛ-0,4кВ", "КЛ-4", "А", "Д", "", "КПСЭСнг(А)-FRHF", "1x2x0,5", 3],
+        ["кж.docx", 1, 5, "КЛ-0,4кВ", "КЛ-5", "А", "Е", "", "", "", 100],
     ]
     groups = kzh.pivot_groups(rows, columns)
-    assert [group["Группа"] for group in groups] == ["ВВГнг(А)-LS", "КПСЭСнг(А)-FRHF"]
-    assert groups[0]["Строки"] == [("3х2,5", 22.5, 2), ("5х1,5", 7.0, 1)]
-    assert groups[1]["Строки"] == [("1x2x0,5", 3.0, 1)]
+    assert [group["Имя"] for group in groups] == ["КЛ-0,4кВ", "КЛ-6кВ"]
+    assert groups[0]["Вид"] == kzh.PIVOT_SECTION_KIND
+    six = next(group for group in groups if group["Имя"] == "КЛ-6кВ")
+    types = {child["Имя"]: child for child in six["Дети"]}
+    assert list(types) == ["ВВГнг(А)-LS"] and types["ВВГнг(А)-LS"]["Вид"] == kzh.PIVOT_MARK_KIND
+    # пункты сводной — марка и жильность: длина и число строк
+    assert types["ВВГнг(А)-LS"]["Строки"] == [("3х2,5", [22.5, 2.0]), ("5х1,5", [7.0, 1.0])]
+    assert types["ВВГнг(А)-LS"]["Итог"] == [29.5, 3.0] == six["Итог"]
+    assert groups[0]["Итог"] == [3.0, 1.0]
+    # строка без марки в сводную не идёт (100 м без марки на «КЛ-5»)
+    assert sum(group["Итог"][1] for group in groups) == 4
+    # разделов нет — марка становится верхним уровнем
+    flat = kzh.pivot_groups([["кж.docx", 1, 1, "", "КЛ-1", "А", "Б", "",
+                              "ВВГнг(А)-LS", "3х2,5", 10]], columns)
+    assert [group["Имя"] for group in flat] == ["ВВГнг(А)-LS"]
+    assert flat[0]["Вид"] == kzh.PIVOT_MARK_KIND
+    assert flat[0]["Итог"] == [10.0, 1.0]
 
 
 def test_kit_book_has_canonical_sheet(cable, tmp_path):
@@ -218,7 +266,7 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
     assert book["algorithm_version"] == versions.algorithm_version("КЖ")
     assert book["template_version"] == versions.PYTHON_BOOK
     assert book["errors"] == 0
-    assert book["pivot_rows"] == 1
+    assert book["pivot_rows"] == 4  # марка, жильность, итог по типу и общий итог
 
     workbook = openpyxl.load_workbook(book["path"])
     try:
@@ -231,14 +279,21 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
         assert length.value == 335
         assert length.number_format == "#,##0"
         assert "ДанныеОтчета" in sheet.tables
-        assert sheet.tables["ДанныеОтчета"].ref == "A1:J2"
+        assert sheet.tables["ДанныеОтчета"].ref == "A1:K2"
         pivot_sheet = workbook["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(kzh.PIVOT_HEADERS)
+        # разделов нет: марка — верхний уровень, жильность — пункт под ней
         assert pivot_sheet["A2"].value == "ОККМнг(А)-HF-2х4Е3-(2,7)"
-        assert pivot_sheet["B3"].value == kzh.EMPTY_SECTION  # жильность в строке не заполнена
-        assert pivot_sheet["C3"].value == 335
-        assert pivot_sheet["D3"].value == 1
+        assert pivot_sheet["A3"].value == kzh.EMPTY_SECTION  # жильность не заполнена
+        assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value) == (335, 1)
         assert pivot_sheet.row_dimensions[3].outline_level == 1
+        assert pivot_sheet["A4"].value == "Итог по типу ОККМнг(А)-HF-2х4Е3-(2,7)"
+        assert pivot_sheet["B4"].value == 335
+        assert pivot_sheet["A5"].value == pivot.TOTAL_LABEL == "Общий итог"
+        assert (pivot_sheet["B5"].value, pivot_sheet["C5"].value) == (335, 1)
+        assert pivot_sheet["B3"].number_format == "#,##0"      # длина числом
+        assert pivot_sheet["C3"].number_format == "#,##0"      # строки целым
+        assert pivot_sheet["A1"].fill.start_color.rgb.endswith("1F4E78")  # шапка как у сводных
         errors = workbook["Ошибки"]
         assert errors.cell(row=2, column=2).value == "Замечаний нет"
     finally:
@@ -279,11 +334,28 @@ def test_kit_book_links_kzh_with_so(tmp_path):
     assert link["links"]["summary"] == {"records": 1, "statuses": {"совпало": 1}}
     workbook = openpyxl.load_workbook(link["path"])
     try:
-        assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+        assert workbook.sheetnames == [
+            "Метаданные", "Данные", "Итоговая", "Сводная",
+            "Пересечение", "Только_в_СО", "Только_в_КЖ", "Ошибки"]
+        # `Данные` — плоская связь «строка журнала — строка спецификации».
         sheet = workbook["Данные"]
-        assert [cell.value for cell in sheet[1]] == list(cable_link.LINK_COLUMNS)
-        row = [cell.value for cell in sheet[2]]
-        assert (row[0], row[2], row[4], row[5]) == ("совпало", "ВВГнг(А)-LS", 10, 10)
+        header = [cell.value for cell in sheet[1]]
+        assert header[:5] == ["Документ", "Таблица", "Строка", "Раздел", "ОбозначениеКабеляПро"]
+        assert header[-3:] == ["Статус", "Режим", "КлючСО"]
+        row = dict(zip(header, [cell.value for cell in sheet[2]]))
+        assert (row["Статус"], row["Режим"]) == ("совпало", "ключ")
+        assert row["КабельПровод|ПоПроекту|Марка"] == "ВВГнг(А)-LS"
+        assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 10
+        assert (row["СО_NПП"], row["СО_ЕдИзм"], float(row["СО_КолВо"])) == ("1", "м", 10)
+        # Пары с суммами по марке и сечению — лист `Итоговая`.
+        summary_sheet = workbook["Итоговая"]
+        assert [cell.value for cell in summary_sheet[1]] == list(cable_link.LINK_COLUMNS)
+        summary_row = [cell.value for cell in summary_sheet[2]]
+        assert (summary_row[0], summary_row[2], summary_row[4], summary_row[5]) == \
+            ("совпало", "ВВГнг(А)-LS", 10, 10)
+        # Отладочные листы: пара одна, поэтому в `Пересечении` строка, в «только» — нет.
+        assert workbook["Пересечение"].max_row == 2
+        assert workbook["Только_в_СО"].max_row == 1 and workbook["Только_в_КЖ"].max_row == 1
         pivot_sheet = workbook["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
         assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"

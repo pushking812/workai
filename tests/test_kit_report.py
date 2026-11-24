@@ -83,13 +83,13 @@ def _sheet_names(path):
 
 
 def test_report_books_have_report_sheets_and_no_queries(kit, tmp_path, monkeypatch):
-    """Книги комплекта — 3 листа (ВОР/СО) и 7 (ВОР+СО), без слоя Power Query."""
+    """Книги комплекта — 4 листа (ВОР/СО со сводной) и 7 (ВОР+СО), без слоя Power Query."""
     db, ids = kit
     books = _build(db, ids, tmp_path / "kits", monkeypatch)
     by_type = {book["doc_type"]: book for book in books}
     assert list(by_type) == ["ВОР", "СО", "ВОР+СО"]
-    assert _sheet_names(by_type["ВОР"]["path"]) == ["Метаданные", "Данные", "Ошибки"]
-    assert _sheet_names(by_type["СО"]["path"]) == ["Метаданные", "Данные", "Ошибки"]
+    assert _sheet_names(by_type["ВОР"]["path"]) == ["Метаданные", "Данные", "Сводная", "Ошибки"]
+    assert _sheet_names(by_type["СО"]["path"]) == ["Метаданные", "Данные", "Сводная", "Ошибки"]
     assert _sheet_names(by_type["ВОР+СО"]["path"]) == [
         "Метаданные", "Данные", "Сводная", "Пересечение", "Только_в_СО",
         "Только_в_ВОР", "Ошибки"]

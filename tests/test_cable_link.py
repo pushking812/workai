@@ -180,6 +180,82 @@ def test_from_documents_links_kzh_and_so_rows(tmp_path):
     assert empty == [] and cl.summary(empty) == {"records": 0, "statuses": {}}
 
 
+def _add_sheet_document(connection, name, doc_type, canonical_rows):
+    """Документ с одной таблицей: шапка — канонические роли, строки — словари."""
+    from core import database, documents_store
+
+    file_id = database.add_file(
+        connection, "h_" + name, f"/x/K/ИЗМ0/{name}", name,
+        {"doc_code": f"K.{doc_type}", "doc_type": doc_type, "revision": "0",
+         "revision_date": "2026-05-20", "stamp_status": "OK"})
+    headers = list(canonical_rows[0]) if canonical_rows else []
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": list(headers),
+        "canonical_headers": list(headers),
+        "rows": [{"row_index": index, "cells": [str(value) for value in row.values()],
+                  "canonical": row}
+                 for index, row in enumerate(canonical_rows, 1)],
+    }])
+    return file_id
+
+
+def test_sheet_expands_pairs_and_splits_debug_rows(tmp_path):
+    """Лист `Данные`: пара раскрывается до строк документов, отладочные листы — выборки.
+
+    Журнал: два кабеля, в спецификации есть только первый. Спецификация: кабель из
+    журнала и провод, которого в журнале нет. Поэтому в `Данные` три строки:
+    пара, «только в КЖ» и «только в СО».
+    """
+    from core import database, kzh
+
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_sheet_document(connection, "кж.doc", "КЖ", [
+            {"ОбозначениеКабеляПро": "КЛ-1", "Трасса|Начало": "Щит", "Трасса|Конец": "Прибор",
+             "УчастокТрассыКаб": "", "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+             "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х2,5",
+             "КабельПровод|ПоПроекту|ДлинаМ": "10"},
+            {"ОбозначениеКабеляПро": "КЛ-2", "Трасса|Начало": "Щит", "Трасса|Конец": "Розетка",
+             "УчастокТрассыКаб": "", "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
+             "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "5х1,5",
+             "КабельПровод|ПоПроекту|ДлинаМ": "7"},
+        ])
+        so_id = _add_sheet_document(connection, "со.doc", "СО", [
+            {"NПП": "1", "НаименованиеИТехХар": "Кабель ВВГнг(А)-LS",
+             "ТипМаркаОбозначение": "ВВГнг(А)-LS 3х2,5", "ЕдИзм": "м", "КолВо": "10"},
+            {"NПП": "2", "НаименованиеИТехХар": "Провод ПуГВ",
+             "ТипМаркаОбозначение": "ПуГВ 1х2,5", "ЕдИзм": "м", "КолВо": "3"},
+        ])
+        result = cl.sheet(connection, [kzh_id], [so_id])
+        empty = cl.sheet(connection, [], [])
+    finally:
+        connection.close()
+
+    columns = result["columns"]
+    assert columns == list(kzh.COLUMNS) + ["СО_" + name for name in cl.SO_DATA_FIELDS] \
+        + list(cl.DATA_TAIL)
+    rows = [dict(zip(columns, row)) for row in result["rows"]]
+    assert [row["Статус"] for row in rows] == ["совпало", "только в КЖ", "только в СО"]
+    # пара: строка журнала слева, строка спецификации справа
+    assert (rows[0]["ОбозначениеКабеляПро"], rows[0]["СО_NПП"]) == ("КЛ-1", "1")
+    assert rows[0]["КабельПровод|ПоПроекту|ДлинаМ"] == 10
+    # «только в КЖ» — поля СО пустые, «только в СО» — пустые поля журнала
+    assert (rows[1]["ОбозначениеКабеляПро"], rows[1]["СО_NПП"]) == ("КЛ-2", "")
+    assert (rows[2]["Документ"], rows[2]["СО_NПП"]) == ("", "2")
+    # отладочные листы — выборки тех же строк
+    assert len(cl.crossing_rows(result["rows"], columns)) == 1
+    only_kzh = cl.only_kzh_rows(result["rows"], columns)
+    only_so = cl.only_so_rows(result["rows"], columns)
+    assert len(only_kzh) == 1 and len(only_so) == 1
+    assert len(cl.crossing_rows(result["rows"], columns)) + len(only_kzh) + len(only_so) == 3
+    # пары (лист `Итоговая`) считаются по тем же строкам
+    assert [record["Статус"] for record in result["records"]] == \
+        ["совпало", "только в КЖ", "только в СО"]
+    assert empty["rows"] == [] and empty["records"] == []
+
+
 def _find(pattern):
     hits = list((ROOT / "data" / "converted").glob(pattern))
     return hits[0] if hits else None

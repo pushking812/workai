@@ -145,12 +145,15 @@ def _report_rows(connection: Any, report: dict[str, Any],
     return _document_rows(connection, report)
 
 
-def _cable_link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list[list[Any]]]:
-    """Строки связи КЖ–СО одного отчёта: колонка `Источник` плюс пары связи.
+def _cable_link_sheet(connection: Any, report: dict[str, Any]) -> dict[str, Any]:
+    """Связь КЖ–СО одного отчёта: плоская таблица строк и пары с суммами.
 
     Источники отчёта `КЖ+СО` — журналы и спецификации комплекта; документы
-    делятся по типу из БД. Пары считает `core.cable_link` по сохранённым данным,
-    поэтому объединённая книга и книга комплекта показывают одно и то же.
+    делятся по типу из БД. Связь считает `core.cable_link.sheet` по сохранённым
+    данным, поэтому объединённая книга и книга комплекта показывают одно и то же:
+    `columns`/`rows` — лист `Данные` (строка КЖ — строка СО, ведущая колонка
+    `Источник`), `pair_columns`/`pair_rows` — лист `Итоговая`, `records` — записи
+    пар для сводной и сводки статусов.
     """
     kzh_ids: list[int] = []
     so_ids: list[int] = []
@@ -158,12 +161,16 @@ def _cable_link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str]
         document = database.get_file_by_id(connection, int(file_id)) or {}
         target = kzh_ids if document.get("doc_type") == CABLE_LOG else so_ids
         target.append(int(file_id))
-    records = cable_link.from_documents(connection, kzh_ids, so_ids)
-    columns = ["Источник"] + list(cable_link.LINK_COLUMNS)
+    link_info = cable_link.sheet(connection, kzh_ids, so_ids)
     source = "Отчет %s" % report["id"]
-    rows = [[source] + [record.get(name) for name in cable_link.LINK_COLUMNS]
-            for record in records]
-    return columns, rows
+    return {
+        "columns": ["Источник"] + list(link_info["columns"]),
+        "rows": [[source] + list(row) for row in link_info["rows"]],
+        "pair_columns": ["Источник"] + list(cable_link.LINK_COLUMNS),
+        "pair_rows": [[source] + [record.get(name) for name in cable_link.LINK_COLUMNS]
+                      for record in link_info["records"]],
+        "records": link_info["records"],
+    }
 
 
 def merge_reports(
@@ -201,11 +208,16 @@ def _build_book(connection: Any, path: str, report_type: str,
 
     `Данные` — вывод модели Python (`_report_rows`): то, что в шаблонах PQ лежит на
     листе `ФайлBinary`, у `ВОР+СО` — таблица связи `Связь_ВОР_СО`, у `КЖ+СО` —
-    пары журнала и спецификации (`core.cable_link`). Сводная считается по тем же
-    строкам листа: у `ВОР+СО` связь (`core.pivot.build`, ключ — комплект), у
-    `КЖ+СО` — марка и сечение кабеля, у `ВОР` и `СО` один уровень
-    (`core.pivot.build_flat`). Даты и количества пишутся значениями: `DD.MM.YYYY`,
-    `#,##0.############` (целым — `#,##0`), локаль только ru_RU.
+    плоская связь «строка журнала — строка спецификации» (`core.cable_link`).
+    Сводная считается по тем же строкам листа: у `ВОР+СО` связь (`core.pivot.build`,
+    ключ — комплект), у `КЖ+СО` — марка и сечение кабеля, у `ВОР` и `СО` один
+    уровень (`core.pivot.build_flat`). Даты и количества пишутся значениями:
+    `DD.MM.YYYY`, `#,##0.############` (целым — `#,##0`), локаль только ru_RU.
+
+    У `КЖ+СО` кроме сводной есть `Итоговая` (пары с суммами по марке и сечению,
+    `core.cable_link.LINK_COLUMNS`) и листы отладки `Пересечение`, `Только_в_СО`,
+    `Только_в_КЖ` — те же строки `Данные`, отобранные по статусу и режиму пары
+    (`core.cable_link.SHEETS`).
     """
     import openpyxl
 
@@ -221,6 +233,12 @@ def _build_book(connection: Any, path: str, report_type: str,
     link_columns: list[str] = []
     link_rows: list[list[Any]] = []
     records: list[dict[str, Any]] = []
+    # Связь КЖ–СО: плоские строки для `Данные`, пары для `Итоговой`.
+    cable_columns: list[str] = []
+    cable_rows: list[list[Any]] = []
+    cable_pair_columns: list[str] = []
+    cable_pair_rows: list[list[Any]] = []
+    cable_records: list[dict[str, Any]] = []
     name_column = PIVOT_NAME.get(report_type)
     for report in reports:
         collected = _collect(connection, report, report_type)
@@ -232,8 +250,12 @@ def _build_book(connection: Any, path: str, report_type: str,
             link_rows.extend(rows)
             continue
         if cable_linked:
-            link_columns, rows = _cable_link_rows(connection, report)
-            link_rows.extend(rows)
+            link_info = _cable_link_sheet(connection, report)
+            cable_columns = link_info["columns"]
+            cable_rows.extend(link_info["rows"])
+            cable_pair_columns = link_info["pair_columns"]
+            cable_pair_rows.extend(link_info["pair_rows"])
+            cable_records.extend(link_info["records"])
             continue
         header, rows = _report_rows(connection, report, report_type)
         for name in header:
@@ -256,17 +278,21 @@ def _build_book(connection: Any, path: str, report_type: str,
 
     data_sheet = book.create_sheet(SHEET_DATA)
     if linked or cable_linked:
-        data_sheet.append(link_columns)
-        for row in link_rows:
-            data_sheet.append([row[0]] + [report_book.typed(name, value)
-                                          for name, value in zip(link_columns[1:], row[1:])])
-        if not link_rows:
-            data_sheet.append([""] * len(link_columns))
-        report_book.add_data_table(data_sheet, len(link_columns), max(len(link_rows), 1),
+        sheet_columns = link_columns if linked else cable_columns
+        sheet_rows = link_rows if linked else cable_rows
+        value_of = report_book.typed if linked else report_book.model_value
+        data_sheet.append(sheet_columns)
+        for row in sheet_rows:
+            data_sheet.append([row[0]] + [value_of(name, value)
+                                          for name, value in zip(sheet_columns[1:], row[1:])])
+        if not sheet_rows:
+            data_sheet.append([""] * len(sheet_columns))
+        report_book.add_data_table(data_sheet, len(sheet_columns), max(len(sheet_rows), 1),
                                    DATA_TABLE)
-        report_book.apply_formats(data_sheet, link_columns, max(len(link_rows), 1))
-        report_book.apply_section_levels(data_sheet, link_columns, max(len(link_rows), 1))
-        data_count = len(link_rows)
+        data_formats = report_book.apply_formats if linked else report_book.apply_model_formats
+        data_formats(data_sheet, sheet_columns, max(len(sheet_rows), 1))
+        report_book.apply_section_levels(data_sheet, sheet_columns, max(len(sheet_rows), 1))
+        data_count = len(sheet_rows)
     else:
         value_of = report_book.model_value if model_based else report_book.typed
         data_sheet.append(columns)
@@ -283,14 +309,33 @@ def _build_book(connection: Any, path: str, report_type: str,
         data_count = len(items)
     data_sheet.freeze_panes = "A2"
 
+    # У `КЖ+СО` перед сводной идёт `Итоговая` с парами (порядок листов книги).
+    sheets = [meta_sheet, data_sheet]
+    if cable_linked:
+        # Пары с суммами — отдельный лист `Итоговая`; `Данные` — строки документов.
+        summary_sheet = book.create_sheet(cable_link.SUMMARY_SHEET)
+        summary_sheet.append(cable_pair_columns)
+        for row in cable_pair_rows:
+            summary_sheet.append([row[0]] + [report_book.model_value(name, value)
+                                             for name, value in
+                                             zip(cable_pair_columns[1:], row[1:])])
+        if not cable_pair_rows:
+            summary_sheet.append([None] * len(cable_pair_columns))
+        report_book.add_data_table(summary_sheet, len(cable_pair_columns),
+                                   max(len(cable_pair_rows), 1), cable_link.SUMMARY_TABLE)
+        report_book.apply_model_formats(summary_sheet, cable_pair_columns,
+                                        max(len(cable_pair_rows), 1))
+        summary_sheet.freeze_panes = "A2"
+        sheets.append(summary_sheet)
+
     pivot_sheet = book.create_sheet(SHEET_PIVOT)
+    sheets.append(pivot_sheet)
     if linked:
         link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
         pivot.write_openpyxl_sheet(pivot_sheet,
                                    pivot.build(link_items, key_columns=pivot.KIT_KEY))
     elif cable_linked:
-        link_items = [dict(zip(link_columns[1:], row[1:])) for row in link_rows]
-        cable_link.write_pivot_sheet(pivot_sheet, cable_link.pivot_groups(link_items))
+        cable_link.write_pivot_sheet(pivot_sheet, cable_link.pivot_groups(cable_records))
     elif report_type == CABLE_LOG:
         from core import kzh as kzh_model
 
@@ -302,7 +347,22 @@ def _build_book(connection: Any, path: str, report_type: str,
             pivot_sheet,
             pivot.sheet_rows_flat(pivot.build_flat(records), PIVOT_COLUMNS.get(report_type, 1)))
 
-    sheets = [meta_sheet, data_sheet, pivot_sheet]
+    if cable_linked:
+        # Листы отладки — выборки строк `Данные` по статусу и режиму пары.
+        for title, select, table in cable_link.SHEETS:
+            sheet = book.create_sheet(title)
+            selected = getattr(cable_link, select)(cable_rows, cable_columns)
+            sheet.append(cable_columns)
+            for row in selected:
+                sheet.append([row[0]] + [report_book.model_value(name, value)
+                                         for name, value in zip(cable_columns[1:], row[1:])])
+            if not selected:
+                sheet.append([None] * len(cable_columns))
+            report_book.add_data_table(sheet, len(cable_columns), max(len(selected), 1), table)
+            report_book.apply_model_formats(sheet, cable_columns, max(len(selected), 1))
+            report_book.apply_section_levels(sheet, cable_columns, max(len(selected), 1))
+            sheet.freeze_panes = "A2"
+            sheets.append(sheet)
     errors_sheet = book.create_sheet(SHEET_ERRORS)
     for line in error_rows if len(error_rows) > 1 else [["", "", report_book.NO_ERRORS]]:
         errors_sheet.append(line)

@@ -146,6 +146,45 @@ def test_sheet_rows_flat_sum_by_row():
     assert values[1]["level"] == 0
 
 
+def test_sections_tree_with_levels_subtotals_and_total():
+    """Сводная с разделами: уровни «Структуры», итоги разделов и общий итог."""
+    records = [
+        {"Раздел": "ОБОРУДОВАНИЕ", "Строка": "Монтаж", "Объём": 2},
+        {"Раздел": "ОБОРУДОВАНИЕ | Шкафы", "Строка": "Установка", "Объём": 1},
+        {"Раздел": "ПРОЧЕЕ", "Строка": " Работа ", "Объём": "3,5"},
+    ]
+    groups = pivot.build_sections(records)
+    assert [group["Имя"] for group in groups] == ["ОБОРУДОВАНИЕ", "ПРОЧЕЕ"]
+    assert groups[0]["Итог"] == [3.0] and groups[1]["Итог"] == [3.5]
+    assert [child["Имя"] for child in groups[0]["Дети"]] == ["Шкафы"]
+    assert groups[0]["Дети"][0]["Итог"] == [1.0]
+    assert groups[0]["Дети"][0]["Вид"] == "разделу"
+
+    rows = pivot.sheet_rows_sections(groups, ("Названия строк", "СуммаВОР"))
+    assert [cell[1] for cell in rows[0]["cells"]] == ["Названия строк", "СуммаВОР"]
+    labels = [row["cells"][0][1] for row in rows[1:]]
+    assert labels == ["ОБОРУДОВАНИЕ", "Монтаж", "Шкафы", "Установка",
+                      "Итог по разделу Шкафы", "Итог по разделу ОБОРУДОВАНИЕ",
+                      "ПРОЧЕЕ", "Работа", "Итог по разделу ПРОЧЕЕ", "Общий итог"]
+    assert [row.get("level") or 0 for row in rows[1:]] == [0, 1, 1, 2, 1, 0, 0, 1, 0, 0]
+    assert rows[-1]["cells"][1][1] == 6.5  # общий итог по всем разделам
+
+
+def test_sections_without_sections_put_items_on_top():
+    """Разделов в данных нет — пункты идут верхним уровнем, итог один общий."""
+    groups = pivot.build_sections([{"Раздел": "", "Строка": "Работа", "Объём": 1}])
+    assert groups[0]["БезЗаголовка"] is True and groups[0]["Итог"] == [1.0]
+    rows = pivot.sheet_rows_sections(groups, ("Названия строк", "Сумма"))
+    assert [row["cells"][0][1] for row in rows[1:]] == ["Работа", "Общий итог"]
+    assert [row.get("level") or 0 for row in rows[1:]] == [0, 0]
+
+
+def test_sections_empty_records_keep_header_only():
+    """Нет строк — сводная держит только шапку, итогов не пишется."""
+    rows = pivot.sheet_rows_sections([], ("Названия строк", "Сумма"))
+    assert len(rows) == 1 and rows[0]["cells"][0][1] == "Названия строк"
+
+
 def test_write_book_fills_sheet_with_outline(tmp_path):
     """`write_book` пишет лист значениями, числами и уровнями «Структуры»."""
     path = str(tmp_path / "book.xlsx")

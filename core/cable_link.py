@@ -8,6 +8,13 @@
    входят в наименование и тип СО, кандидат единственный.
 4. Допуск объёмов 0,5% (как в ВОР+СО).
 Строки - словари:  КЖ {"Марка", "Сечение", "Длина"};  СО {"Наименование", "Тип", "Ед", "Кол"}.
+
+Лист `Данные` книги `КЖ+СО` — плоская связь «строка журнала — строка спецификации»
+(`sheet`): строки группы КЖ перемножаются со строками группы СО, поэтому видно,
+из каких строк документов сложилась пара; из такой таблицы строятся и трассы по
+пунктам СО, и пункты СО по трассам. Суммы по марке и сечению — лист `Итоговая`
+(`link`, `LINK_COLUMNS`), отладочные листы — выборки строк `Данные` по статусу и
+режиму пары (`crossing_rows`, `only_so_rows`, `only_kzh_rows`).
 """
 import re
 
@@ -18,6 +25,26 @@ LINK_TYPE = "КЖ-СО"
 LINK_COLUMNS = ("Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО")
 # Статус пары, при котором замечаний нет.
 LINK_OK = "совпало"
+# Статусы строки, у которой пары нет: только в журнале или только в спецификации.
+ONLY_KZH = "только в КЖ"
+ONLY_SO = "только в СО"
+# Статус пары с разными марками при совпавших сечении и объёме.
+OTHER_MARK = "марка отличается"
+# Лист `Итоговая` книги `КЖ+СО`: пары с суммами по марке и сечению (бывший `Данные`).
+SUMMARY_SHEET = "Итоговая"
+# Поля строки книги СО на листе `Данные`: пишутся с префиксом `СО_`.
+SO_DATA_FIELDS = ("ИмяФайла", "Таблица", "Строка", "Раздел", "NПП",
+                  "НаименованиеИТехХар", "ТипМаркаОбозначение", "ЕдИзм", "КолВо")
+# Вычисляемые колонки листа `Данные`: статус и режим пары, ключ спецификации.
+DATA_TAIL = ("Статус", "Режим", "КлючСО")
+# Листы отладки книги `КЖ+СО`: лист -> отбор строк листа `Данные` -> имя таблицы-списка.
+SHEETS: tuple[tuple[str, str, str], ...] = (
+    ("Пересечение", "crossing_rows", "ПересечениеДанные"),
+    ("Только_в_СО", "only_so_rows", "ТолькоВСОДанные"),
+    ("Только_в_КЖ", "only_kzh_rows", "ТолькоВКЖДанные"),
+)
+# Таблица-список листа `Итоговая` (пары с суммами по марке и сечению).
+SUMMARY_TABLE = "ИтоговаяСвязь"
 # Лист `Сводная` книги `КЖ+СО`: марка -> сечение -> метры журнала и СО.
 PIVOT_HEADERS = ("Марка кабеля", "Сечение", "КЖ, м", "СО, м", "Разница, м", "Пар")
 PIVOT_WIDTHS = (40, 16, 14, 14, 14, 8)
@@ -89,21 +116,27 @@ def so_meters(unit, qty):
 
 
 def kzh_groups(rows):
-    """КЖ -> {(марка, сечение): {"Длина", "Строк", "Слова", "Марка"}}; строки без марки пропущены."""
+    """КЖ -> {(марка, сечение): {"Длина", "Строк", "Слова", "Марка", "Строки"}}; без марки — пропуск.
+
+    `Строки` — строки журнала группы в порядке документа: по ним лист `Данные`
+    раскрывает пару до строк (`sheet`).
+    """
     out = {}
     for r in rows:
         mark = normalize_mark(r.get("Марка"))
         if not mark:
             continue
         key = (mark, normalize_section(r.get("Сечение")))
-        g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": mark_words(r.get("Марка")), "Марка": _t(r.get("Марка"))})
+        g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": mark_words(r.get("Марка")),
+                                 "Марка": _t(r.get("Марка")), "Строки": []})
         g["Длина"] += to_number(r.get("Длина")) or 0.0
         g["Строк"] += 1
+        g["Строки"].append(r)
     return out
 
 
 def so_groups(rows):
-    """СО -> {(марка, сечение): {"Длина", "Строк", "Слова"}}; только строки с длиной и сечением.
+    """СО -> {(марка, сечение): {"Длина", "Строк", "Слова", "Строки"}}; только строки с длиной и сечением.
     Сечение берётся из типа/марки, если там нет - из наименования; марка - тип без сечения."""
     out = {}
     for r in rows:
@@ -118,16 +151,17 @@ def so_groups(rows):
             continue
         mark = normalize_mark(typ)
         key = (mark, sec)
-        g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": []})
+        g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": [], "Строки": []})
         g["Длина"] += m
         g["Строк"] += 1
         g["Слова"] = list(dict.fromkeys(g["Слова"] + mark_words(typ) + mark_words(name)))
+        g["Строки"].append(r)
     return out
 
 
 def _status(kzh, so):
     if abs(kzh - so) <= TOLERANCE * max(abs(kzh), abs(so)):
-        return "совпало"
+        return LINK_OK
     return "КЖ больше" if kzh > so else "СО больше"
 
 
@@ -150,13 +184,25 @@ def link(kzh_rows, so_rows):
     """Пары КЖ-СО. Запись: {"Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО"}.
     Статусы: совпало / КЖ больше / СО больше / марка отличается (сечение и объём те же) / только в КЖ / только в СО."""
     kz, so = kzh_groups(kzh_rows), so_groups(so_rows)
+    return [record for record, _kzh_key, _so_key in _pairs(kz, so)]
+
+
+def _pairs(kz, so):
+    """Пары по группам строк: `(запись, ключ КЖ, ключ СО)`; ключ `None` — стороны нет.
+
+    Запись та же, что отдаёт `link`; ключи нужны листу `Данные`, который
+    раскрывает пару до строк документов (`sheet`).
+    """
     used, out = set(), []
 
     def pair(key, skey, mode):
         used.add(skey)
         a, b = kz[key]["Длина"], so[skey]["Длина"]
-        out.append({"Статус": _status(a, b), "Режим": mode, "МаркаКЖ": kz[key]["Марка"], "Сечение": key[1],
-                    "КЖ_м": round(a, 3), "СО_м": round(b, 3), "Разница": round(a - b, 3), "КлючСО": "|".join(skey)})
+        record = {"Статус": _status(a, b), "Режим": mode, "МаркаКЖ": kz[key]["Марка"],
+                  "Сечение": key[1], "КЖ_м": round(a, 3), "СО_м": round(b, 3),
+                  "Разница": round(a - b, 3), "КлючСО": "|".join(skey)}
+        out.append((record, key, skey))
+        return record
 
     rest = []
     for key in kz:
@@ -176,55 +222,105 @@ def link(kzh_rows, so_rows):
     for key in rest2:
         # Сечение и объём совпали, марка другая (опечатка или замена): единственный кандидат - пара для проверки.
         cands = [s for s in so if s not in used and key[1] and s[1] == key[1]
-                 and _status(kz[key]["Длина"], so[s]["Длина"]) == "совпало"]
+                 and _status(kz[key]["Длина"], so[s]["Длина"]) == LINK_OK]
         if len(cands) == 1:
-            pair(key, cands[0], "сечение+объём")
-            out[-1]["Статус"] = "марка отличается"
+            pair(key, cands[0], "сечение+объём")["Статус"] = OTHER_MARK
         else:
-            out.append({"Статус": "только в КЖ", "Режим": "", "МаркаКЖ": kz[key]["Марка"], "Сечение": key[1],
-                        "КЖ_м": round(kz[key]["Длина"], 3), "СО_м": 0.0, "Разница": round(kz[key]["Длина"], 3),
-                        "КлючСО": ""})
+            out.append(({"Статус": ONLY_KZH, "Режим": "", "МаркаКЖ": kz[key]["Марка"],
+                         "Сечение": key[1], "КЖ_м": round(kz[key]["Длина"], 3), "СО_м": 0.0,
+                         "Разница": round(kz[key]["Длина"], 3), "КлючСО": ""}, key, None))
     for skey, g in so.items():
         if skey not in used:
-            out.append({"Статус": "только в СО", "Режим": "", "МаркаКЖ": "", "Сечение": skey[1], "КЖ_м": 0.0,
-                        "СО_м": round(g["Длина"], 3), "Разница": round(-g["Длина"], 3), "КлючСО": "|".join(skey)})
+            out.append(({"Статус": ONLY_SO, "Режим": "", "МаркаКЖ": "", "Сечение": skey[1],
+                         "КЖ_м": 0.0, "СО_м": round(g["Длина"], 3),
+                         "Разница": round(-g["Длина"], 3), "КлючСО": "|".join(skey)},
+                        None, skey))
     return out
 
 
-def _cell(row, columns, name):
-    """Значение колонки строки-списка по её имени (колонки нет — пусто)."""
-    try:
-        return row[columns.index(name)]
-    except (AttributeError, ValueError):
-        return ""
+def sheet(connection, kzh_ids, so_ids):
+    """Связь КЖ–СО одним проходом: пары и плоская таблица «строка КЖ — строка СО».
 
+    КЖ берётся каноническим составом книги (`core.kzh.build`): раздел, трасса,
+    обозначение, марка, жильность и длина по проекту; СО — моделью `ФайлBinary`
+    (`core.pq_model`, вид `so`), где количества уже сведены по повторяющимся
+    пунктам. Дальше работает `link`: ключ — марка и сечение, объёмы суммируются,
+    допуск 0,5%.
 
-def from_documents(connection, kzh_ids, so_ids):
-    """Пары КЖ–СО по сохранённым данным документов (`document_rows` в БД).
-
-    КЖ берётся каноническим составом книги (`core.kzh.build`): марка, жильность и
-    длина; СО — моделью `ФайлBinary` (`core.pq_model`, вид `so`), где количества уже
-    сведены по повторяющимся пунктам. Дальше работает `link`: ключ — марка и
-    сечение, объёмы суммируются, допуск 0,5%. Если журнала или спецификации нет
-    данных, пар нет.
+    `rows` — лист `Данные`: строки группы КЖ перемножаются со строками группы СО,
+    поэтому видно, из каких строк документов сложилась пара. Строка «только в КЖ»
+    идёт без полей СО, «только в СО» — без полей КЖ. `records` — лист `Итоговая`.
+    Если журнала или спецификации нет данных, пар и строк нет.
     """
     from core import kzh as kzh_model
     from core.pq_model import build as pq_build
 
     kzh_columns, kzh_rows = kzh_model.build(connection, list(kzh_ids or []))
     so_columns, so_rows = pq_build("so", connection, list(so_ids or []))
+    columns = list(kzh_columns) + ["СО_" + name for name in SO_DATA_FIELDS] + list(DATA_TAIL)
     if not kzh_rows or not so_rows:
-        return []
-    kzh_items = [{"Марка": _cell(row, kzh_columns, kzh_model.MARK_COLUMN),
-                  "Сечение": _cell(row, kzh_columns, kzh_model.SECTION_COLUMN),
-                  "Длина": _cell(row, kzh_columns, kzh_model.LENGTH_COLUMN)}
-                 for row in kzh_rows]
-    so_items = [{"Наименование": _cell(row, so_columns, "НаименованиеИТехХар"),
-                 "Тип": _cell(row, so_columns, "ТипМаркаОбозначение"),
-                 "Ед": _cell(row, so_columns, "ЕдИзм"),
-                 "Кол": _cell(row, so_columns, "КолВо")}
-                for row in so_rows]
-    return link(kzh_items, so_items)
+        return {"records": [], "columns": columns, "rows": []}
+    kzh_items = []
+    for row in kzh_rows:
+        item = dict(zip(kzh_columns, row))
+        item["Марка"] = item.get(kzh_model.MARK_COLUMN) or ""
+        item["Сечение"] = item.get(kzh_model.SECTION_COLUMN) or ""
+        item["Длина"] = item.get(kzh_model.LENGTH_COLUMN)
+        kzh_items.append(item)
+    so_items = []
+    for row in so_rows:
+        item = dict(zip(so_columns, row))
+        item["Наименование"] = item.get("НаименованиеИТехХар") or ""
+        item["Тип"] = item.get("ТипМаркаОбозначение") or ""
+        item["Ед"] = item.get("ЕдИзм") or ""
+        item["Кол"] = item.get("КолВо")
+        so_items.append(item)
+    kz, so = kzh_groups(kzh_items), so_groups(so_items)
+    pairs = _pairs(kz, so)
+    rows = []
+    for record, kzh_key, so_key in pairs:
+        for kzh_row in (kz[kzh_key]["Строки"] if kzh_key else [None]):
+            for so_row in (so[so_key]["Строки"] if so_key else [None]):
+                rows.append(_data_row(columns, record, kzh_row, so_row))
+    return {"records": [record for record, _kzh_key, _so_key in pairs],
+            "columns": columns, "rows": rows}
+
+
+def _data_row(columns, record, kzh_row, so_row):
+    """Строка листа `Данные`: поля строк КЖ и СО (с префиксом `СО_`) и статус пары."""
+    values = []
+    for name in columns:
+        if name in DATA_TAIL:
+            values.append(record.get(name))
+        elif name.startswith("СО_"):
+            values.append("" if so_row is None else so_row.get(name[3:], ""))
+        else:
+            values.append("" if kzh_row is None else kzh_row.get(name, ""))
+    return values
+
+
+def from_documents(connection, kzh_ids, so_ids):
+    """Пары КЖ–СО по сохранённым данным документов (лист `Итоговая`, см. `sheet`)."""
+    return sheet(connection, kzh_ids, so_ids)["records"]
+
+
+# Листы отладки книги `КЖ+СО`: выборки строк листа `Данные` по статусу и режиму пары.
+def crossing_rows(rows, columns):
+    """`Пересечение`: пары, у которых есть обе стороны (режим связи заполнен)."""
+    index = columns.index("Режим")
+    return [row for row in rows if _t(row[index])]
+
+
+def only_so_rows(rows, columns):
+    """`Только_в_СО`: пункты спецификации без пары в журнале."""
+    index = columns.index("Статус")
+    return [row for row in rows if _t(row[index]) == ONLY_SO]
+
+
+def only_kzh_rows(rows, columns):
+    """`Только_в_КЖ`: строки журнала без пары в спецификации."""
+    index = columns.index("Статус")
+    return [row for row in rows if _t(row[index]) == ONLY_KZH]
 
 
 def summary(records):

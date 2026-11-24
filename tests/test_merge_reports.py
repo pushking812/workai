@@ -197,11 +197,63 @@ def test_merged_vor_uses_model_rows_and_pivot(tmp_path):
     extra_column = header.index("ДопКолВО") + 1
     assert sheet.cell(row=3, column=extra_column).value == "6,1 м3 | 11,5 м3"
     pivot_sheet = merged["Сводная"]
-    assert [cell.value for cell in pivot_sheet[1]] == list(pivot.HEADERS)
-    assert (pivot_sheet["A2"].value, pivot_sheet["B2"].value) == ("Работа", 1)
-    assert pivot_sheet["B3"].value == 17.6
-    assert pivot_sheet["C2"].value is None  # СуммаСО пуста: пары в отчёте нет
+    # Сводная ВОР: колонка `Пункт` (номер из модели) и суммы ВОР.
+    assert [cell.value for cell in pivot_sheet[1]] == [
+        pivot.NUMBER_HEADER, pivot.ROW_HEADER, "СуммаВОР"]
+    assert (pivot_sheet["A2"].value, pivot_sheet["B2"].value, pivot_sheet["C2"].value) == (
+        "1.8", "Работа", 1)
+    assert (pivot_sheet["A3"].value, pivot_sheet["C3"].value) == ("2.1", 17.6)
+    assert pivot_sheet["B4"].value == pivot.TOTAL_LABEL
     merged.close()
+
+
+def test_merged_vor_pivot_keeps_kit_sections_and_numbers(tmp_path):
+    """Сводная объединённого ВОР: комплект -> раздел -> пункты, колонка `Пункт`."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kit_id = documents_store.get_or_create_kit(
+            connection, "ЕСТ-ПМ-80825-Р-1-АПС", 1, "2026-05-20")
+        names = ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"]
+        file_id = database.add_file(
+            connection, "h_vor.docx", "/x/ВОР/vor.docx", "vor.docx",
+            {"doc_code": "ЕСТ-ПМ-80825-Р-1-АПС", "doc_type": "ВОР",
+             "revision": "1", "revision_date": "2026-05-20"},
+        )
+        # Одна таблица: строка-раздел и пункт под ней (раздел ставит модель ВОР).
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1, "headers": list(names), "canonical_headers": list(names),
+            "rows": [
+                {"row_index": 1, "cells": ["", "1. Оборудование", "", ""],
+                 "canonical": {"НаименованиеРабот": "1. Оборудование"}},
+                {"row_index": 2, "cells": ["1.1", "Монтаж прибора", "шт.", "2"],
+                 "canonical": {"NПП": "1.1", "НаименованиеРабот": "Монтаж прибора",
+                               "ЕдИзм": "шт.", "КолВо": "2"}},
+            ]}])
+        documents_store.set_file_kit(connection, file_id, kit_id)
+        report_id = documents_store.add_report(connection, "ВОР", [file_id],
+                                              kit_id=kit_id, file_path=None)
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    merged = openpyxl.load_workbook(result["books"][0]["path"])
+    try:
+        sheet = merged["Сводная"]
+        assert [cell.value for cell in sheet[1]] == [
+            pivot.NUMBER_HEADER, pivot.ROW_HEADER, "СуммаВОР"]
+        # комплект -> раздел -> пункт: уровни структуры и номер пункта
+        assert sheet["B2"].value.startswith("ЕСТ-ПМ-80825-Р-1-АПС")
+        assert (sheet["A3"].value, sheet["B3"].value) == (None, "1. Оборудование")
+        assert (sheet["A4"].value, sheet["B4"].value, sheet["C4"].value) == (
+            "1.1", "Монтаж прибора", 2)
+        assert sheet["B5"].value == "Итог по разделу 1. Оборудование"
+        assert sheet["B6"].value.startswith("Итог по комплекту")
+        assert sheet["B7"].value == pivot.TOTAL_LABEL
+        assert [sheet.row_dimensions[number].outline_level for number in range(2, 8)] == [
+            0, 1, 2, 1, 0, 0]
+    finally:
+        merged.close()
 
 
 def test_merged_vor_keeps_rows_of_all_document_tables(tmp_path):
@@ -343,8 +395,13 @@ def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
         pivot_sheet = merged["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
         assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"
-        assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+        assert (pivot_sheet["A3"].value, pivot_sheet["B3"].value, pivot_sheet["C3"].value) == \
             ("3x2.5", 10, 10)
+        # Общий стиль сводных: итог по марке и «Общий итог» в конце.
+        assert pivot_sheet["D3"].value == 0
+        assert pivot_sheet["E3"].value == 1
+        assert pivot_sheet["A4"].value == "Итог по марке ВВГнг(А)-LS"
+        assert pivot_sheet["A5"].value == pivot.TOTAL_LABEL
     finally:
         merged.close()
 

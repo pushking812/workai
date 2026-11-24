@@ -215,7 +215,53 @@ def test_write_book_fills_sheet_with_outline(tmp_path):
     assert pivot.NUMBER_FORMAT in styles
 
 
-def test_drop_data_model_keeps_queries(tmp_path):
+def test_sections_keep_document_order_and_number_column():
+    """Сводная с разделами: пункты в исходном порядке, номер пункта — колонкой `Пункт`."""
+    records = [
+        {"Раздел": "ОБОРУДОВАНИЕ | Шкафы", "Пункт": "2.2", "Строка": "Шкаф В", "Объём": 3},
+        {"Раздел": "ОБОРУДОВАНИЕ | Шкафы", "Пункт": "2.1", "Строка": "Шкаф А", "Объём": 5},
+    ]
+    groups = pivot.build_sections(records)
+    values = pivot.sheet_rows_sections(
+        groups, (pivot.NUMBER_HEADER, pivot.ROW_HEADER, "СуммаВОР"))
+    assert [cell[1] for cell in values[0]["cells"]] == [
+        pivot.NUMBER_HEADER, pivot.ROW_HEADER, "СуммаВОР"]
+    labels = [row["cells"][1][1] for row in values[1:]]
+    # без сортировки: порядок пунктов как в документе (2.2 раньше 2.1)
+    assert labels == ["ОБОРУДОВАНИЕ", "Шкафы", "Шкаф В", "Шкаф А",
+                      "Итог по разделу Шкафы", "Итог по разделу ОБОРУДОВАНИЕ",
+                      pivot.TOTAL_LABEL]
+    assert [row["cells"][0][1] for row in values[1:]] == [
+        "", "", "2.2", "2.1", "", "", ""]
+    assert [row.get("level") or 0 for row in values[1:]] == [0, 1, 2, 2, 1, 0, 0]
+    assert values[-1]["cells"][2] == ("number", 8.0, "work_amount_int")
+
+
+def test_sections_kit_row_is_level_with_its_amount():
+    """Комплект «… в составе:» — уровень со своей строкой; пункты ниже, без итога комплекта."""
+    records = [
+        {"Раздел": "Кабельная продукция", "Пункт": "3.1", "Комплект": "3.1",
+         "Строка": "ОКЛ «Спецкаблайн» в составе:", "Объём": 1},
+        {"Раздел": "Кабельная продукция", "Пункт": "3.1.1", "Комплект": "3.1",
+         "Строка": "Кабель 1х2х0,5", "Объём": 10},
+        {"Раздел": "Кабельная продукция", "Пункт": "3.2", "Комплект": "",
+         "Строка": "Провод заземления", "Объём": 5},
+    ]
+    groups = pivot.build_sections(records, kit_key="Комплект", kit_in_path=True)
+    values = pivot.sheet_rows_sections(
+        groups, (pivot.NUMBER_HEADER, pivot.ROW_HEADER, "СуммаСО"))
+    labels = [row["cells"][1][1] for row in values[1:]]
+    assert labels == ["Кабельная продукция", "ОКЛ «Спецкаблайн» в составе:",
+                      "Кабель 1х2х0,5", "Провод заземления",
+                      "Итог по разделу Кабельная продукция", pivot.TOTAL_LABEL]
+    assert [row["cells"][0][1] for row in values[1:]] == ["", "3.1", "3.1.1", "3.2", "", ""]
+    assert [row.get("level") or 0 for row in values[1:]] == [0, 1, 2, 1, 0, 0]
+    # своя строка комплекта со своим объёмом и без «Итог по комплекту»
+    assert values[2]["cells"][2] == ("number", 1.0, "work_amount_int")
+    assert values[-1]["cells"][2] == ("number", 16.0, "work_amount_int")
+    assert not any(pivot.SUBTOTAL_LABEL in str(label) and "комплект" in str(label)
+                   for label in labels)
+
     """Снятие модели: части пивота и модели уходят, запросы и таблицы остаются."""
     if not os.path.isfile(TEMPLATE):
         pytest.skip("нет шаблона ВОР+СО (файлы .xlsx в .gitignore)")

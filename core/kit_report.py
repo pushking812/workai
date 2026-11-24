@@ -53,6 +53,9 @@ PIVOT_NAME: dict[str, str] = {VOR: "НаименованиеРабот", SPEC: "
 PIVOT_SUM: dict[str, str] = {VOR: "СуммаВОР", SPEC: "СуммаСО"}
 PIVOT_AMOUNT = "КолВо"
 PIVOT_SECTION = "Раздел"
+# Колонка номера пункта и уровня комплекта (только у СО).
+PIVOT_NUMBER = "NПП"
+PIVOT_KIT = "Комплект"
 
 
 class KitReportError(Exception):
@@ -145,7 +148,7 @@ def _write_meta(sheet: Any, connection: Any, group: dict[str, Any], doc_type: st
     sheet.append(list(META_HEADER))
     for file_id in file_ids:
         document = database.get_file_by_id(connection, int(file_id)) or {}
-        sheet.append([label, doc_type, document.get("filename") or "", book_path, created])
+        sheet.append([label, doc_type, document.get("path") or "", book_path, created])
 
 
 def _write_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
@@ -223,10 +226,11 @@ def _book(connection: Any, group: dict[str, Any], doc_type: str, path: str, rows
 
 
 def _pivot_records(columns: list[str], rows: list[list[Any]], doc_type: str) -> list[dict[str, Any]]:
-    """Строки сводной книги типа: раздел, наименование и объём.
+    """Строки сводной книги типа: раздел, пункт, наименование и объём.
 
     Строки без наименования и без объёма (разделы документа, подписи «Итог»)
-    в сводную не идут — как в объединённых книгах.
+    в сводную не идут — как в объединённых книгах. `Пункт` — номер позиции
+    (`NПП`); у СО ещё `Комплект`, чтобы пункты комплекта раскрывались уровнем.
     """
     name_column = PIVOT_NAME[doc_type]
     records = []
@@ -236,6 +240,8 @@ def _pivot_records(columns: list[str], rows: list[list[Any]], doc_type: str) -> 
         amount = values.get(PIVOT_AMOUNT)
         if name and amount not in (None, ""):
             records.append({"Раздел": values.get(PIVOT_SECTION) or "",
+                            "Пункт": values.get(PIVOT_NUMBER) or "",
+                            "Комплект": values.get(PIVOT_KIT) or "",
                             "Строка": name, "Объём": amount})
     return records
 
@@ -264,9 +270,15 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     pivot_rows = 0
     if doc_type in PIVOT_NAME:
         pivot_sheet = book.create_sheet(report_book.SHEET_PIVOT)
+        records = _pivot_records(columns, rows, doc_type)
+        # `Пункт` пишется, если у модели типа есть колонка `NПП` (ВОР и СО).
+        headers = ((pivot.NUMBER_HEADER,) if PIVOT_NUMBER in columns else ()) + (
+            pivot.ROW_HEADER, PIVOT_SUM[doc_type])
         pivot_rows = pivot.write_sections(
-            pivot_sheet, pivot.build_sections(_pivot_records(columns, rows, doc_type)),
-            (pivot.ROW_HEADER, PIVOT_SUM[doc_type]))
+            pivot_sheet,
+            pivot.build_sections(records, kit_key=PIVOT_KIT if doc_type == SPEC else None,
+                                 kit_in_path=doc_type == SPEC),
+            headers)
         sheets.append(pivot_sheet)
     elif doc_type == CABLE_LOG:
         from core import kzh as kzh_model

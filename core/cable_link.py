@@ -18,6 +18,8 @@
 """
 import re
 
+from core import pivot
+
 TOLERANCE = 0.005
 
 # Тип связи в таблице `links` и колонки листа `Связь_КЖ_СО` книги `КЖ+СО`.
@@ -45,9 +47,11 @@ SHEETS: tuple[tuple[str, str, str], ...] = (
 )
 # Таблица-список листа `Итоговая` (пары с суммами по марке и сечению).
 SUMMARY_TABLE = "ИтоговаяСвязь"
-# Лист `Сводная` книги `КЖ+СО`: марка -> сечение -> метры журнала и СО.
-PIVOT_HEADERS = ("Марка кабеля", "Сечение", "КЖ, м", "СО, м", "Разница, м", "Пар")
-PIVOT_WIDTHS = (40, 16, 14, 14, 14, 8)
+# Лист `Сводная` книги `КЖ+СО`: марка -> сечение -> метры журнала и СО, число пар.
+PIVOT_HEADERS = (pivot.ROW_HEADER, "КЖ, м", "СО, м", "Разница, м", "Пар")
+PIVOT_WIDTHS = (62, 14, 14, 14, 10)
+# Вид узла сводной — подпись итоговой строки: «Итог по марке …».
+PIVOT_KIND = "марке"
 # В сводной нужны и пары без марки (только в СО) — иначе их метры теряются.
 EMPTY_MARK = "марка не указана"
 EMPTY_SECTION = "сечение не указано"
@@ -338,65 +342,36 @@ def pivot_groups(records):
     Суммируются `КЖ_м` и `СО_м` пар (в том числе `только в КЖ` / `только в СО`),
     разница считается как КЖ минус СО, число пар тоже пишется. Пары без марки
     (только в СО) собираются в группу `EMPTY_MARK`, чтобы их метры не терялись.
+    Вид — общий для сводных (`core.pivot`): марка — уровень, после неё «Итог по
+    марке …», в конце «Общий итог»; порядок марок и сечений — как в паре.
     """
-    groups = {}
+    sums: dict[tuple[str, str], list[float]] = {}
+    order: list[tuple[str, str]] = []
     for record in records or []:
         mark = _t(record.get("МаркаКЖ")).strip() or EMPTY_MARK
         section = _t(record.get("Сечение")).strip() or EMPTY_SECTION
-        entry = groups.setdefault(mark, {}).setdefault(section, [0.0, 0.0, 0])
+        key = (mark, section)
+        if key not in sums:
+            sums[key] = [0.0, 0.0, 0]
+            order.append(key)
+        entry = sums[key]
         entry[0] += to_number(record.get("КЖ_м")) or 0.0
         entry[1] += to_number(record.get("СО_м")) or 0.0
         entry[2] += 1
-    result = []
-    for mark in sorted(groups, key=lambda name: (name == EMPTY_MARK, name.lower())):
-        rows = []
-        for section in sorted(groups[mark], key=lambda name: (name == EMPTY_SECTION, name.lower())):
-            kzh_m, so_m, pairs = groups[mark][section]
-            rows.append((section, round(kzh_m, 3), round(so_m, 3), round(kzh_m - so_m, 3), pairs))
-        result.append({"Группа": mark, "Строки": rows})
-    return result
+    root = pivot.new_tree(PIVOT_KIND)
+    for mark, section in order:
+        kzh_m, so_m, pairs = sums[(mark, section)]
+        node = pivot.child(root, mark, PIVOT_KIND)
+        pivot.add_row(node, section,
+                      [round(kzh_m, 3), round(so_m, 3), round(kzh_m - so_m, 3), pairs])
+    return pivot.finalize_root(root)
 
 
 def write_pivot_sheet(sheet, groups):
-    """Лист `Сводная` книги `КЖ+СО`; возвращает число строк сечений (0 — пар нет).
+    """Лист `Сводная` книги `КЖ+СО`; возвращает число строк сводной (0 — пар нет).
 
-    Марка — заголовок группы, сечения — уровень структуры 1: сводная
-    сворачивается до списка марок. Метры пишутся числами, число пар — целым.
+    Оформление и уровни — общие с остальными сводными (`core.pivot.write_sections`):
+    тёмная шапка, заливки уровней, структура Excel, «Итог по марке …» после каждой
+    марки и «Общий итог» в конце. Метры пишутся числами, число пар — целым.
     """
-    from openpyxl.styles import Font
-
-    from core import workbook
-
-    sheet.append(list(PIVOT_HEADERS))
-    for cell in sheet[1]:
-        cell.font = Font(bold=True)
-    count = 0
-    for group in groups:
-        sheet.append([group["Группа"], None, None, None, None, None])
-        for name, kzh_m, so_m, difference, pairs in group["Строки"]:
-            sheet.append([None, name, kzh_m, so_m, difference, pairs])
-            number = sheet.max_row
-            sheet.row_dimensions[number].outline_level = 1
-            _number(sheet.cell(row=number, column=3), kzh_m)
-            _number(sheet.cell(row=number, column=4), so_m)
-            _number(sheet.cell(row=number, column=5), difference)
-            sheet.cell(row=number, column=6).number_format = workbook.INTEGER_FORMAT
-            count += 1
-    if count:
-        sheet.sheet_properties.outlinePr.summaryBelow = False
-        sheet.sheet_format.outlineLevelRow = 1
-    for index, width in enumerate(PIVOT_WIDTHS, 1):
-        sheet.column_dimensions[workbook.col_letter(index - 1)].width = width
-    sheet.freeze_panes = "A2"
-    return count
-
-
-def _number(cell, value):
-    """Формат метров: целому — `#,##0`, иначе `#,##0.###` (как в сводной ВОР+СО)."""
-    from core import workbook
-
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return
-    cell.number_format = workbook.INTEGER_FORMAT if number.is_integer() else workbook.NUMBER_FORMAT
+    return pivot.write_sections(sheet, groups, PIVOT_HEADERS, widths=PIVOT_WIDTHS)

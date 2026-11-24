@@ -47,10 +47,12 @@ CABLE_LINKED_TYPE = "КЖ+СО"
 # Имя таблицы-списка листа `Данные`: её читает M-запрос сводной (`scripts/merged_pivot.ps1`).
 # Имя не совпадает с именем листа: Excel не даёт таблице имя, занятое листом.
 DATA_TABLE = "ДанныеОбъединённые"
-# Типы с одноуровневой сводной: колонка суммы в листе `Сводная` и колонка строки.
-PIVOT_COLUMNS: dict[str, int] = {VOR: 1, SPEC: 2}
+# Вид сводной у ВОР и СО: колонка суммы, колонка строки, номер пункта и комплект.
+PIVOT_SUM: dict[str, str] = {VOR: "СуммаВОР", SPEC: "СуммаСО"}
 PIVOT_NAME: dict[str, str] = {VOR: "НаименованиеРабот", SPEC: "НаименованиеИТехХар"}
 AMOUNT_COLUMN = "КолВо"
+PIVOT_NUMBER = "NПП"
+PIVOT_SECTION = "Раздел"
 # Шапки листов `Метаданные` и `Ошибки`: дополняются строками отчётов.
 META_HEADER = ("Источник", "Тип отчёта", "Комплект", "Файл отчёта", "Документ", "Дата")
 ERRORS_HEADER = ("Источник", "Документ", "Замечание")
@@ -83,7 +85,7 @@ def _collect(connection: Any, report: dict[str, Any], report_type: str) -> dict[
         if document is None:
             continue
         meta_rows.append([source, report_type, kit_label, report.get("file_path") or "",
-                          document.get("filename") or "",
+                          document.get("path") or "",
                           str(report.get("created_at") or "")])
         for name, message in kit_rows.document_errors(connection, [int(file_id)]):
             error_rows.append([source, name, message])
@@ -268,7 +270,10 @@ def _build_book(connection: Any, path: str, report_type: str,
             amount = values.get(AMOUNT_COLUMN)
             # строки разделов и пустые строки документа в сводную не идут
             if name and amount not in (None, ""):
-                records.append({"Группа": collected["kit"], "Строка": name, "Объём": amount})
+                records.append({"Комплект": collected["kit"],
+                                "Раздел": values.get(PIVOT_SECTION) or "",
+                                "Пункт": values.get(PIVOT_NUMBER) or "",
+                                "Строка": name, "Объём": amount})
 
     book = openpyxl.Workbook()
     meta_sheet = book.active
@@ -342,10 +347,16 @@ def _build_book(connection: Any, path: str, report_type: str,
         # У КЖ сводная своя: тип кабеля -> марка и жильность -> длина и число строк.
         kzh_model.write_pivot_sheet(pivot_sheet,
                                     kzh_model.pivot_groups(values for _source, values in items))
+    elif report_type in PIVOT_SUM:
+        # У ВОР и СО сводная того же вида, что у книг комплекта: комплект ->
+        # раздел -> пункты, колонка `Пункт` и исходный порядок строк.
+        headers = (pivot.NUMBER_HEADER, pivot.ROW_HEADER, PIVOT_SUM[report_type])
+        pivot.write_sections(
+            pivot_sheet, pivot.build_sections(records, kit_key="Комплект"), headers)
     else:
+        # Прочие типы без модели (СВОР и т. п.): одноуровневая сводная.
         pivot.write_openpyxl_rows(
-            pivot_sheet,
-            pivot.sheet_rows_flat(pivot.build_flat(records), PIVOT_COLUMNS.get(report_type, 1)))
+            pivot_sheet, pivot.sheet_rows_flat(pivot.build_flat(records), 1))
 
     if cable_linked:
         # Листы отладки — выборки строк `Данные` по статусу и режиму пары.

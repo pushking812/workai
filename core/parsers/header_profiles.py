@@ -268,11 +268,15 @@ def _is_partial_continuation(row, result, result_seq, seq, i, num_col, name_col,
 
 
 def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
-    """Наименование, разбитое на две строки таблицы, склеивается в одну.
+    """Строка-перенос пункта (наименование, «Поставщик» и др.) склеивается с пунктом.
 
-    Перенос — строка без номера, где заполнено только наименование; перед ней
-    стоит пункт с данными, а следующий пронумерованный пункт продолжает нумерацию
-    предыдущего (2.37 → 2.38). Раздел с номером (`3. Кабели`) переносом не считается."""
+    Перенос — строка без номера и без объёма, где заполнено наименование (могут быть
+    заполнены и свободные текстовые колонки: «Поставщик», тип, код продукции — в
+    документе они тоже разбиты на две строки); перед ней стоит пункт с данными, а
+    следующий пронумерованный пункт продолжает нумерацию предыдущего (2.37 → 2.38).
+    Текст свободных колонок дописывается к предыдущей строке через пробел, чтобы
+    `- // -` (`expand_ditto`) получил уже полное значение. Раздел с номером
+    (`3. Кабели`) переносом не считается."""
     folded = [normalize_header(h).casefold() for h in headers]
     num_col = next((i for i, h in enumerate(folded) if h in _POSITION_HEADERS), None)
     name_col = next((i for i, h in enumerate(headers) if h.casefold().startswith("наименование")), None)
@@ -286,17 +290,25 @@ def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[
     result_seq: list[tuple[int, ...] | None] = []
     for i, row in enumerate(rows):
         row = list(row)
-        only_name = (
+        wrapped = (
             name_col < len(row)
-            and row[name_col].strip()
-            and not any(c.strip() for k, c in enumerate(row) if k != name_col)
+            and bool(row[name_col].strip())
+            and not (num_col < len(row) and row[num_col].strip())
+            and not any(cell.strip() for k, cell in enumerate(row) if k in qty_cols)
         )
-        if only_name and result and result_seq[-1] is not None:
+        if wrapped and result and result_seq[-1] is not None:
             prev_row = result[-1]
             has_data = any(c.strip() for k, c in enumerate(prev_row) if k not in (num_col, name_col))
             nxt = next((s for s in seq[i + 1 :] if s is not None), None)
             if has_data and nxt is not None and _follows(result_seq[-1], nxt):
                 prev_row[name_col] = (prev_row[name_col].rstrip() + " " + row[name_col].strip()).strip()
+                for k, cell in enumerate(row):
+                    if k in (num_col, name_col) or k >= len(prev_row) or not cell.strip():
+                        continue
+                    if prev_row[k].strip():
+                        prev_row[k] = (prev_row[k].rstrip() + " " + cell.strip()).strip()
+                    else:
+                        prev_row[k] = cell
                 continue
         elif _is_partial_continuation(row, result, result_seq, seq, i, num_col, name_col, qty_cols):
             prev_row = result[-1]

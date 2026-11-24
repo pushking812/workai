@@ -82,6 +82,53 @@ def _sheet_names(path):
         book.close()
 
 
+def test_so_book_pivot_has_kit_level_and_numbers(tmp_path, monkeypatch):
+    """Сводная книги СО: раздел -> комплект («в составе:») -> пункты, колонка `Пункт`."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        names = ["NПП", "НаименованиеИТехХар", "ЕдИзм", "КолВо"]
+        file_id = database.add_file(
+            connection, "h_so.doc", f"/x/{KIT_CODE}/ИЗМ0/со.doc", "со.doc",
+            {"doc_code": f"{KIT_CODE}.СО", "doc_type": "СО", "revision": "0",
+             "revision_date": "2026-05-20", "stamp_status": "OK"},
+        )
+        # Одна таблица: раздел, комплект «в составе:» и его пункт.
+        documents_store.save_document_tables(connection, file_id, [{
+            "table_no": 1, "headers": list(names), "canonical_headers": list(names),
+            "rows": [
+                {"row_index": 1, "cells": ["", "Кабельная продукция", "", ""],
+                 "canonical": {"НаименованиеИТехХар": "Кабельная продукция"}},
+                {"row_index": 2,
+                 "cells": ["3.1", "ОКЛ «Спецкаблайн» в составе:", "к-т", "1"],
+                 "canonical": {"NПП": "3.1", "НаименованиеИТехХар": "ОКЛ «Спецкаблайн» в составе:",
+                               "ЕдИзм": "к-т", "КолВо": "1"}},
+                {"row_index": 3, "cells": ["3.1.1", "Кабель огнестойкий 1х2х0,5", "м", "10"],
+                 "canonical": {"NПП": "3.1.1", "НаименованиеИТехХар": "Кабель огнестойкий 1х2х0,5",
+                               "ЕдИзм": "м", "КолВо": "10"}},
+            ]}])
+    finally:
+        connection.close()
+
+    books = _build(db, [file_id], tmp_path / "kits", monkeypatch)
+    book = next(item for item in books if item["doc_type"] == "СО")
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        sheet = workbook["Сводная"]
+        assert [cell.value for cell in sheet[1]] == ["Пункт", "Названия строк", "СуммаСО"]
+        # раздел -> комплект со своей строкой -> пункт комплекта
+        assert sheet["B2"].value == "Кабельная продукция"
+        assert (sheet["A3"].value, sheet["B3"].value, sheet["C3"].value) == (
+            "3.1", "ОКЛ «Спецкаблайн» в составе:", 1)
+        assert (sheet["A4"].value, sheet["C4"].value) == ("3.1.1", 10)
+        assert sheet["B5"].value == "Итог по разделу Кабельная продукция"
+        assert sheet["B6"].value == "Общий итог"
+        assert [sheet.row_dimensions[number].outline_level for number in range(2, 7)] == [
+            0, 1, 2, 0, 0]
+    finally:
+        workbook.close()
+
+
 def test_report_books_have_report_sheets_and_no_queries(kit, tmp_path, monkeypatch):
     """Книги комплекта — 4 листа (ВОР/СО со сводной) и 7 (ВОР+СО), без слоя Power Query."""
     db, ids = kit
@@ -241,7 +288,9 @@ def test_link_book_sources_are_vor_and_so_only(tmp_path, monkeypatch):
     workbook = openpyxl.load_workbook(link["path"])
     try:
         meta = list(workbook["Метаданные"].iter_rows(min_row=2, values_only=True))
-        assert [row[2] for row in meta] == ["вор.docx", "со.doc"]
+        # Колонка «Документ» — полный путь, а не имя файла.
+        assert [row[2] for row in meta] == [f"/x/{KIT_CODE}/ИЗМ0/вор.docx",
+                                           f"/x/{KIT_CODE}/ИЗМ0/со.doc"]
     finally:
         workbook.close()
 

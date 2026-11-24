@@ -233,15 +233,17 @@ def test_pivot_groups_tree_by_section_and_mark():
         ["кж.docx", 1, 5, "КЛ-0,4кВ", "КЛ-5", "А", "Е", "", "", "", 100],
     ]
     groups = kzh.pivot_groups(rows, columns)
-    assert [group["Имя"] for group in groups] == ["КЛ-0,4кВ", "КЛ-6кВ"]
+    # порядок — как в документе, без сортировки по имени
+    assert [group["Имя"] for group in groups] == ["КЛ-6кВ", "КЛ-0,4кВ"]
     assert groups[0]["Вид"] == kzh.PIVOT_SECTION_KIND
-    six = next(group for group in groups if group["Имя"] == "КЛ-6кВ")
+    six = groups[0]
     types = {child["Имя"]: child for child in six["Дети"]}
     assert list(types) == ["ВВГнг(А)-LS"] and types["ВВГнг(А)-LS"]["Вид"] == kzh.PIVOT_MARK_KIND
-    # пункты сводной — марка и жильность: длина и число строк
-    assert types["ВВГнг(А)-LS"]["Строки"] == [("3х2,5", [22.5, 2.0]), ("5х1,5", [7.0, 1.0])]
+    # пункты сводной — марка и жильность: длина, число строк и номер пункта (у КЖ его нет)
+    assert types["ВВГнг(А)-LS"]["Строки"] == [("3х2,5", [22.5, 2.0], ""),
+                                             ("5х1,5", [7.0, 1.0], "")]
     assert types["ВВГнг(А)-LS"]["Итог"] == [29.5, 3.0] == six["Итог"]
-    assert groups[0]["Итог"] == [3.0, 1.0]
+    assert groups[1]["Итог"] == [3.0, 1.0]
     # строка без марки в сводную не идёт (100 м без марки на «КЛ-5»)
     assert sum(group["Итог"][1] for group in groups) == 4
     # разделов нет — марка становится верхним уровнем
@@ -359,8 +361,12 @@ def test_kit_book_links_kzh_with_so(tmp_path):
         pivot_sheet = workbook["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(cable_link.PIVOT_HEADERS)
         assert pivot_sheet["A2"].value == "ВВГнг(А)-LS"
-        assert (pivot_sheet["B3"].value, pivot_sheet["C3"].value, pivot_sheet["D3"].value) == \
+        assert (pivot_sheet["A3"].value, pivot_sheet["B3"].value, pivot_sheet["C3"].value) == \
             ("3x2.5", 10, 10)
+        assert (pivot_sheet["D3"].value, pivot_sheet["E3"].value) == (0, 1)
+        # общий стиль сводных: итог по марке и «Общий итог»
+        assert pivot_sheet["A4"].value == "Итог по марке ВВГнг(А)-LS"
+        assert pivot_sheet["A5"].value == pivot.TOTAL_LABEL
         # все пары совпали — замечаний нет
         assert workbook["Ошибки"].cell(row=2, column=2).value == "Замечаний нет"
     finally:

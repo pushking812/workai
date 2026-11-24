@@ -160,10 +160,8 @@ def pivot_groups(rows: Iterable[Any], columns: Sequence[str] | None = None) -> l
         node = root
         section = str(values.get(SECTION) or "").strip()
         if section:
-            node = node["Дети"].setdefault(section, pivot.new_tree(PIVOT_SECTION_KIND))
-            node["Имя"] = section
-        typ = node["Дети"].setdefault(mark, pivot.new_tree(PIVOT_MARK_KIND))
-        typ["Имя"] = mark
+            node = pivot.child(node, section, PIVOT_SECTION_KIND)
+        typ = pivot.child(node, mark, PIVOT_MARK_KIND)
         жильность = str(values.get(SECTION_COLUMN) or "").strip() or EMPTY_SECTION
         pivot.add_row(typ, жильность,
                       [pivot.as_number(values.get(LENGTH_COLUMN)) or 0.0, 1.0])

@@ -51,6 +51,7 @@ STYLE_PLAN = {
                "horizontal": "center", "vertical": "center"},
     "project": {"bold": True, "fill": "FF9DC3E6", "vertical": "top"},
     "work": {"bold": True, "fill": "FFDDEBF7", "vertical": "top"},
+    "number_col": {"vertical": "top"},
     "material": {"indent": 1, "vertical": "top"},
     "detail": {"italic": True, "indent": 2, "vertical": "top"},
 }
@@ -326,134 +327,234 @@ def sheet_rows_flat(groups: Sequence[Mapping[str, Any]], column: int = 1) -> lis
 
 # Заголовок колонки наименований сводной с разделами (`sheet_rows_sections`).
 ROW_HEADER = "Названия строк"
+# Заголовок колонки номера пункта: у сводных ВОР и СО первой идёт `Пункт`.
+NUMBER_HEADER = "Пункт"
 # Подписи итоговых строк сводной: «Итог по разделу <имя>» и «Общий итог».
 SUBTOTAL_LABEL = "Итог по"
 TOTAL_LABEL = "Общий итог"
-# Ширины колонок сводной с разделами: наименование и до двух сумм.
-SECTION_WIDTHS = (62, 16, 12)
+# Ширины колонок сводной с разделами: наименование и до четырёх сумм.
+SECTION_WIDTHS = (62, 16, 12, 12, 12)
+# Ширины сводной с колонкой номера пункта: номер, наименование и суммы.
+NUMBER_WIDTHS = (10, 62, 16, 12, 12, 12)
 
 
 def new_tree(kind: str = "разделу") -> dict[str, Any]:
-    """Пустой узел дерева сводной: `Строки` — пункты узла, `Дети` — вложенные разделы."""
-    return {"Имя": "", "Вид": kind, "Строки": {}, "Дети": {}}
+    """Пустой узел дерева сводной: `Строки` — пункты узла, `Дети` — вложенные узлы.
+
+    `Порядок` — исходная последовательность элементов узла: пункты и вложенные
+    узлы идут так, как встретились в документах (без сортировки).
+    `СвояСтрока` — строка самого узла (комплект «… в составе:»): она печатается
+    заголовком с объёмом, её пункты идут уровнем ниже, своего итога у узла нет.
+    """
+    return {"Имя": "", "Вид": kind, "Строки": {}, "Дети": {}, "СвояСтрока": None,
+            "Порядок": []}
 
 
-def add_row(node: dict[str, Any], name: str, values: Sequence[float]) -> None:
+def child(node: dict[str, Any], name: str, kind: str = "разделу") -> dict[str, Any]:
+    """Вложенный узел по имени; порядок появления запоминается один раз."""
+    name = str(name).strip()
+    node_child = node["Дети"].get(name)
+    if node_child is None:
+        node_child = node["Дети"][name] = new_tree(kind)
+        node["Порядок"].append(("Дети", name))
+    node_child["Имя"] = name
+    return node_child
+
+
+def add_row(node: dict[str, Any], name: str, values: Sequence[float],
+            number: str = "") -> None:
     """Добавляет пункт к узлу: значения одного имени складываются (как в сводной)."""
-    entry = node["Строки"].setdefault(name, [0.0] * len(values))
+    key = str(name).strip()
+    if key not in node["Строки"]:
+        node["Порядок"].append(("Строка", key))
+    entry = node["Строки"].setdefault(
+        key, {"Значения": [0.0] * len(values), "Пункт": str(number or "").strip()})
     for index, value in enumerate(values):
-        entry[index] += float(value or 0.0)
+        entry["Значения"][index] += float(value or 0.0)
 
 
-def build_sections(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def set_own_row(node: dict[str, Any], name: str, values: Sequence[float],
+                number: str = "") -> None:
+    """Своя строка узла (комплект): заголовок с объёмом, без отдельного итога."""
+    node["СвояСтрока"] = {"Имя": str(name).strip(),
+                          "Значения": [float(value or 0.0) for value in values],
+                          "Пункт": str(number or "").strip()}
+
+
+def build_sections(records: Iterable[Mapping[str, Any]], kit_key: str | None = None,
+                   kit_in_path: bool = False) -> list[dict[str, Any]]:
     """Дерево сводной по разделам: `{«Раздел»: путь, «Строка»: имя, «Объём»: значение}`.
 
     `Раздел` — путь уровней через «|» (`ОБОРУДОВАНИЕ | Шкафы`), как в модели ВОР и
     СО; пустой раздел — пункт на верхнем уровне. Одинаковые имена внутри раздела
-    складываются. Возвращает отсортированные узлы с итогами (свои пункты плюс дети).
+    складываются. `Пункт` попадает в колонку номера, а `kit_key` (`Комплект`)
+    добавляет уровень комплекта: строка самого комплекта (`Пункт` равен
+    `Комплекту`) печатается заголовком с объёмом, остальные пункты — ниже.
+    `kit_in_path` — комплект стоит внутри раздела (книга СО: раздел → комплект →
+    пункты), иначе комплект — верхний уровень (объединённая книга нескольких
+    комплектов). Порядок пунктов и разделов — как в документах, без сортировки.
     """
     root = new_tree()
     for record in records:
-        path = [part.strip() for part in str(record.get("Раздел") or "").split("|")
-                if part.strip()]
         name = str(record.get("Строка") or "").strip()
         if not name:
             continue
+        values = [as_number(record.get("Объём")) or 0.0]
+        number = str(record.get("Пункт") or "").strip()
+        path = [part.strip() for part in str(record.get("Раздел") or "").split("|")
+                if part.strip()]
+        kit = str(record.get(kit_key) or "").strip() if kit_key else ""
         node = root
-        for part in path:
-            node = node["Дети"].setdefault(part, new_tree())
-            node["Имя"] = part
-        add_row(node, name, [as_number(record.get("Объём")) or 0.0])
+        if kit and not kit_in_path:
+            node = child(node, kit, "комплекту")
+        if kit and kit_in_path:
+            path.append(kit)
+        for index, part in enumerate(path):
+            last_kit = kit_in_path and kit and part == kit and index == len(path) - 1
+            node = child(node, part, "комплекту" if last_kit else "разделу")
+        if kit and number == kit:
+            set_own_row(node, name, values, number)
+            continue
+        add_row(node, name, values, number)
     return finalize_root(root)
 
 
 def finalize_root(node: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Узлы сводной; пункты без раздела идут первым узлом без заголовка и итога."""
     groups = finalize(node)
-    rows = [(name, list(node["Строки"][name]))
-            for name in sorted(node["Строки"], key=str.lower)]
+    rows = [(name, list(entry["Значения"]), entry["Пункт"])
+            for name, entry in node["Строки"].items()]
     if not rows:
         return groups
     total = [0.0] * len(rows[0][1])
-    for _name, values in rows:
+    for _name, values, _number in rows:
         total = [a + b for a, b in zip(total, values)]
     groups.insert(0, {"Имя": "", "Вид": "разделу", "Строки": rows, "Дети": [],
-                      "Итог": total, "БезЗаголовка": True})
+                      "Итог": total, "БезЗаголовка": True, "СвояСтрока": None,
+                      "Элементы": [{"Строка": name, "Значения": values, "Пункт": number}
+                                   for name, values, number in rows]})
     return groups
 
 
 def finalize(node: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Дочерние узлы дерева: сортировка по имени, итоги, только непустые ветки."""
+    """Дочерние узлы дерева: порядок вставки, итоги, только непустые ветки.
+
+    `Элементы` — пункты и вложенные узлы в исходной последовательности документа
+    (по `Порядок` узла), чтобы печать не переставляла разделы после пунктов.
+    """
     result = []
-    for name in sorted(node["Дети"], key=str.lower):
-        child = node["Дети"][name]
-        children = finalize(child)
-        rows = [(row_name, list(child["Строки"][row_name]))
-                for row_name in sorted(child["Строки"], key=str.lower)]
-        if not rows and not children:
+    for name, node_child in node["Дети"].items():
+        children = finalize(node_child)
+        rows = [(row_name, list(entry["Значения"]), entry["Пункт"])
+                for row_name, entry in node_child["Строки"].items()]
+        own = node_child.get("СвояСтрока")
+        if not rows and not children and not own:
             continue
-        width = len(rows[0][1]) if rows else len(children[0]["Итог"])
+        if rows:
+            width = len(rows[0][1])
+        elif own:
+            width = len(own["Значения"])
+        else:
+            width = len(children[0]["Итог"])
         total = [0.0] * width
-        for _row_name, values in rows:
+        if own:
+            total = [a + b for a, b in zip(total, own["Значения"])]
+        for _row_name, values, _number in rows:
             total = [a + b for a, b in zip(total, values)]
         for item in children:
             total = [a + b for a, b in zip(total, item["Итог"])]
-        result.append({"Имя": name, "Вид": child.get("Вид", "разделу"),
-                       "Строки": rows, "Дети": children, "Итог": total})
+        by_name = {item["Имя"]: item for item in children}
+        elements: list[dict[str, Any]] = []
+        for kind, key in node_child.get("Порядок") or []:
+            entry = node_child["Строки"].get(key) if kind == "Строка" else None
+            if entry is not None:
+                elements.append({"Строка": key, "Значения": list(entry["Значения"]),
+                                 "Пункт": entry["Пункт"]})
+            elif kind == "Дети" and key in by_name:
+                elements.append({"Раздел": by_name[key]})
+        result.append({"Имя": name, "Вид": node_child.get("Вид", "разделу"), "Строки": rows,
+                       "Дети": children, "Итог": total, "СвояСтрока": own,
+                       "Элементы": elements})
     return result
 
 
-def sheet_rows_sections(groups: Sequence[Mapping[str, Any]],
-                        headers: Sequence[str]) -> list[dict[str, Any]]:
+def sheet_rows_sections(groups: Sequence[Mapping[str, Any]], headers: Sequence[str],
+                        number_column: bool | None = None) -> list[dict[str, Any]]:
     """Строки сводной с разделами: уровни «Структуры», итоги разделов и общий итог.
 
-    `headers` — шапка: первая колонка с наименованиями, дальше суммы. Уровень
+    `headers` — шапка: `Пункт` (если есть), наименование, дальше суммы. Уровень
     раздела — глубина пути (раздел верхнего уровня — 0), пункты и вложенные
     разделы — на уровень глубже; после раздела пишется его итог, в конце —
     «Общий итог». Заголовок группы стоит выше строк (`summaryBelow=false`).
     """
     width = len(headers)
+    if number_column is None:
+        number_column = bool(headers) and headers[0] == NUMBER_HEADER
     rows: list[dict[str, Any]] = [
         {"cells": [("text", name, "header") for name in headers], "height": HEADER_HEIGHT},
     ]
-    total = [0.0] * (width - 1)
+    total = [0.0] * (width - 1 - (1 if number_column else 0))
     for group in groups:
         total = [a + b for a, b in zip(total, group["Итог"])]
-        _section_rows(rows, group, width, 0)
+        _section_rows(rows, group, width, 0, number_column)
     if groups:
-        rows.append({"cells": _section_cells(TOTAL_LABEL, total, width, "project"),
+        rows.append({"cells": _section_cells(TOTAL_LABEL, total, width, "project",
+                                             number_column),
                      "level": 0})
     return rows
 
 
 def _section_rows(rows: list[dict[str, Any]], node: Mapping[str, Any], width: int,
-                  level: int) -> None:
-    """Раздел с пунктами и вложенными разделами, затем итог раздела.
+                  level: int, number_column: bool = False) -> None:
+    """Раздел с пунктами и вложенными узлами, затем итог раздела.
 
     Узел `БезЗаголовка` — пункты документа без раздела: пишутся на текущем
-    уровне, без строки-заголовка и без своего итога.
+    уровне, без строки-заголовка и без своего итога. Узел со своей строкой
+    (комплект «… в составе:») печатает её заголовком с объёмом и без своего
+    итога: объём уже стоит в самой строке.
     """
     headless = bool(node.get("БезЗаголовка"))
+    own = node.get("СвояСтрока")
     if not headless:
         style = "project" if level == 0 else "work"
-        rows.append({"cells": _section_cells(str(node["Имя"]), None, width, style),
-                     "level": level})
+        if own:
+            rows.append({"cells": _section_cells(own["Имя"], own["Значения"], width, style,
+                                                 number_column, own["Пункт"]),
+                         "level": level})
+        else:
+            rows.append({"cells": _section_cells(str(node["Имя"]), None, width, style,
+                                                 number_column),
+                         "level": level})
     item_level = level if headless else level + 1
-    for name, values in node["Строки"]:
-        rows.append({"cells": _section_cells(name, values, width, "material"),
-                     "level": item_level})
-    for child in node["Дети"]:
-        _section_rows(rows, child, width, item_level)
-    if not headless:
+    elements = node.get("Элементы")
+    if elements is None:
+        elements = ([{"Строка": name, "Значения": values, "Пункт": number}
+                     for name, values, number in node["Строки"]]
+                    + [{"Раздел": item} for item in node["Дети"]])
+    for element in elements:
+        if "Строка" in element:
+            rows.append({"cells": _section_cells(element["Строка"], element["Значения"],
+                                                 width, "material", number_column,
+                                                 element["Пункт"]),
+                         "level": item_level})
+        else:
+            _section_rows(rows, element["Раздел"], width, item_level, number_column)
+    if not headless and not own:
         label = "%s %s %s" % (SUBTOTAL_LABEL, node.get("Вид", "разделу"), node["Имя"])
-        rows.append({"cells": _section_cells(label, node["Итог"], width, "work"),
+        rows.append({"cells": _section_cells(label, node["Итог"], width, "work",
+                                             number_column),
                      "level": level})
 
 
 def _section_cells(label: str, values: Sequence[float] | None, width: int,
-                   style: str) -> list[tuple]:
-    """Ячейки строки сводной: наименование и суммы (итоговые строки — жирным)."""
-    cells: list[tuple] = [("text", label, style)]
+                   style: str, number_column: bool = False,
+                   number: str = "") -> list[tuple]:
+    """Ячейки строки сводной: пункт, наименование и суммы (итоги — жирным)."""
+    cells: list[tuple] = []
+    if number_column:
+        cells.append(("text", number, "number_col"))
+        width -= 1
+    cells.append(("text", label, style))
     if values is None:
         cells.extend(("text", "", None) for _ in range(width - 1))
         return cells
@@ -463,10 +564,12 @@ def _section_cells(label: str, values: Sequence[float] | None, width: int,
 
 
 def write_sections(sheet: Any, groups: Sequence[Mapping[str, Any]],
-                   headers: Sequence[str]) -> int:
+                   headers: Sequence[str], widths: Sequence[int] | None = None) -> int:
     """Пишет сводную с разделами и итогами на лист openpyxl; возвращает строк данных."""
     values = sheet_rows_sections(groups, headers)
-    write_openpyxl_rows(sheet, values, widths=SECTION_WIDTHS[:len(headers)])
+    numbered = bool(headers) and headers[0] == NUMBER_HEADER
+    default = NUMBER_WIDTHS if numbered else SECTION_WIDTHS
+    write_openpyxl_rows(sheet, values, widths=(widths or default)[:len(headers)])
     return len(values) - 1
 
 

@@ -174,6 +174,25 @@ def test_repeated_number_all_in_names_column_empty():
     assert nums == ['14.1'] * 4
 
 
+def test_wrapped_supplier_is_merged_with_name():
+    """«Поставщик», разбитый на две строки таблицы, дописывается к пункту (как наименование)."""
+    from core.parsers.header_profiles import expand_ditto, merge_wrapped_names
+    headers = ['Поз.', 'Наименование и техническая характеристика', 'Тип', 'Поставщик',
+               'Ед. изме- ре- ния', 'Коли- чест- во']
+    rows = [
+        ['2.40', 'Клапан сброса избыточного давления', 'КСИД', 'АСПТ Спецавтоматика', 'шт.', '8'],
+        ['2.41', 'Автономный модуль с кронштейном с 2-мя', 'FireDETEC', 'ООО «Пожарная', 'к-т', '2'],
+        ['', 'распылительными насадками', '', 'Автоматика»', '', ''],
+        ['2.42', 'Автономный модуль с заправкой', 'FireDETEC', '- // -', 'шт.', '1'],
+    ]
+    merged = merge_wrapped_names(headers, rows)
+    assert len(merged) == 3
+    assert merged[1][1] == 'Автономный модуль с кронштейном с 2-мя распылительными насадками'
+    assert merged[1][3] == 'ООО «Пожарная Автоматика»'
+    # `- // -` ниже берёт уже полное значение поставщика
+    ditto = expand_ditto(headers, merged)
+    assert ditto[2][3] == 'ООО «Пожарная Автоматика»'
+
 def test_wrapped_name_with_data_in_second_row_is_merged():
     from core.parsers.header_profiles import merge_wrapped_names
     headers = ['Поз.', 'Наименование и техническая характеристика', 'Тип', 'Поставщик', 'Ед. изме- ре- ния', 'Коли- чест- во']

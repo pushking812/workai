@@ -344,10 +344,11 @@ class Controller:
             return {"status": "error", "books": [], "skipped": skipped,
                     "message": "Книги не сформированы"}
 
-        report_ids = self._register_kit_reports(plans, groups, books, pending)
+        report_ids, replaced = self._register_kit_reports(plans, groups, books, pending)
         return {
             "status": "ok", "books": books, "skipped": skipped,
             "skipped_existing": skipped_existing, "report_ids": report_ids,
+            "replaced_books": replaced,
         }
 
     def _kit_report_plan(self, group: dict[str, Any]) -> list[dict[str, Any]]:
@@ -432,12 +433,19 @@ class Controller:
 
     def _register_kit_reports(self, plans: list[list[dict[str, Any]]],
                                groups: list[dict[str, Any]], books: list[dict[str, Any]],
-                               pending: list[dict[str, Any]]) -> list[int]:
-        """Регистрирует отчёты комплектов и переводит документы в «Обработан»."""
+                               pending: list[dict[str, Any]]) -> tuple[list[int], list[str]]:
+        """Регистрирует отчёты комплектов и переводит документы в «Обработан».
+
+        Когда отчёт по тем же источникам уже был, книга пересобирается под новым
+        именем: прежний файл удаляется, иначе на диске копились бы книги, на
+        которые не ссылается ни одна запись `reports`. Возвращает id отчётов и
+        пути удалённых прежних книг (`replaced_books`).
+        """
         pending_keys = {(g["code"], g["revision"], str(g["date"])) for g in pending}
         connection = database.init_db(self.db_path)
         try:
             ids: list[int] = []
+            replaced: list[str] = []
             for group, plan in zip(groups, plans):
                 key = (group["code"], group["revision"], str(group["date"]))
                 if key not in pending_keys:
@@ -455,6 +463,10 @@ class Controller:
                     book = kit_books.get(item["report_type"])
                     if book is None:
                         continue
+                    previous = documents_store.find_report(
+                        connection, item["kit_id"], item["report_type"],
+                        item["source_document_ids"]) or {}
+                    previous_path = str(previous.get("file_path") or "")
                     ids.append(documents_store.add_report(
                         connection,
                         item["report_type"],
@@ -465,15 +477,25 @@ class Controller:
                         algorithm_version=book.get("algorithm_version"),
                         template_version=book.get("template_version"),
                     ))
+                    new_path = str(book.get("path") or "")
+                    if previous_path and previous_path != new_path:
+                        replaced.append(previous_path)
                     for file_id in item["source_document_ids"]:
                         connection.execute(
                             "UPDATE files SET status = ? WHERE id = ?",
                             (FileStatus.PROCESSED.value, int(file_id)),
                         )
             connection.commit()
-            return ids
         finally:
             connection.close()
+        # Прежние книги удаляются после фиксации записи: сбой удаления не отменяет
+        # новый отчёт, а «бесхозная» книга остаётся видимой в отчёте `replaced_books`.
+        for path in dict.fromkeys(replaced):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return ids, list(dict.fromkeys(replaced))
 
     def _auto_mode(self, file_ids: list[int]) -> str:
         """`vor_so`, если среди выбранных есть и ВОР, и СО; иначе `by_type`."""

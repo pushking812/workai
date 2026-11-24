@@ -316,6 +316,53 @@ def test_build_reports_two_kits_and_skip_existing(tmp_path, monkeypatch):
     third = ctl.build_reports([first, first_so], force=True)
     assert calls and third["status"] == "ok" and not third.get("reused")
 
+def test_build_reports_removes_previous_book(tmp_path, monkeypatch):
+    """Пересборка отчёта удаляет прежнюю книгу: «бесхозных» файлов не остаётся.
+
+    Книга каждый раз получает новое имя, а запись `reports` одна — прежний файл
+    удаляется при регистрации (`replaced_books`).
+    """
+    ctl, db = _make(tmp_path)
+    vor = _add_with_csv(db, tmp_path, "ЕСТ-ПМ-80825-Р-1-ГГ", "vor.docx", "ВОР")
+    counter = {"run": 0}
+
+    def fake_build(groups, **kwargs):
+        counter["run"] += 1
+        books = []
+        for group in groups:
+            folder = tmp_path / "books" / group["code"]
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in sorted(group["by_type"]):
+                path = folder / ("%s_%d.xlsx" % (name, counter["run"]))
+                _fake_book(path)
+                books.append({
+                    "doc_type": name, "path": str(path), "rows": 1,
+                    "kit": {"code": group["code"], "revision": group["revision"],
+                            "date": group["date"]},
+                    "kit_id": group["kit_id"], "kit_folder": str(folder),
+                })
+        return books
+
+    monkeypatch.setattr(controller.kit_report, "build_kit_reports", fake_build)
+
+    first = ctl.build_reports([vor])
+    old_path = first["books"][0]["path"]
+    assert os.path.isfile(old_path) and first["replaced_books"] == []
+
+    second = ctl.build_reports([vor], force=True)
+    new_path = second["books"][0]["path"]
+    assert new_path != old_path and os.path.isfile(new_path)
+    assert not os.path.exists(old_path)
+    assert second["replaced_books"] == [old_path]
+
+    connection = database.init_db(db)
+    try:
+        reports = documents_store.list_reports(connection)
+        assert len(reports) == 1 and reports[0]["file_path"] == new_path
+    finally:
+        connection.close()
+
+
 
 def test_build_reports_does_not_touch_excel(tmp_path, monkeypatch):
     """Excel в сборке не участвует: книги и сводную пишет Python."""

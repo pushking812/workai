@@ -41,6 +41,18 @@ def test_clean_cell_text_none_and_empty():
     assert clean_cell_text(["", [""]]) == ""
 
 
+def test_clean_cell_text_strips_hyperlink_markup():
+    """docx2python отдаёт гиперссылку разметкой: в ячейке остаётся текст ссылки."""
+    assert clean_cell_text('<a href="https://moxa.ru/shop/eds-528e/">EDS-528E-4GTXSFP-LV</a>-T') \
+        == "EDS-528E-4GTXSFP-LV-T"
+    assert clean_cell_text('Наземная часть (<a href="https://imaqliq.com/">ООО "Имаклик Сервис"</a>)') \
+        == 'Наземная часть (ООО "Имаклик Сервис")'
+    # Разметка может быть разорвана между прогонами: текст склеивается как есть.
+    assert clean_cell_text('<a href="https://www.tinko.ru/brands/legrand/">Legran</a>d') == "Legrand"
+    assert clean_cell_text(['<a href="#a">а</a>', '<a href="#b">б</a>']) == "а б"
+    assert clean_cell_text('<a href="#a"></a>') == ""
+
+
 # --- is_numbering_row / extract_headers ------------------------------------
 
 

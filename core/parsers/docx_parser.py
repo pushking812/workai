@@ -23,10 +23,20 @@ MEDIA_RE = re.compile(r"^-+media/[^-]+-+")
 # docx2python ставит `--` перед абзацем-элементом списка; в самом документе его нет.
 # Режем только маркер в начале строки: `ГР--10.02` остаётся как есть.
 LIST_MARKER_RE = re.compile(r"^--(?=\s|$)[ \t ]*", re.MULTILINE)
+# Гиперссылка приходит от docx2python разметкой (`<a href="url">текст</a>`,
+# `docx_text.py`), в самом документе разметки нет: в ячейке остаётся только
+# текст ссылки. Разметка бывает и разорванной между прогонами
+# (`<a href="...">Legran</a>d`), поэтому текст ссылки сохраняется как есть.
+HTML_LINK_RE = re.compile(r"""<a\s[^<>]*>(.*?)</a\s*>""", re.IGNORECASE | re.DOTALL)
+HTML_LINK_TAG_RE = re.compile(r"""</?a(?:\s[^<>]*)?/?>""", re.IGNORECASE)
 
 
 def clean_cell_text(cell: Any) -> str:
-    """Рекурсивно склеивает куски ячейки в одну строку без переносов и табуляций."""
+    """Рекурсивно склеивает куски ячейки в одну строку без переносов и табуляций.
+
+    Разметка, которую добавляет docx2python (гиперссылки `<a href="…">`),
+    снимается: в ячейке остаётся только текст ссылки.
+    """
     if cell is None:
         return ""
     if isinstance(cell, (list, tuple)):
@@ -36,6 +46,8 @@ def clean_cell_text(cell: Any) -> str:
         text = str(cell)
     text = MEDIA_RE.sub("", text)
     text = LIST_MARKER_RE.sub("", text)
+    text = HTML_LINK_RE.sub(r"\1", text)
+    text = HTML_LINK_TAG_RE.sub("", text)
     text = text.replace("\u00a0", " ")
     text = re.sub(r"[\r\n\t]+", " ", text)
     text = re.sub(r"\s+", " ", text)

@@ -267,6 +267,27 @@ def _is_partial_continuation(row, result, result_seq, seq, i, num_col, name_col,
     return nxt is None or _follows(result_seq[-1], nxt)
 
 
+_TOTALS_PREFIXES = ("итого", "всего", "в том числе")
+
+
+def _is_value_continuation(row: list[str], num_col: int, name_col: int, qty_cols: list[int]) -> bool:
+    """Строка-перенос с пустым наименованием: заполнены только свободные колонки.
+
+    В спецификациях «Поставщик» или «Примечание» бывают разбиты на две строки
+    таблицы при пустом наименовании (АГПП, поз. 4.31: «ООО «Пожарная» +
+    «Автоматика»»). Строка-итог («Итого: …») и строка из одних `- // -` переносом
+    не считаются: их текст к пункту не дописывается.
+    """
+    values = [
+        cell.strip()
+        for index, cell in enumerate(row)
+        if index not in (num_col, name_col) and index not in qty_cols and cell.strip()
+    ]
+    if not values or any(is_ditto(value) for value in values):
+        return False
+    return not any(value.casefold().startswith(_TOTALS_PREFIXES) for value in values)
+
+
 def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
     """Строка-перенос пункта (наименование, «Поставщик» и др.) склеивается с пунктом.
 
@@ -276,7 +297,11 @@ def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[
     следующий пронумерованный пункт продолжает нумерацию предыдущего (2.37 → 2.38).
     Текст свободных колонок дописывается к предыдущей строке через пробел, чтобы
     `- // -` (`expand_ditto`) получил уже полное значение. Раздел с номером
-    (`3. Кабели`) переносом не считается."""
+    (`3. Кабели`) переносом не считается.
+    Переносом считается и строка с пустым наименованием, где заполнены только
+    свободные колонки («Поставщик», «Примечание»): их текст дописывается к
+    предыдущему пункту (`_is_value_continuation`); строка-итог не склеивается.
+    """
     folded = [normalize_header(h).casefold() for h in headers]
     num_col = next((i for i, h in enumerate(folded) if h in _POSITION_HEADERS), None)
     name_col = next((i for i, h in enumerate(headers) if h.casefold().startswith("наименование")), None)
@@ -290,18 +315,20 @@ def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[
     result_seq: list[tuple[int, ...] | None] = []
     for i, row in enumerate(rows):
         row = list(row)
-        wrapped = (
-            name_col < len(row)
-            and bool(row[name_col].strip())
-            and not (num_col < len(row) and row[num_col].strip())
-            and not any(cell.strip() for k, cell in enumerate(row) if k in qty_cols)
-        )
-        if wrapped and result and result_seq[-1] is not None:
+        name = row[name_col].strip() if name_col < len(row) else ""
+        numbered = num_col < len(row) and bool(row[num_col].strip())
+        has_qty = any(cell.strip() for k, cell in enumerate(row) if k in qty_cols)
+        wrapped = bool(name) and not numbered and not has_qty
+        # Перенос может стоять и в свободной колонке при пустом наименовании.
+        fragment = (not numbered and not name and not has_qty
+                    and _is_value_continuation(row, num_col, name_col, qty_cols))
+        if (wrapped or fragment) and result and result_seq[-1] is not None:
             prev_row = result[-1]
             has_data = any(c.strip() for k, c in enumerate(prev_row) if k not in (num_col, name_col))
             nxt = next((s for s in seq[i + 1 :] if s is not None), None)
             if has_data and nxt is not None and _follows(result_seq[-1], nxt):
-                prev_row[name_col] = (prev_row[name_col].rstrip() + " " + row[name_col].strip()).strip()
+                if name:
+                    prev_row[name_col] = (prev_row[name_col].rstrip() + " " + name).strip()
                 for k, cell in enumerate(row):
                     if k in (num_col, name_col) or k >= len(prev_row) or not cell.strip():
                         continue

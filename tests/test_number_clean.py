@@ -276,3 +276,54 @@ def test_ditto_only_row_is_not_merged_with_item():
     out = merge_wrapped_names(SO_HEADERS, rows)
     assert len(out) == 4
 
+def test_note_only_totals_row_is_dropped():
+    """Строка-справка «Итого: …» (только примечание) в данные не попадает.
+
+    Спецификация АИИС ТУЭР (файл id 11122): последняя строка таблицы — четыре
+    абзаца «Итого: надземная часть кабель в трубе – 340м …» без номера,
+    наименования, типа и объёма. Пунктом она не является, а её числа ломали бы
+    сопоставление ВОР↔СО (`core.so_allocation`).
+    """
+    from core.parsers.header_profiles import drop_note_only_totals
+    rows = [
+        ['26', 'Кабель монтажный, 2х0,75', 'МКШнг(А)-HF 2x0,75', '', 'м', '290',
+         '100м- надземная часть'],
+        ['', '', '', '', '', '',
+         'Итого: надземная часть кабель в трубе – 340м; подземная часть – 100м'],
+    ]
+    out = drop_note_only_totals(SO_HEADERS, rows)
+    assert len(out) == 1
+    assert out[0][0] == '26'
+
+
+def test_totals_text_with_name_is_kept():
+    """«Итого» в примечании пункта с наименованием строку не убирает."""
+    from core.parsers.header_profiles import drop_note_only_totals
+    rows = [['7', 'Кабель', 'КВВГ', '', 'м', '10', 'Итого: 10м']]
+    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+
+
+def test_totals_text_with_quantity_is_kept():
+    """Строка с примечанием-итогом, но заполненным объёмом остаётся."""
+    from core.parsers.header_profiles import drop_note_only_totals
+    rows = [['', '', '', '', 'м', '340', 'Итого: 340м']]
+    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+
+
+def test_note_only_row_without_totals_prefix_is_kept():
+    """Без номера и наименования, но примечание не итог — строку разбирает склейка."""
+    from core.parsers.header_profiles import drop_note_only_totals
+    rows = [['', '', '', '', '', '', 'Надземная часть']]
+    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+
+
+def test_parse_table_drops_note_only_totals_row():
+    """Через конвейер `parse_table` строка-справка не доходит до данных."""
+    table = [SO_HEADERS] + [
+        ['26', 'Кабель монтажный, 2х0,75', 'МКШнг(А)-HF 2x0,75', '', 'м', '290', ''],
+        ['', '', '', '', '', '', 'Итого: надземная часть – 340м; подземная часть – 100м'],
+    ]
+    parsed = parse_table(table)
+    assert [row[0] for row in parsed.rows] == ['26']
+    assert parsed.rows[0][6] == ''
+

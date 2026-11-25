@@ -267,7 +267,12 @@ def _is_partial_continuation(row, result, result_seq, seq, i, num_col, name_col,
     return nxt is None or _follows(result_seq[-1], nxt)
 
 
-_TOTALS_PREFIXES = ("итого", "всего", "в том числе")
+_TOTALS_PREFIXES = ("итого", "всего", "общий итог", "в том числе")
+
+
+def _is_totals_text(value: str) -> bool:
+    """Текст примечания начинается с подписи итога («Итого: …», «Всего …»)."""
+    return value.casefold().lstrip(" .,;:-–—").startswith(_TOTALS_PREFIXES)
 
 
 def _is_value_continuation(row: list[str], num_col: int, name_col: int, qty_cols: list[int]) -> bool:
@@ -285,7 +290,33 @@ def _is_value_continuation(row: list[str], num_col: int, name_col: int, qty_cols
     ]
     if not values or any(is_ditto(value) for value in values):
         return False
-    return not any(value.casefold().startswith(_TOTALS_PREFIXES) for value in values)
+    return not any(_is_totals_text(value) for value in values)
+
+
+def drop_note_only_totals(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
+    """Строка-справка «Итого: …» под таблицей в данные не попадает.
+
+    У неё заполнено только «Примечание»: нет номера, наименования, типа, кода,
+    поставщика, единицы и объёма. Это итоговая справка (метраж кабеля по частям
+    в конце спецификации), а не пункт: в отчёте она давала бы строку с пустым
+    наименованием и пустым `КлючСО`, а её числа ломали бы сопоставление ВОР↔СО
+    (`core.so_allocation`: слова с цифрами из примечания обязаны быть в ВОР).
+    Строка с наименованием, объёмом или другой заполненной колонкой остаётся.
+    """
+    folded = [normalize_header(h).casefold() for h in headers]
+    note_col = next((i for i, h in enumerate(folded) if h.startswith("примеч")), None)
+    num_col = next((i for i, h in enumerate(folded) if h in _POSITION_HEADERS), None)
+    name_col = next((i for i, h in enumerate(headers) if h.casefold().startswith("наименование")), None)
+    if note_col is None or num_col is None or name_col is None or num_col == name_col:
+        return rows
+    kept: list[list[str]] = []
+    for row in rows:
+        note = row[note_col].strip() if note_col < len(row) else ""
+        others = any(cell.strip() for index, cell in enumerate(row) if index != note_col)
+        if note and not others and _is_totals_text(note):
+            continue
+        kept.append(row)
+    return kept
 
 
 def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
@@ -448,6 +479,7 @@ def parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> Pa
     if not parsed.hierarchical:
         parsed.rows = fill_repeated_numbers(parsed.headers, parsed.rows)
         parsed.rows, conflicts = move_name_numbers(parsed.headers, parsed.rows)
+        parsed.rows = drop_note_only_totals(parsed.headers, parsed.rows)
         parsed.rows = merge_wrapped_names(parsed.headers, parsed.rows)
     parsed.rows = expand_ditto(parsed.headers, parsed.rows)
     found = suspect_row_numbers(parsed.headers, parsed.rows)

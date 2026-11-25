@@ -167,16 +167,31 @@ def suspect_row_numbers(headers: list[str], rows: list[list[str]]) -> list[str]:
 
 _NUMBER_TOKEN_RE = re.compile(r"\d[\d.]*")
 _POSITION_HEADERS = {"nпп", "пп", "n", "поз"}
+# Значение в колонке номера, которое пунктом не является: буквы в слове
+# («УПСД ЭЭ (ЕДЦМ)», «2ЩАВ-2») — это обозначение изделия, оно уходит в примечание.
+# Пункт — цифры с точками или одна буква/литера («а)», «a)»), скобки допустимы.
+_POSITION_VALUE_RE = re.compile(r"[\d.\s]+|[A-Za-zА-Яа-я]")
+# Номер, слипшийся с текстом: «1.Щит …» (в документе «1.Щит диспетчеризации»).
+# Разделителем считается точка перед буквой; «1.5м кабель» номером не становится —
+# после цифр идёт буква без разделителя.
+_GLUED_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)\.([^\d\s.].*)$")
 
 
 def _split_name_number(name: str) -> tuple[str, str] | None:
     """«1. 2. Кабель» → («1.2», «Кабель»); первое слово не номер → None.
 
     Номер — слово из цифр и точек. Если слово кончается точкой, а следующее тоже
-    номер (`1. 2.`), они склеиваются."""
+    номер (`1. 2.`), они склеиваются. Номер, слипшийся с наименованием
+    (`1.Щит диспетчеризации`), отделяется по точке (`_GLUED_NUMBER_RE`).
+    """
     words = name.split()
-    if not words or not _NUMBER_TOKEN_RE.fullmatch(words[0]):
+    if not words:
         return None
+    glued = _GLUED_NUMBER_RE.match(name.strip())
+    if not _NUMBER_TOKEN_RE.fullmatch(words[0]):
+        if glued is None:
+            return None
+        return glued.group(1), glued.group(2).strip()
     number, used = words[0], 1
     while used < len(words) and number.endswith(".") and _NUMBER_TOKEN_RE.fullmatch(words[used]):
         number += words[used]
@@ -293,30 +308,68 @@ def _is_value_continuation(row: list[str], num_col: int, name_col: int, qty_cols
     return not any(_is_totals_text(value) for value in values)
 
 
-def drop_note_only_totals(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
-    """Строка-справка «Итого: …» под таблицей в данные не попадает.
+def drop_itemless_rows(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
+    """Строка без наименования и без данных — не пункт, в данные не попадает.
 
-    У неё заполнено только «Примечание»: нет номера, наименования, типа, кода,
-    поставщика, единицы и объёма. Это итоговая справка (метраж кабеля по частям
-    в конце спецификации), а не пункт: в отчёте она давала бы строку с пустым
-    наименованием и пустым `КлючСО`, а её числа ломали бы сопоставление ВОР↔СО
-    (`core.so_allocation`: слова с цифрами из примечания обязаны быть в ВОР).
-    Строка с наименованием, объёмом или другой заполненной колонкой остаётся.
+    У такой строки пусто всё, кроме номера и примечания: это итоговая справка под
+    таблицей («Итого: надземная часть … 340м», id 11122) или пустой пункт, к
+    которому относится только объединённая ячейка примечания. В отчёте она давала
+    бы строку с пустым наименованием и пустым `КлючСО`, а числа из примечания
+    ломали бы сопоставление ВОР↔СО (`core.so_allocation`: слова с цифрами из
+    примечания обязаны быть в ВОР). Строка с типом, кодом, поставщиком, единицей,
+    объёмом или массой остаётся, как и полностью пустая строка (их число не
+    меняется, иначе сдвинулись бы номера строк в `ИдСтроки`).
     """
     folded = [normalize_header(h).casefold() for h in headers]
+    name_col = next((i for i, h in enumerate(headers) if h.casefold().startswith("наименование")), None)
     note_col = next((i for i, h in enumerate(folded) if h.startswith("примеч")), None)
     num_col = next((i for i, h in enumerate(folded) if h in _POSITION_HEADERS), None)
-    name_col = next((i for i, h in enumerate(headers) if h.casefold().startswith("наименование")), None)
-    if note_col is None or num_col is None or name_col is None or num_col == name_col:
+    if name_col is None or num_col == name_col:
         return rows
+    service = {name_col, num_col, note_col}
+    marked = [index for index in (num_col, note_col) if index is not None]
     kept: list[list[str]] = []
     for row in rows:
-        note = row[note_col].strip() if note_col < len(row) else ""
-        others = any(cell.strip() for index, cell in enumerate(row) if index != note_col)
-        if note and not others and _is_totals_text(note):
+        name = row[name_col].strip() if name_col < len(row) else ""
+        data = any(cell.strip() for index, cell in enumerate(row) if index not in service)
+        note_or_number = any(index < len(row) and row[index].strip() for index in marked)
+        if not name and not data and note_or_number:
             continue
         kept.append(row)
     return kept
+
+
+def move_position_text(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
+    """Обозначение, стоящее в колонке номера, уходит в «Примечание» через `|`.
+
+    В спецификациях щитов в «Поз.» пишут обозначение изделия
+    («УПСД ЭЭ (ЕДЦМ)», «2ЩАВ-2»), а номер пункта — в начале наименования
+    («1. Шкаф УПСД ЭЭ (ЕДЦМ) в составе:»). Пункт — цифры с точками или одна
+    буква/литера («а)»), поэтому обозначение переносится в примечание
+    («Надземная часть | УПСД ЭЭ (ЕДЦМ)»), а колонка номера освобождается:
+    `move_name_numbers` поднимает номер из наименования, и комплект
+    («… в составе:») получает номер — пункты ниже собираются под ним. Без
+    переноса такие значения попадали в «Ошибки» (`number_issues`) и номер
+    пункта терялся.
+    """
+    folded = [normalize_header(h).casefold() for h in headers]
+    num_col = next((i for i, h in enumerate(folded) if h in _POSITION_HEADERS), None)
+    note_col = next((i for i, h in enumerate(folded) if h.startswith("примеч")), None)
+    if num_col is None or note_col is None or num_col == note_col:
+        return rows
+    result: list[list[str]] = []
+    for row in rows:
+        value = row[num_col].strip() if num_col < len(row) else ""
+        plain = re.sub(r"[()]", "", value).strip()
+        if not plain or _POSITION_VALUE_RE.fullmatch(plain) or note_col >= len(row):
+            result.append(row)
+            continue
+        moved = list(row)
+        note = moved[note_col].strip()
+        moved[note_col] = f"{note} | {value}".strip(" |") if note else value
+        moved[num_col] = ""
+        result.append(moved)
+    return result
 
 
 def merge_wrapped_names(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
@@ -478,8 +531,11 @@ def parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> Pa
     conflicts: list[str] = []
     if not parsed.hierarchical:
         parsed.rows = fill_repeated_numbers(parsed.headers, parsed.rows)
+        parsed.rows = move_position_text(parsed.headers, parsed.rows)
         parsed.rows, conflicts = move_name_numbers(parsed.headers, parsed.rows)
-        parsed.rows = drop_note_only_totals(parsed.headers, parsed.rows)
+        # Строки без пункта отбрасываются, когда номер уже вынут из наименования:
+        # у пустых пунктов «2.»/«4.» номер стоит в начале наименования.
+        parsed.rows = drop_itemless_rows(parsed.headers, parsed.rows)
         parsed.rows = merge_wrapped_names(parsed.headers, parsed.rows)
     parsed.rows = expand_ditto(parsed.headers, parsed.rows)
     found = suspect_row_numbers(parsed.headers, parsed.rows)

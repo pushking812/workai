@@ -276,7 +276,7 @@ def test_ditto_only_row_is_not_merged_with_item():
     out = merge_wrapped_names(SO_HEADERS, rows)
     assert len(out) == 4
 
-def test_note_only_totals_row_is_dropped():
+def test_itemless_totals_row_is_dropped():
     """Строка-справка «Итого: …» (только примечание) в данные не попадает.
 
     Спецификация АИИС ТУЭР (файл id 11122): последняя строка таблицы — четыре
@@ -284,46 +284,128 @@ def test_note_only_totals_row_is_dropped():
     наименования, типа и объёма. Пунктом она не является, а её числа ломали бы
     сопоставление ВОР↔СО (`core.so_allocation`).
     """
-    from core.parsers.header_profiles import drop_note_only_totals
+    from core.parsers.header_profiles import drop_itemless_rows
     rows = [
         ['26', 'Кабель монтажный, 2х0,75', 'МКШнг(А)-HF 2x0,75', '', 'м', '290',
          '100м- надземная часть'],
         ['', '', '', '', '', '',
          'Итого: надземная часть кабель в трубе – 340м; подземная часть – 100м'],
     ]
-    out = drop_note_only_totals(SO_HEADERS, rows)
+    out = drop_itemless_rows(SO_HEADERS, rows)
     assert len(out) == 1
     assert out[0][0] == '26'
 
 
-def test_totals_text_with_name_is_kept():
+def test_itemless_row_with_number_is_dropped():
+    """Пустой пункт с одним примечанием (объединённая ячейка) тоже не данные.
+
+    id 11122, пункты «2.» и «4.»: номер есть, наименования и прочих данных нет.
+    """
+    from core.parsers.header_profiles import drop_itemless_rows
+    rows = [
+        ['3', 'SFP модуль', 'GLC-LH-SM', '', 'шт.', '2', 'Надземная часть'],
+        ['4', '', '', '', '', '', 'Надземная часть'],
+        ['5', 'Оптический кросс', 'W-502-LC-4SM', '', 'шт.', '1', 'Надземная часть'],
+    ]
+    out = drop_itemless_rows(SO_HEADERS, rows)
+    assert [row[0] for row in out] == ['3', '5']
+
+
+def test_row_with_name_and_totals_note_is_kept():
     """«Итого» в примечании пункта с наименованием строку не убирает."""
-    from core.parsers.header_profiles import drop_note_only_totals
+    from core.parsers.header_profiles import drop_itemless_rows
     rows = [['7', 'Кабель', 'КВВГ', '', 'м', '10', 'Итого: 10м']]
-    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+    assert drop_itemless_rows(SO_HEADERS, rows) == rows
 
 
-def test_totals_text_with_quantity_is_kept():
-    """Строка с примечанием-итогом, но заполненным объёмом остаётся."""
-    from core.parsers.header_profiles import drop_note_only_totals
+def test_row_with_quantity_and_totals_note_is_kept():
+    """Строка без наименования, но с объёмом — данные, остаётся."""
+    from core.parsers.header_profiles import drop_itemless_rows
     rows = [['', '', '', '', 'м', '340', 'Итого: 340м']]
-    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+    assert drop_itemless_rows(SO_HEADERS, rows) == rows
 
 
-def test_note_only_row_without_totals_prefix_is_kept():
-    """Без номера и наименования, но примечание не итог — строку разбирает склейка."""
-    from core.parsers.header_profiles import drop_note_only_totals
+def test_itemless_row_without_totals_prefix_is_dropped():
+    """Подпись итога не важна: строка без наименования и данных не пункт."""
+    from core.parsers.header_profiles import drop_itemless_rows
     rows = [['', '', '', '', '', '', 'Надземная часть']]
-    assert drop_note_only_totals(SO_HEADERS, rows) == rows
+    assert drop_itemless_rows(SO_HEADERS, rows) == []
 
 
-def test_parse_table_drops_note_only_totals_row():
-    """Через конвейер `parse_table` строка-справка не доходит до данных."""
+def test_fully_empty_row_is_kept():
+    """Полностью пустая строка остаётся: иначе сдвинулись бы номера строк."""
+    from core.parsers.header_profiles import drop_itemless_rows
+    rows = [['', '', '', '', '', '', '']]
+    assert drop_itemless_rows(SO_HEADERS, rows) == rows
+
+
+def test_position_with_bracket_is_kept():
+    """Номера вида «1)» — это пункт, а не обозначение: остаются в «Поз.»."""
+    from core.parsers.header_profiles import move_position_text
+    rows = [
+        ['1)', 'Проволочный металлический лоток', 'FC5050', 'ДКС', 'шт.', '10', 'ПЧ-2 шт.'],
+        ['(2)', 'Лоток', '', '', 'шт.', '4', ''],
+        ['1) 1)', 'Лоток с двойной нумерацией', '', '', 'шт.', '2', ''],
+    ]
+    out = move_position_text(SO_HEADERS, rows)
+    assert out == rows
+
+
+def test_letter_position_is_kept():
+    """Литерная нумерация («а)», «a)») — это пункт, а не обозначение."""
+    from core.parsers.header_profiles import move_position_text
+    rows = [
+        ['а)', 'Лоток', '', '', 'шт.', '2', ''],
+        ['a)', 'Крышка лотка', '', '', 'шт.', '2', ''],
+    ]
+    assert move_position_text(SO_HEADERS, rows) == rows
+
+
+def test_position_text_moves_to_note():
+    """Обозначение в «Поз.» («УПСД ЭЭ (ЕДЦМ)») уходит в примечание через `|`."""
+    from core.parsers.header_profiles import move_position_text
+    rows = [
+        ['УПСД ЭЭ (ЕДЦМ)', '1. Шкаф УПСД ЭЭ (ЕДЦМ) в составе:', '', '', '', '', 'Надземная часть'],
+        ['ШСИ-НЭР', '10. Шкаф ШСИ-НЭР в составе:', '', '', '', '', ''],
+        ['2ЩАВ-2', '27. Щит автоматики вентиляции', '', '', 'шт.', '1', ''],
+        ['1.1', 'Компактный распределительный шкаф', '', '', 'шт.', '1', ''],
+    ]
+    out = move_position_text(SO_HEADERS, rows)
+    assert out[0][0] == '' and out[0][6] == 'Надземная часть | УПСД ЭЭ (ЕДЦМ)'
+    assert out[1][0] == '' and out[1][6] == 'ШСИ-НЭР'
+    assert out[2][0] == '' and out[2][6] == '2ЩАВ-2'
+    assert out[3][0] == '1.1' and out[3][6] == ''
+
+
+def test_glued_number_without_space_is_split():
+    """«1.Щит диспетчеризации» → номер «1», а «1.5м кабель» номером не считается."""
+    from core.parsers.header_profiles import _split_name_number
+    assert _split_name_number('1.Щит диспетчеризации СУДИО ЕДЦМ в составе:') == (
+        '1', 'Щит диспетчеризации СУДИО ЕДЦМ в составе:')
+    assert _split_name_number('58.3.Щит автоматики') == ('58.3', 'Щит автоматики')
+    assert _split_name_number('1.5м кабель') is None
+
+
+def test_parse_table_drops_itemless_rows_and_moves_position_text():
+    """Через конвейер `parse_table`: справка уходит, обозначение уезжает в примечание.
+
+    Таблица повторяет начало спецификации АИИС ТУЭР: шапка, пустая строка,
+    раздел «Оборудование», комплект с обозначением в «Поз.» и пункты `1.1`…
+    """
     table = [SO_HEADERS] + [
-        ['26', 'Кабель монтажный, 2х0,75', 'МКШнг(А)-HF 2x0,75', '', 'м', '290', ''],
-        ['', '', '', '', '', '', 'Итого: надземная часть – 340м; подземная часть – 100м'],
+        ['', '', '', '', '', '', ''],
+        ['', 'Оборудование', '', '', '', '', ''],
+        ['УПСД ЭЭ (ЕДЦМ)', '1. Шкаф УПСД ЭЭ (ЕДЦМ) в составе:', '', '', '', '', 'Надземная часть'],
+        ['', '1.1 Компактный распределительный шкаф', 'WME-060604', 'CONTEG', 'шт.', '1', ''],
+        ['', '1.2 Настенное крепление для шкафов', 'ID-W-WB', '- // -', 'упак.', '1', ''],
+        ['', '1.3 Провода заземления М6, М8', 'ID-W-EW68', '- // -', 'упак.', '1', ''],
+        ['', '', '', '', '', '',
+         'Итого: надземная часть – 340м; подземная часть – 100м'],
     ]
     parsed = parse_table(table)
-    assert [row[0] for row in parsed.rows] == ['26']
-    assert parsed.rows[0][6] == ''
+    # Пустая строка и раздел «Оборудование» остаются, справка «Итого» уходит.
+    assert [row[0] for row in parsed.rows] == ['', '', '1', '1.1', '1.2', '1.3']
+    assert parsed.rows[2][1] == 'Шкаф УПСД ЭЭ (ЕДЦМ) в составе:'
+    assert parsed.rows[2][6] == 'Надземная часть | УПСД ЭЭ (ЕДЦМ)'
+    assert not any('Итого' in cell for row in parsed.rows for cell in row)
 

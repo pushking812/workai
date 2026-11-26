@@ -113,8 +113,44 @@ def reference_rows(path: str) -> list[tuple[str, str, str]]:
 
 
 def length_sum(rows: list[tuple[str, str, str]]) -> float:
-    """Сумма длин строк: числа с запятой и пробелами разбирает `pivot.as_number`."""
-    return round(sum(pivot.as_number(row[2]) or 0.0 for row in rows), 3)
+    """Сумма длин строк: числа с запятой разбирает `pivot.as_length_number`.
+
+    Склеенная ячейка (`'87 130 84'`) числом не считается — это ловит проверка
+    `raw_length_sum`, а не тихая сумма в миллионы метров.
+    """
+    return round(sum(pivot.as_length_number(row[2]) or 0.0 for row in rows), 3)
+
+
+def raw_length_sum(path: str) -> float:
+    """Сумма чисел в ячейках длины «по проекту» прямо по строкам ячеек документа.
+
+    Проверка не зависит от разбора строк (`parse_table`, `cable_positions`):
+    если ячейка склеена из нескольких позиций, здесь всё равно видно сумму
+    (`87 + 130 + 84`), и расхождение с книгой ловится.
+    """
+    from core.parsers.cable_positions import cable_roles
+    from core.parsers.docx_parser import extract_tables_with_lines
+    from core.parsers.header_profiles import join_levels, scan_headers
+
+    source = read_doc_stamp_source(path, CONVERTED_DIR)
+    with numbering_fixed(source) as readable:
+        tables, lines = extract_tables_with_lines(readable)
+    total = 0.0
+    index: int | None = None
+    for table, table_lines in zip(tables, lines):
+        scan = scan_headers(table)
+        headers = [join_levels(scan, position) for position in range(scan.width)]
+        # Таблица-продолжение журнала приходит без шапки: колонку берём из
+        # предыдущей таблицы с шапкой (как `_expand_positions` при разборе).
+        own = cable_roles(headers).get("ДлинаМ")
+        if own is not None:
+            index = own
+        if index is None:
+            continue
+        for row in table_lines[scan.data_start:]:
+            cell = row[index] if index < len(row) else []
+            total += sum(pivot.as_length_number(part) or 0.0 for part in cell)
+    return round(total, 3)
 
 
 def unresolved(connection, file_id: int) -> list[str]:
@@ -150,6 +186,9 @@ def compare(connection, file_id: int, path: str) -> dict:
                 break
     if length_sum(actual) != length_sum(expected):
         problems.append(("сумма длины", length_sum(expected), length_sum(actual)))
+    raw = raw_length_sum(path)
+    if round(length_sum(actual), 3) != raw:
+        problems.append(("сумма длин по документу", raw, length_sum(actual)))
     for header in unresolved(connection, file_id):
         problems.append(("заголовок без роли", "", header))
     return {"expected": expected, "actual": actual, "problems": problems}

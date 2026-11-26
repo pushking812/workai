@@ -26,6 +26,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from core.parsers.cells import is_ditto
 from core.parsers.docx_parser import LEVEL_SEPARATOR, HeaderScan, join_levels, scan_headers
 from core.transformer.schema_analyzer import normalize_header
 
@@ -61,6 +62,9 @@ class ParsedTable:
     keep: list[int] = field(default_factory=list)
     # Подозрительные значения `№ п/п` (скобки и т.п.): признак сбоя разбора.
     number_issues: list[str] = field(default_factory=list)
+    # Строки с несколькими позициями кабеля, которые не удалось разбить
+    # (причина рядом): попадают в `meta_json` документа и на лист `Ошибки`.
+    position_splits: list[str] = field(default_factory=list)
 
 
 # «Кол-во (стадия П) ЕСТ-ПМ-80825-1-ИОС2.2.ВОР»: имя, стадия, шифр документа.
@@ -489,14 +493,6 @@ def fill_repeated_numbers(headers: list[str], rows: list[list[str]]) -> list[lis
     return result
 
 
-_DITTO_RE = re.compile(r"""^[-–—]\s*(?://|"|''|〃)\s*[-–—]$|^〃$""")
-
-
-def is_ditto(value: str) -> bool:
-    """`- // -`, `-//-`, `- " -`: «как в предыдущей строке»."""
-    return bool(_DITTO_RE.match((value or "").strip()))
-
-
 def expand_ditto(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
     """`- // -` заменяется ближайшим выше непустым значением той же колонки (если в
     предыдущей строке пусто — берётся первое непустое выше; цепочка разворачивается
@@ -525,9 +521,14 @@ def expand_ditto(headers: list[str], rows: list[list[str]]) -> list[list[str]]:
     return result
 
 
-def parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> ParsedTable:
-    """См. `_parse_table`; дополнительно заполняет `number_issues`."""
-    parsed = _parse_table(table, like)
+def parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
+                cell_lines: list[list[list[str]]] | None = None) -> ParsedTable:
+    """См. `_parse_table`; дополнительно заполняет `number_issues`.
+
+    `cell_lines` — те же строки ячеек по абзацам (`extract_tables_with_lines`):
+    по ним строки с несколькими позициями кабеля раскладываются на позиции.
+    """
+    parsed = _parse_table(table, like, cell_lines)
     conflicts: list[str] = []
     if not parsed.hierarchical:
         parsed.rows = fill_repeated_numbers(parsed.headers, parsed.rows)
@@ -543,11 +544,34 @@ def parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> Pa
     return parsed
 
 
-def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> ParsedTable:
+def _expand_positions(headers: list[str], table: list[list[str]],
+                      cell_lines: list[list[list[str]]], data_start: int,
+                      like: "ParsedTable | None") -> tuple[list[list[str]], list[str]]:
+    """Строки с несколькими позициями кабеля — по позициям (`cable_positions`).
+
+    Роли колонок берутся из собственной шапки, у таблицы-продолжения — из шапки
+    первой таблицы документа (`like.all_headers`). Если шапки нет ни там, ни
+    там, таблица возвращается как есть.
+    """
+    from core.parsers import cable_positions
+
+    role_headers = list(headers)
+    if any(index is None for index in cable_positions.cable_roles(headers).values()):
+        if like is None or not like.all_headers:
+            return table, []
+        role_headers = list(like.all_headers)
+    return cable_positions.expand_positions(table, cell_lines, role_headers, data_start)
+
+
+def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
+                 cell_lines: list[list[list[str]]] | None = None) -> ParsedTable:
     """Шапка, профиль и строки данных без лишних колонок.
 
     `like` — первая таблица документа с шапкой. Продолжение без шапки той же
     ширины получает её шапку и те же колонки, а не режет колонки по своим данным.
+
+    `cell_lines` — разбивка ячеек на абзацы для строк с несколькими позициями
+    кабеля: она делается до всех правок строк, чтобы длина не осталась склеенной.
 
     Плоские таблицы (ВОР) возвращаются как есть: `generic`, строки от
     `data_start`. Для иерархических шапок выбрасываются пустые колонки-артефакты
@@ -556,6 +580,9 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> P
     scan: HeaderScan = scan_headers(table)
     headers = [join_levels(scan, index) for index in range(scan.width)]
     profile = detect_header_profile(headers, scan.hierarchical)
+    notes: list[str] = []
+    if cell_lines is not None and len(cell_lines) == len(table):
+        table, notes = _expand_positions(headers, table, cell_lines, scan.data_start, like)
     data = table[scan.data_start :]
     if not scan.hierarchical:
         stage_codes: dict[str, str] = {}
@@ -594,6 +621,7 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> P
                 stage_codes={},
                 all_headers=list(like.all_headers),
                 keep=keep,
+                position_splits=notes,
             )
         empty = [
             index
@@ -612,6 +640,7 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> P
             stage_codes=stage_codes,
             all_headers=list(headers),
             keep=keep,
+            position_splits=notes,
         )
 
     width = scan.width
@@ -644,4 +673,5 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None) -> P
         profile,
         True,
         [(headers[index] or "(без названия)", reason) for index, reason in sorted(drop.items())],
+        position_splits=notes,
     )

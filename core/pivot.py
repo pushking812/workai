@@ -29,7 +29,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Iterable, Mapping, Sequence
 
-from core import workbook
+from core import numbers, workbook
 
 SHEET = "Сводная"
 HEADERS = ("Названия строк", "СуммаВОР", "СуммаСО", "СтатусСвязи", "СправочноСО")
@@ -70,16 +70,22 @@ for _name, _plan in NUMBER_STYLES.items():
 
 def as_number(value: Any) -> float | None:
     """Число из значения ссылки: пусто, число или текст с пробелами и запятой."""
-    if value is None or value == "":
-        return None
-    if isinstance(value, bool):
-        return float(value)
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).replace("\xa0", "").replace(" ", "").replace(",", "."))
-    except ValueError:
-        return None
+    return numbers.as_number(value)
+
+
+# Длина — одно число без пробелов: `'1 234 567'` в журнале означает склейку
+# нескольких значений (`as_number` снял бы пробелы и получил миллионы метров).
+LENGTH_TEXT_RE = numbers.LENGTH_TEXT_RE
+
+
+def as_length_number(value: Any) -> float | None:
+    """Число длины: одно числовое значение (`'87'`, `'0,5'`, `'1979'`).
+
+    Правило живёт в `core.numbers` (им пользуется и разбор журнала), здесь —
+    переэкспорт для отчётов: `as_number` снял бы пробелы и прочитал склейку
+    `'87 130 84'` как 8 713 084 м.
+    """
+    return numbers.as_length_number(value)
 
 
 def as_date(value: Any) -> dt.date | None:

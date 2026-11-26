@@ -31,19 +31,20 @@ HTML_LINK_RE = re.compile(r"""<a\s[^<>]*>(.*?)</a\s*>""", re.IGNORECASE | re.DOT
 HTML_LINK_TAG_RE = re.compile(r"""</?a(?:\s[^<>]*)?/?>""", re.IGNORECASE)
 
 
-def clean_cell_text(cell: Any) -> str:
-    """Рекурсивно склеивает куски ячейки в одну строку без переносов и табуляций.
-
-    Разметка, которую добавляет docx2python (гиперссылки `<a href="…">`),
-    снимается: в ячейке остаётся только текст ссылки.
-    """
+def _flatten_parts(cell: Any) -> list[str]:
+    """Листья ячейки docx2python как строки (абзац может быть вложен глубже)."""
     if cell is None:
-        return ""
+        return []
     if isinstance(cell, (list, tuple)):
-        parts = [clean_cell_text(item) for item in cell]
-        text = " ".join(part for part in parts if part)
-    else:
-        text = str(cell)
+        parts: list[str] = []
+        for item in cell:
+            parts.extend(_flatten_parts(item))
+        return parts
+    return [str(cell)]
+
+
+def _clean_line(text: str) -> str:
+    """Одна строка ячейки без разметки, переносов и лишних пробелов."""
     text = MEDIA_RE.sub("", text)
     text = LIST_MARKER_RE.sub("", text)
     text = HTML_LINK_RE.sub(r"\1", text)
@@ -54,24 +55,66 @@ def clean_cell_text(cell: Any) -> str:
     return text.strip()
 
 
-def extract_tables_from_docx(file_path: str) -> list[list[list[str]]]:
-    """Возвращает все таблицы документа: [Таблица][Строка][Ячейка]."""
+def cell_parts(cell: Any) -> list[str]:
+    """Куски текста ячейки: абзацы и строки внутри абзаца, почищенные поштучно.
+
+    Разметка, которую добавляет docx2python (гиперссылки `<a href="…">`),
+    снимается: в ячейке остаётся только текст ссылки. Разбивка на строки нужна
+    там, где одна ячейка содержит несколько значений (несколько позиций кабеля
+    в строке журнала): `'87'`, `'130'`, `'84'`. Ручной перенос в Word
+    (`<w:br/>`) приходит внутри абзаца через `\\n` и тоже делит значение.
+    """
+    parts: list[str] = []
+    for piece in _flatten_parts(cell):
+        for line in piece.split("\n"):
+            cleaned = _clean_line(line)
+            if cleaned:
+                parts.append(cleaned)
+    return parts
+
+
+def clean_cell_text(cell: Any) -> str:
+    """Склеивает куски ячейки в одну строку без переносов и табуляций."""
+    return " ".join(cell_parts(cell))
+
+
+def _read_tables(file_path: str) -> list[list[list[list[str]]]]:
+    """Таблицы документа кусками ячеек: [Таблица][Строка][Ячейка][Абзац]."""
     document = docx2python(file_path)
     try:
-        tables: list[list[list[str]]] = []
+        tables: list[list[list[list[str]]]] = []
         # body: [таблица][строка][ячейка][абзац]; абзацы вне таблиц — это
         # «таблицы» 1x1, их отбрасывает _looks_like_table.
         for table in _as_list(document.body):
             if not _looks_like_table(table):
                 continue
-            rows = [[clean_cell_text(cell) for cell in row] for row in table]
-            if any(any(cell for cell in row) for row in rows):
+            rows = [[cell_parts(cell) for cell in row] for row in table]
+            if any(any(parts for parts in row) for row in rows):
                 tables.append(rows)
         return tables
     finally:
         close = getattr(document, "close", None)
         if callable(close):
             close()
+
+
+def extract_tables_with_lines(
+    file_path: str,
+) -> tuple[list[list[list[str]]], list[list[list[list[str]]]]]:
+    """Таблицы документа: склеенный текст ячеек и их разбивка на строки.
+
+    Первый элемент — прежний вид `[Таблица][Строка][Ячейка]` (текст через
+    пробел), второй — `[Таблица][Строка][Ячейка][Абзац]` для тех мест, где
+    важно, что ячейка набрана в несколько строк (`core.parsers.cable_positions`).
+    """
+    parts = _read_tables(file_path)
+    tables = [[[" ".join(cell) for cell in row] for row in table] for table in parts]
+    return tables, parts
+
+
+def extract_tables_from_docx(file_path: str) -> list[list[list[str]]]:
+    """Возвращает все таблицы документа: [Таблица][Строка][Ячейка]."""
+    return extract_tables_with_lines(file_path)[0]
 
 
 def _as_list(value: Any) -> list:

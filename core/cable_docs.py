@@ -1,14 +1,16 @@
 """Чтение КЖ и СО из docx в строки для core/cable_link.py (без БД и Excel)."""
-from core.parsers.docx_parser import extract_tables_from_docx
+from core.parsers.cable_positions import cable_roles, column
+from core.parsers.docx_parser import extract_tables_with_lines
 from core.parsers.header_profiles import parse_table
 
 
-def _col(headers, suffix, prefer="ПоПроекту|"):
-    # «ПоПроекту|Марка» и «КабельПровод|ПоПроекту|Марка»; колонки проходов через трубу и «Проложен» не берём.
-    found = [i for i, h in enumerate(headers) if h == prefer + suffix or h.endswith("|" + prefer + suffix)] or \
-            [i for i, h in enumerate(headers)
-             if (h.endswith("|" + suffix) or h == suffix) and "ПроходЧерез" not in h and "Проложен" not in h]
-    return found[0] if found else None
+def _col(headers, suffix):
+    """Индекс колонки по хвосту имени: правило общее с разбором (`cable_positions`).
+
+    «ПоПроекту|Марка» и «КабельПровод|ПоПроекту|Марка»; колонки проходов через
+    трубу и «Проложен» не берутся.
+    """
+    return column(headers, suffix)
 
 
 def project_code(doc_code):
@@ -18,15 +20,21 @@ def project_code(doc_code):
 
 def read_kzh(path, with_code=True):
     """Строки КЖ {"Марка", "Сечение", "Длина", "Шифр"} из всех таблиц с колонками марки, сечения и длины «по проекту».
-    Шифр - шифр системы из штампа (как ШифрПроекта в СО); пустой, если штамп не прочитан."""
+    Шифр - шифр системы из штампа (как ШифрПроекта в СО); пустой, если штамп не прочитан.
+
+    Разбор идёт тем же путём, что сохранение документа (`extract_tables_with_lines`
+    + `parse_table(cell_lines=…)`), поэтому строка с несколькими позициями кабеля
+    раскладывается на позиции и здесь — эталон стенда не расходится с данными."""
     code = ""
     if with_code:
         from core.parsers.stamp_parser import parse_stamp
         code = project_code(parse_stamp(path).get("doc_code"))
     out = []
-    for table in extract_tables_from_docx(path):
-        pt = parse_table(table)
-        im, isec, il = (_col(pt.headers, s) for s in ("Марка", "КолЧислоИСечЖил", "ДлинаМ"))
+    tables, lines = extract_tables_with_lines(path)
+    for number, table in enumerate(tables):
+        pt = parse_table(table, cell_lines=lines[number] if number < len(lines) else None)
+        roles = cable_roles(pt.headers)
+        im, isec, il = (roles.get(name) for name in ("Марка", "КолЧислоИСечЖил", "ДлинаМ"))
         if None in (im, isec, il):
             continue
         for r in pt.rows:
@@ -61,7 +69,8 @@ def read_so_book(path, sheet="ФайлBinary"):
 def read_so(path):
     """Строки СО {"Наименование", "Тип", "Ед", "Кол"}."""
     out = []
-    for table in extract_tables_from_docx(path):
+    tables, _lines = extract_tables_with_lines(path)
+    for table in tables:
         pt = parse_table(table)
         # Шапки разных СО: «Ед. изме- ре- ния», «Коли- чест- во» - склеиваем переносы.
         h = [x.lower().replace("- ", "").replace(" ", "") for x in pt.headers]

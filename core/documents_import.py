@@ -1,10 +1,13 @@
 """Разбор docx и сохранение данных документа в БД (этап 2 переработки).
 
-Документ разбирается тем же парсером, что и раньше (`extract_tables_from_docx`
-+ `parse_table`), но результат пишется в `document_tables` / `document_rows`:
+Документ разбирается тем же парсером, что и раньше
+(`extract_tables_with_lines` + `parse_table`), но результат пишется в
+`document_tables` / `document_rows`:
 сохраняются и строки «как в документе» (с пустыми), и значения по
 каноническим ролям. Несопоставленные заголовки не блокируют сохранение —
 они попадают в `meta_json.mapping_unresolved` и на лист `Ошибки` отчёта.
+Туда же уходят строки журнала с несколькими позициями кабеля, которые не
+удалось разбить (`meta_json.position_splits`).
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from typing import Any
 
 from core import database, documents_store
 from core.doc_converter import read_doc_stamp_source
-from core.parsers.docx_parser import extract_tables_from_docx
+from core.parsers.docx_parser import extract_tables_with_lines
 from core.parsers.header_profiles import ParsedTable, parse_table
 from core.parsers.numbering_fix import numbering_fixed
 from core.transformer.fuzzy_matcher import find_best_match
@@ -95,6 +98,8 @@ def table_payload(
         "stage_codes": parsed.stage_codes or None,
         # Что парсер отбросил и почему — нужно для явного показа в окне и отчёте.
         "dropped": [{"header": name, "reason": reason} for name, reason in parsed.dropped or []],
+        # Строки с несколькими позициями кабеля, которые разбить не удалось.
+        "position_splits": list(parsed.position_splits or []),
         "rows": rows,
     }
     return payload, unresolved
@@ -113,7 +118,7 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
         # `.doc` сначала конвертируется в `.docx` (кэш в `data/converted`).
         source = read_doc_stamp_source(path, CONVERTED_DIR) if path else path
         with numbering_fixed(source) as readable_path:
-            tables = extract_tables_from_docx(readable_path)
+            tables, lines = extract_tables_with_lines(readable_path)
     except Exception as exc:  # noqa: BLE001 — сообщение уходит в error_message
         return {"tables": 0, "rows": 0, "unresolved": [],
                 "message": f"не удалось прочитать документ: {exc}"}
@@ -124,10 +129,11 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     first_parsed: ParsedTable | None = None
     schema_hash: str | None = None
     mapping_saved = False
-    for table in tables:
+    for number, table in enumerate(tables):
         if not table:
             continue
-        parsed = parse_table(table, like=first_parsed)
+        parsed = parse_table(table, like=first_parsed,
+                             cell_lines=lines[number] if number < len(lines) else None)
         if any(parsed.headers):
             if first_headers is None:
                 first_headers, first_parsed = list(parsed.headers), parsed
@@ -172,6 +178,12 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     })
     if number_issues:
         meta["number_issues"] = number_issues[:20]
+    position_splits = list(dict.fromkeys(
+        note for item in payload for note in item.get("position_splits") or []
+    ))
+    # Ключ пишется всегда: `update_file_meta` заменяет значение, иначе замечания
+    # о нерозобранных строках остались бы после исправленного повторного разбора.
+    meta["position_splits"] = position_splits[:20]
     unique_unresolved = list(dict.fromkeys(unresolved))
     if unique_unresolved:
         meta["mapping_unresolved"] = unique_unresolved

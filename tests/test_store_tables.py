@@ -48,7 +48,10 @@ def test_table_payload_keeps_empty_rows_and_number_issues(tmp_path):
 
 
 def _patch_parser(monkeypatch, tables):
-    monkeypatch.setattr(documents_import, "extract_tables_from_docx", lambda path: tables)
+    """Подмена чтения docx: таблицы и их ячейки по абзацам (позиции не делятся)."""
+    lines = [[[[cell] if cell else [] for cell in row] for row in table] for table in tables]
+    monkeypatch.setattr(documents_import, "extract_tables_with_lines",
+                        lambda path: (tables, lines))
     monkeypatch.setattr(
         documents_import, "numbering_fixed", lambda path: contextlib.nullcontext(path)
     )

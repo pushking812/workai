@@ -131,6 +131,10 @@ def save_document_tables(connection: Any, file_id: int, tables: Iterable[dict[st
     `dropped` (список `{header, reason}` — что отброшено при разборе),
     `rows` (список словарей `row_index`, `row_no_original`, `cells`, `canonical`,
     `is_empty`, `number_issue`).
+
+    Замечания разбора, у которых нет колонки в БД (`position_splits` — строки с
+    несколькими позициями кабеля, которые не удалось разбить), пишет в
+    `meta_json` файла `core.documents_import.store_document`.
     """
     file_id = int(file_id)
     old_tables = [int(row["id"]) for row in connection.execute(

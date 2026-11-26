@@ -43,7 +43,7 @@ LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
 # Связь кабельного журнала со спецификацией — отдельная книга `КЖ+СО` (core.cable_link):
 # её лист `Ошибки` перечисляет пары, где объёмы или марка не совпали. Листы книги
 # (`Данные`, `Итоговая`, отладочные) описаны в `core.cable_link.SHEETS`.
-CABLE_LINK_ERRORS_HEADER = ("Марка и сечение", "Замечание")
+CABLE_LINK_ERRORS_HEADER = ("Марка и сечение / обозначение кабеля", "Замечание")
 # Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
 META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
 ERRORS_HEADER = ("Документ", "Замечание")
@@ -151,9 +151,14 @@ def _write_meta(sheet: Any, connection: Any, group: dict[str, Any], doc_type: st
         sheet.append([label, doc_type, document.get("path") or "", book_path, created])
 
 
-def _write_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
-    """Лист `Ошибки` книг ВОР и СО: замечания по документам; возвращает число строк."""
-    rows = kit_rows.document_errors(connection, file_ids)
+def _write_errors(sheet: Any, connection: Any, file_ids: list[int],
+                  extra: list[list[str]] | None = None) -> int:
+    """Лист `Ошибки` книг ВОР, СО и КЖ: замечания по документам.
+
+    `extra` — замечания по модели книги (у КЖ: повторяющиеся обозначения кабеля),
+    строки `[документ, замечание]`. Возвращает число строк.
+    """
+    rows = kit_rows.document_errors(connection, file_ids) + [list(row) for row in extra or []]
     sheet.append(list(ERRORS_HEADER))
     for row in rows:
         sheet.append(row)
@@ -259,6 +264,14 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
 
     ids = [int(i) for i in group["ids_by_type"].get(doc_type) or []]
     columns, rows = _type_rows(connection, doc_type, ids)
+    # Повторяющиеся обозначения кабеля: у каждой позиции есть `Код позиции`,
+    # а здесь — пояснение, какие позиции делят одно обозначение.
+    duplicates: list[list[str]] = []
+    if doc_type == CABLE_LOG:
+        from core import kzh as kzh_model
+
+        duplicates = [[document, "%s: %s" % (code, text)]
+                      for document, code, text in kzh_model.duplicate_notes(columns, rows)]
 
     book = openpyxl.Workbook()
     meta_sheet = book.active
@@ -288,7 +301,7 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
             pivot_sheet, kzh_model.pivot_groups(rows, columns))
         sheets.append(pivot_sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
-    errors = _write_errors(errors_sheet, connection, ids)
+    errors = _write_errors(errors_sheet, connection, ids, duplicates)
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
@@ -363,7 +376,7 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
     """
     import openpyxl
 
-    from core import cable_link
+    from core import cable_link, kzh
 
     kzh_ids = sorted(int(i) for i in group["ids_by_type"].get(CABLE_LOG) or [])
     so_ids = sorted(int(i) for i in group["ids_by_type"].get(SPEC) or [])
@@ -393,7 +406,10 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
         _write_data(sheet, columns, getattr(cable_link, select)(rows, columns), table)
         sheets.append(sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
-    errors = _write_cable_link_errors(errors_sheet, records)
+    duplicates = [[code, "%s: %s" % (document, text)]
+                  for document, code, text in kzh.duplicate_notes(
+                      link_info.get("kzh_columns") or [], link_info.get("kzh_rows") or [])]
+    errors = _write_cable_link_errors(errors_sheet, records, duplicates)
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
@@ -405,8 +421,13 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
                         "summary": cable_link.summary(records)})
 
 
-def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]]) -> int:
-    """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `совпало`."""
+def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]],
+                             extra: list[list[str]] | None = None) -> int:
+    """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `совпало`.
+
+    `extra` — замечания по журналу (повторяющиеся обозначения кабеля),
+    строки `[обозначение, замечание]`.
+    """
     from core import cable_link
 
     sheet.append(list(CABLE_LINK_ERRORS_HEADER))
@@ -419,6 +440,7 @@ def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]]) -> int:
                          for name in ("МаркаКЖ", "Сечение")).strip()
         rows.append([label, "%s: КЖ %s м, СО %s м" % (
             status, _meters(record.get("КЖ_м")), _meters(record.get("СО_м")))])
+    rows.extend([list(row) for row in extra or []])
     for row in rows:
         sheet.append(row)
     if not rows:

@@ -42,7 +42,14 @@ KZH_ORDER: tuple[str, ...] = (
 )
 # Шапка листа `Данные`: строка документа, путь раздела и колонки журнала.
 SECTION = "Раздел"
-COLUMNS: tuple[str, ...] = IDENTITY + (SECTION,) + KZH_ORDER
+# Вычисляемая колонка: уникальный код позиции кабеля в книге (см. `assign_positions`).
+POSITION = "Код позиции"
+# Разделитель суффикса повтора: `/` и `.` в обозначениях журнала уже заняты
+# (`3061/1/1`, `5631/2.2.2`), поэтому повтор получает `#2`, `#3`.
+POSITION_SUFFIX = "#"
+COLUMNS: tuple[str, ...] = (
+    IDENTITY + (SECTION, KZH_ORDER[0], POSITION) + KZH_ORDER[1:]
+)
 # Колонки журнала, которые остаются только в сохранённых данных документа и в
 # книгу КЖ не идут (решение пользователя). Вместе с `KZH_ORDER` они покрывают
 # весь справочник канонических имён КЖ (`database.KZH_SYNONYMS`).
@@ -73,9 +80,14 @@ EMPTY_SECTION = "жильность не указана"
 
 
 def value(name: str, raw: Any) -> Any:
-    """Значение ячейки листа `Данные`: длина — числом, остальное как в документе."""
+    """Значение ячейки листа `Данные`: длина — числом, остальное как в документе.
+
+    Длина читается строго (`as_length_number`): несколько чисел в ячейке
+    (`'87 130 84'`, склейка нескольких позиций) числом не считаются — значение
+    остаётся текстом и видно в книге, а не превращается в 8 713 084 м.
+    """
     if name in LENGTH_COLUMNS:
-        number = pivot.as_number(raw)
+        number = pivot.as_length_number(raw)
         return number if number is not None else raw
     return raw
 
@@ -98,8 +110,8 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
     """Колонки и строки книги КЖ по сохранённым данным документов.
 
     Колонки берутся из правил окна «Роли столбцов…» (`core.column_rules`), по
-    умолчанию — `KZH_ORDER`; `Раздел` идёт сразу после `Строка` и правилами не
-    управляется (колонка вычисляемая). Файлы идут по возрастанию id, таблицы — по
+    умолчанию — `KZH_ORDER`; `Раздел` и `Код позиции` — вычисляемые колонки рядом
+    со строкой документа и правилами не управляются. Файлы идут по возрастанию id, таблицы — по
     `table_no`, строки — по `row_index`. Пустые строки документа и строки, где не
     заполнена ни одна каноническая колонка книги, пропускаются: в книгу идут только
     данные. Строка-раздел (`section_name`) запоминается и передаётся в колонку
@@ -124,7 +136,7 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
                     continue
                 rows.append([filename, table["table_no"], row["row_index"], section]
                             + [value(name, item) for name, item in zip(roles, values)])
-    return columns, rows
+    return assign_positions(columns, rows)
 
 
 def _book_columns(connection: Any) -> list[str]:
@@ -132,6 +144,115 @@ def _book_columns(connection: Any) -> list[str]:
     from core import column_rules
 
     return column_rules.book_columns(connection) or list(KZH_ORDER)
+
+
+def assign_positions(columns: Sequence[str], rows: Iterable[Sequence[Any]]) \
+        -> tuple[list[str], list[list[Any]]]:
+    """Колонки со `Код позиции` и строки с кодом позиции кабеля.
+
+    Код — обозначение кабеля как в журнале (`3061/5`); повтор в том же документе
+    получает `#2`, `#3` (порядок строк документа), поэтому у каждой позиции —
+    в том числе полученной разбиением строки (`core.parsers.cable_positions`) —
+    есть уникальный код. Вместе с колонкой `Документ` код уникален в книге: по
+    нему относят объём, а обозначение по КЖ остаётся как в документе.
+
+    Колонка встаёт сразу после `ОбозначениеКабеляПро`; если правила «Роли
+    столбцов…» убрали обозначение из книги — после `Раздел`.
+    """
+    names = list(columns)
+    result = [list(row) for row in rows]
+    if POSITION not in names:
+        index = (names.index(KZH_ORDER[0]) + 1 if KZH_ORDER[0] in names
+                 else names.index(SECTION) + 1)
+        names.insert(index, POSITION)
+        result = [row[:index] + [""] + row[index:] for row in result]
+    index = names.index(POSITION)
+    if KZH_ORDER[0] in names:
+        for (_, code), items in _position_groups(names, result).items():
+            for number, row in enumerate(items, start=1):
+                row[index] = code if number == 1 else code + POSITION_SUFFIX + str(number)
+    return names, result
+
+
+def _position_groups(names: Sequence[str], rows: Iterable[Sequence[Any]]) \
+        -> dict[tuple[str, str], list[Sequence[Any]]]:
+    """Строки книги по (документ, обозначение кабеля) — в порядке документа.
+
+    Одна группировка на `Код позиции` (`#2`, `#3`) и на замечания о повторах,
+    чтобы нумерация и текст не разошлись. Строки не копируются: `assign_positions`
+    пишет код в те же строки книги.
+    """
+    design_index = names.index(KZH_ORDER[0])
+    document_index = names.index("Документ")
+    groups: dict[tuple[str, str], list[Sequence[Any]]] = {}
+    for row in rows:
+        code = str(row[design_index] or "").strip()
+        if not code:
+            continue
+        groups.setdefault((str(row[document_index] or ""), code), []).append(row)
+    return groups
+
+
+def duplicate_notes(columns: Sequence[str], rows: Iterable[Sequence[Any]]) \
+        -> list[tuple[str, str, str]]:
+    """Замечания о повторяющихся обозначениях кабеля.
+
+    `[(документ, обозначение, текст), …]`: обозначение в журнале не гарантированно
+    уникально (позиции одной строки, кабель на нескольких участках, нумерация
+    заново по щитам), поэтому в книге есть `Код позиции`, а на листе `Ошибки` —
+    строка на каждый повтор: сколько позиций, из каких строк документа и чем они
+    различаются.
+    """
+    names = list(columns)
+    if KZH_ORDER[0] not in names or "Документ" not in names:
+        return []
+    start_index = names.index("Трасса|Начало") if "Трасса|Начало" in names else None
+    route_indexes = [names.index(name) for name in
+                     ("Трасса|Начало", "Трасса|Конец", "УчастокТрассыКаб") if name in names]
+    notes: list[tuple[str, str, str]] = []
+    for (document, code), items in _position_groups(names, rows).items():
+        if len(items) < 2:
+            continue
+        places = ", ".join(_place(values, names) for values in items)
+        reason = _repeat_reason(items, route_indexes, start_index)
+        notes.append((document, code, "обозначение повторяется — %d %s (%s; %s)" % (
+            len(items), positions_word(len(items)), places, reason)))
+    return notes
+
+
+def _repeat_reason(items: Sequence[Sequence[Any]], route_indexes: Sequence[int],
+                   start_index: int | None) -> str:
+    """Причина повтора: позиции строки, участки одного кабеля или разные кабели."""
+    if route_indexes:
+        routes = {tuple(str(values[index] or "").strip() for index in route_indexes)
+                  for values in items}
+        if len(routes) == 1:
+            return "позиции одной строки журнала"
+    if start_index is not None:
+        starts = {str(values[start_index] or "").strip() for values in items}
+        if len(starts) > 1:
+            return "разные кабели под одним номером"
+    return "один кабель на нескольких участках"
+
+
+def positions_word(count: int) -> str:
+    """«1 позиция», «2 позиции», «5 позиций»."""
+    if count % 10 == 1 and count % 100 != 11:
+        return "позиция"
+    if 2 <= count % 10 <= 4 and not 12 <= count % 100 <= 14:
+        return "позиции"
+    return "позиций"
+
+
+def _place(values: Sequence[Any], names: Sequence[str]) -> str:
+    """Место строки в документе: `т. 1/74` (таблица и строка)."""
+    table_index = names.index("Таблица") if "Таблица" in names else None
+    row_index = names.index("Строка") if "Строка" in names else None
+    if table_index is not None and row_index is not None:
+        return "т. %s/%s" % (values[table_index], values[row_index])
+    if row_index is not None:
+        return "стр. %s" % values[row_index]
+    return ""
 
 
 def pivot_groups(rows: Iterable[Any], columns: Sequence[str] | None = None) -> list[dict[str, Any]]:
@@ -164,7 +285,7 @@ def pivot_groups(rows: Iterable[Any], columns: Sequence[str] | None = None) -> l
         typ = pivot.child(node, mark, PIVOT_MARK_KIND)
         жильность = str(values.get(SECTION_COLUMN) or "").strip() or EMPTY_SECTION
         pivot.add_row(typ, жильность,
-                      [pivot.as_number(values.get(LENGTH_COLUMN)) or 0.0, 1.0])
+                      [pivot.as_length_number(values.get(LENGTH_COLUMN)) or 0.0, 1.0])
     return pivot.finalize_root(root)
 
 

@@ -144,10 +144,12 @@ def _run(db, func, *args):
 
 
 def test_order_is_cable_columns_only():
-    """Порядок книги — `Раздел` и 7 колонок журнала; остальные канонические имена отброшены."""
+    """Порядок книги — `Раздел`, `Код позиции` и 7 колонок журнала; остальные канонические имена отброшены."""
     assert kzh.KZH_ORDER == tuple(CABLE_SECTION_CANONICAL)
-    assert list(kzh.COLUMNS) == list(kzh.IDENTITY) + [kzh.SECTION] + list(kzh.KZH_ORDER)
+    assert list(kzh.COLUMNS) == (list(kzh.IDENTITY) + [kzh.SECTION, kzh.KZH_ORDER[0], kzh.POSITION]
+                                 + list(kzh.KZH_ORDER)[1:])
     assert kzh.SECTION not in kzh.KZH_ORDER
+    assert kzh.POSITION not in kzh.KZH_ORDER
     assert set(kzh.KZH_ORDER) | set(kzh.KZH_DROPPED) == set(database.KZH_SYNONYMS)
     for name in kzh.KZH_DROPPED:
         assert name not in kzh.COLUMNS
@@ -178,6 +180,9 @@ def test_rows_follow_canonical_order_and_skip_empty(cable):
     row = dict(zip(columns, rows[0]))
     assert (row["Документ"], row["Таблица"], row["Строка"]) == ("kzh.doc", 1, 1)
     assert row["ОбозначениеКабеляПро"] == "12000/24-В2"
+    # Код позиции — то же обозначение, пока оно не повторяется в документе.
+    assert row[kzh.POSITION] == "12000/24-В2"
+    assert columns.index(kzh.POSITION) == columns.index("ОбозначениеКабеляПро") + 1
     assert row["Трасса|Начало"] == "шкаф ТССМ-1"
     assert row["Трасса|Конец"] == "шкаф АИИС КУЭ"
     assert row["КабельПровод|ПоПроекту|Марка"] == "ОККМнг(А)-HF-2х4Е3-(2,7)"
@@ -187,6 +192,67 @@ def test_rows_follow_canonical_order_and_skip_empty(cable):
     assert isinstance(row["КабельПровод|ПоПроекту|ДлинаМ"], float)
     # проход через трубу и бирки в книгу не попадают
     assert not [name for name in columns if name in kzh.KZH_DROPPED]
+
+
+def test_position_code_makes_glued_positions_unique(tmp_path):
+    """Повтор обозначения в документе получает `#2`: объём относится к позиции."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            {"row_index": 1, "cells": ["3061/5"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "3061/5", "КабельПровод|ПоПроекту|Марка": "ПвБПнг(А)-HF",
+                "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "5х2,5",
+                "КабельПровод|ПоПроекту|ДлинаМ": "87"}},
+            {"row_index": 2, "cells": ["3061/5"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "3061/5", "КабельПровод|ПоПроекту|Марка": "ППГнг(А)-HF",
+                "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "3х2,5",
+                "КабельПровод|ПоПроекту|ДлинаМ": "84"}},
+            {"row_index": 3, "cells": ["3062/1"], "is_empty": False, "canonical": {
+                "ОбозначениеКабеляПро": "3062/1", "КабельПровод|ПоПроекту|Марка": "ППГнг(А)-HF",
+                "КабельПровод|ПоПроекту|КолЧислоИСечЖил": "5х6",
+                "КабельПровод|ПоПроекту|ДлинаМ": "95"}},
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    assert [row[columns.index("ОбозначениеКабеляПро")] for row in rows] == [
+        "3061/5", "3061/5", "3062/1"]
+    assert [row[columns.index(kzh.POSITION)] for row in rows] == ["3061/5", "3061/5#2", "3062/1"]
+
+
+def test_duplicate_notes_explain_repeats():
+    """Замечание на лист `Ошибки`: сколько позиций, где и почему повторяется."""
+    columns = ["Документ", "Таблица", "Строка", kzh.SECTION, "ОбозначениеКабеляПро",
+               "Трасса|Начало", "Трасса|Конец", "УчастокТрассыКаб",
+               "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+               "КабельПровод|ПоПроекту|ДлинаМ"]
+    rows = [
+        # одна строка документа разбита на две позиции
+        ["kzh.doc", 1, 7, "", "3061/5", "Пом. 1", "Пом. 2", "", "ПвБПнг(А)-HF", "5х2,5", 87.0],
+        ["kzh.doc", 1, 7, "", "3061/5", "Пом. 1", "Пом. 2", "", "ППГнг(А)-HF", "3х2,5", 84.0],
+        # один номер у двух разных кабелей: разные питающие щиты
+        ["kzh.doc", 1, 8, "", "3062/1", "Пом. 1, ЩО-1", "Пом. 3", "", "ППГнг(А)-HF", "5х6", 95.0],
+        ["kzh.doc", 1, 9, "", "3062/1", "Пом. 1, ЩО-2", "Пом. 3", "", "ППГнг(А)-HF", "5х6", 20.0],
+        # один кабель на двух участках: тот же щит
+        ["kzh.doc", 1, 10, "", "3063/1", "Пом. 2, ЩО-3", "Пом. 4", "", "ППГнг(А)-HF", "5х4", 30.0],
+        ["kzh.doc", 1, 11, "", "3063/1", "Пом. 2, ЩО-3", "Пом. 5", "", "ППГнг(А)-HF", "5х4", 40.0],
+    ]
+    columns, rows = kzh.assign_positions(columns, rows)
+    notes = kzh.duplicate_notes(columns, rows)
+    assert [(document, code) for document, code, _text in notes] == [
+        ("kzh.doc", "3061/5"), ("kzh.doc", "3062/1"), ("kzh.doc", "3063/1")]
+    assert "позиции одной строки журнала" in notes[0][2]
+    assert "т. 1/7, т. 1/7" in notes[0][2]
+    assert "разные кабели под одним номером" in notes[1][2]
+    assert "один кабель на нескольких участках" in notes[2][2]
+
+
+def test_glued_length_stays_text():
+    """`'87 130 84'` — не длина: миллионы метров в книгу и сводную не попадают."""
+    assert kzh.value(kzh.LENGTH_COLUMN, "87 130 84") == "87 130 84"
+    assert kzh.value(kzh.LENGTH_COLUMN, "1979") == 1979.0
+    assert kzh.value(kzh.LENGTH_COLUMN, "0,5") == 0.5
 
 
 def test_section_row_becomes_section_column(tmp_path):
@@ -225,12 +291,13 @@ def test_section_row_becomes_section_column(tmp_path):
 def test_pivot_groups_tree_by_section_and_mark():
     """Сводная КЖ: раздел → тип кабеля → марка и жильность, длины суммируются."""
     columns = list(kzh.COLUMNS)
+    # Позиции в строках: код позиции идёт сразу после обозначения и здесь совпадает с ним.
     rows = [
-        ["кж.docx", 1, 1, "КЛ-6кВ", "КЛ-1", "А", "Б", "", "ВВГнг(А)-LS", "3х2,5", 10],
-        ["кж.docx", 1, 2, "КЛ-6кВ", "КЛ-2", "А", "В", "", "ВВГнг(А)-LS", "3х2,5", "12,5"],
-        ["кж.docx", 1, 3, "КЛ-6кВ", "КЛ-3", "А", "Г", "", "ВВГнг(А)-LS", "5х1,5", 7],
-        ["кж.docx", 1, 4, "КЛ-0,4кВ", "КЛ-4", "А", "Д", "", "КПСЭСнг(А)-FRHF", "1x2x0,5", 3],
-        ["кж.docx", 1, 5, "КЛ-0,4кВ", "КЛ-5", "А", "Е", "", "", "", 100],
+        ["кж.docx", 1, 1, "КЛ-6кВ", "КЛ-1", "КЛ-1", "А", "Б", "", "ВВГнг(А)-LS", "3х2,5", 10],
+        ["кж.docx", 1, 2, "КЛ-6кВ", "КЛ-2", "КЛ-2", "А", "В", "", "ВВГнг(А)-LS", "3х2,5", "12,5"],
+        ["кж.docx", 1, 3, "КЛ-6кВ", "КЛ-3", "КЛ-3", "А", "Г", "", "ВВГнг(А)-LS", "5х1,5", 7],
+        ["кж.docx", 1, 4, "КЛ-0,4кВ", "КЛ-4", "КЛ-4", "А", "Д", "", "КПСЭСнг(А)-FRHF", "1x2x0,5", 3],
+        ["кж.docx", 1, 5, "КЛ-0,4кВ", "КЛ-5", "КЛ-5", "А", "Е", "", "", "", 100],
     ]
     groups = kzh.pivot_groups(rows, columns)
     # порядок — как в документе, без сортировки по имени
@@ -247,7 +314,7 @@ def test_pivot_groups_tree_by_section_and_mark():
     # строка без марки в сводную не идёт (100 м без марки на «КЛ-5»)
     assert sum(group["Итог"][1] for group in groups) == 4
     # разделов нет — марка становится верхним уровнем
-    flat = kzh.pivot_groups([["кж.docx", 1, 1, "", "КЛ-1", "А", "Б", "",
+    flat = kzh.pivot_groups([["кж.docx", 1, 1, "", "КЛ-1", "КЛ-1", "А", "Б", "",
                               "ВВГнг(А)-LS", "3х2,5", 10]], columns)
     assert [group["Имя"] for group in flat] == ["ВВГнг(А)-LS"]
     assert flat[0]["Вид"] == kzh.PIVOT_MARK_KIND
@@ -281,7 +348,7 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
         assert length.value == 335
         assert length.number_format == "#,##0"
         assert "ДанныеОтчета" in sheet.tables
-        assert sheet.tables["ДанныеОтчета"].ref == "A1:K2"
+        assert sheet.tables["ДанныеОтчета"].ref == "A1:L2"
         pivot_sheet = workbook["Сводная"]
         assert [cell.value for cell in pivot_sheet[1]] == list(kzh.PIVOT_HEADERS)
         # разделов нет: марка — верхний уровень, жильность — пункт под ней

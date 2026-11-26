@@ -133,7 +133,7 @@ def kzh_groups(rows):
         key = (mark, normalize_section(r.get("Сечение")))
         g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": mark_words(r.get("Марка")),
                                  "Марка": _t(r.get("Марка")), "Строки": []})
-        g["Длина"] += to_number(r.get("Длина")) or 0.0
+        g["Длина"] += pivot.as_length_number(r.get("Длина")) or 0.0
         g["Строк"] += 1
         g["Строки"].append(r)
     return out
@@ -254,6 +254,8 @@ def sheet(connection, kzh_ids, so_ids):
     `rows` — лист `Данные`: строки группы КЖ перемножаются со строками группы СО,
     поэтому видно, из каких строк документов сложилась пара. Строка «только в КЖ»
     идёт без полей СО, «только в СО» — без полей КЖ. `records` — лист `Итоговая`.
+    `kzh_columns`/`kzh_rows` — модель книги КЖ (с `Код позиции`), по ней книга
+    пишет замечания о повторяющихся обозначениях.
     Если журнала или спецификации нет данных, пар и строк нет.
     """
     from core import kzh as kzh_model
@@ -263,7 +265,8 @@ def sheet(connection, kzh_ids, so_ids):
     so_columns, so_rows = pq_build("so", connection, list(so_ids or []))
     columns = list(kzh_columns) + ["СО_" + name for name in SO_DATA_FIELDS] + list(DATA_TAIL)
     if not kzh_rows or not so_rows:
-        return {"records": [], "columns": columns, "rows": []}
+        return {"records": [], "columns": columns, "rows": [],
+                "kzh_columns": kzh_columns, "kzh_rows": kzh_rows}
     kzh_items = []
     for row in kzh_rows:
         item = dict(zip(kzh_columns, row))
@@ -287,7 +290,8 @@ def sheet(connection, kzh_ids, so_ids):
             for so_row in (so[so_key]["Строки"] if so_key else [None]):
                 rows.append(_data_row(columns, record, kzh_row, so_row))
     return {"records": [record for record, _kzh_key, _so_key in pairs],
-            "columns": columns, "rows": rows}
+            "columns": columns, "rows": rows,
+            "kzh_columns": kzh_columns, "kzh_rows": kzh_rows}
 
 
 def _data_row(columns, record, kzh_row, so_row):

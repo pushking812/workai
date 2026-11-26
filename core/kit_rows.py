@@ -143,6 +143,8 @@ def document_errors(connection: Any, file_ids: list[int]) -> list[list[str]]:
             rows.append([name, "заголовок без роли: %s" % header])
         for issue in meta.get("number_issues") or []:
             rows.append([name, "сомнительный № п/п: %s" % issue])
+        for split in meta.get("position_splits") or []:
+            rows.append([name, "несколько позиций кабеля: %s" % split])
     return rows
 
 

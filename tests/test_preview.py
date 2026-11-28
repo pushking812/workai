@@ -60,6 +60,27 @@ def test_docx_merged_cells_have_colspan(tmp_path):
     assert '<th colspan="2">Объединено</th>' in html
 
 
+def test_docx_nested_table_is_shown(tmp_path):
+    def fill(document):
+        table = document.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = "Наименование"
+        table.cell(0, 1).text = "Кол-во"
+        cell = table.cell(1, 0)
+        cell.text = "Экран светодиодный, в составе:"
+        inner = cell.add_table(rows=2, cols=2)
+        inner.cell(0, 0).text = "Кабинет Upanel 1.9S"
+        inner.cell(0, 1).text = "648 шт"
+        inner.cell(1, 0).text = "Блок питания Megmeet"
+        inner.cell(1, 1).text = "648 шт"
+        table.cell(1, 1).text = "1"
+
+    html = preview.build_preview(_docx(tmp_path, fill))["html"]
+    # Внутренняя таблица не теряется: она внутри ячейки внешней.
+    assert html.count('<table class="docx-table">') == 2
+    assert "Кабинет Upanel 1.9S" in html and "648 шт" in html
+    assert html.index("Экран светодиодный") < html.index("Кабинет Upanel 1.9S")
+
+
 def test_docx_text_is_escaped(tmp_path):
     def fill(document):
         document.add_paragraph("<script>alert(1)</script>")

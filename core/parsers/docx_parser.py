@@ -10,11 +10,16 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import tempfile
+import zipfile
 from dataclasses import dataclass
 from typing import Any
 
 from docx2python import docx2python
+from lxml import etree
 
 from core.transformer.schema_analyzer import normalize_header
 
@@ -78,9 +83,103 @@ def clean_cell_text(cell: Any) -> str:
     return " ".join(cell_parts(cell))
 
 
+DOCX_MAIN_PART = "word/document.xml"
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+W = "{%s}" % W_NS
+# Ячейки строки вложенной таблицы разделяются так же, как в книгах отчётов
+# разделяются соседние значения одной ячейки (`core.parsers.cable_positions`).
+NESTED_CELL_SEPARATOR = " | "
+FLAT_TEMP_PREFIX = "docx_flat_"
+
+
+def _nested_table_lines(table: Any) -> list[str]:
+    """Строки таблицы, вложенной в ячейку, как текст: ячейки через ` | `."""
+    lines: list[str] = []
+    for row in table.findall(W + "tr"):
+        cells: list[str] = []
+        for cell in row.findall(W + "tc"):
+            paragraphs = [
+                "".join(node.text or "" for node in paragraph.iter(W + "t"))
+                for paragraph in cell.iter(W + "p")
+            ]
+            text = " ".join(part.strip() for part in paragraphs if part and part.strip())
+            if text:
+                cells.append(re.sub(r"\s+", " ", text))
+        line = NESTED_CELL_SEPARATOR.join(cells)
+        if line.strip():
+            lines.append(line)
+    return lines
+
+
+def flatten_nested_tables(file_path: str) -> str | None:
+    """Копия docx, где таблицы внутри ячеек заменены абзацами текста.
+
+    `docx2python` не умеет таблицу внутри ячейки: внешняя таблица рвётся на
+    несколько таблиц-кусков, а хвост строки с количествами уезжает в следующий
+    кусок (`data/reports`, id 10142 — «05 СКОИ Спецификация … V5-ПЕЧАТЬ.doc»).
+    Поэтому перед разбором вложенные таблицы превращаются в абзацы «ячейка | …»
+    внутри той же ячейки: внешняя таблица читается целиком, состав комплекта
+    остаётся текстом в наименовании.
+
+    Возвращает путь к временной копии или `None`, если вложенных таблиц нет
+    (тогда разбор идёт по исходному файлу). Каталог копии удаляет вызывающий.
+    """
+    try:
+        with zipfile.ZipFile(file_path) as archive:
+            if DOCX_MAIN_PART not in archive.namelist():
+                return None
+            root = etree.fromstring(archive.read(DOCX_MAIN_PART))
+            nested = []
+            for table in root.iter(W + "tbl"):
+                parent = table.getparent()
+                while parent is not None and parent.tag != W + "tbl":
+                    parent = parent.getparent()
+                if parent is not None:
+                    nested.append(table)
+            if not nested:
+                return None
+            for table in nested:
+                holder = table.getparent()
+                position = list(holder).index(table)
+                for offset, line in enumerate(_nested_table_lines(table)):
+                    paragraph = etree.Element(W + "p")
+                    run = etree.SubElement(paragraph, W + "r")
+                    etree.SubElement(run, W + "t").text = line
+                    holder.insert(position + offset, paragraph)
+                holder.remove(table)
+            document = etree.tostring(
+                root, xml_declaration=True, encoding="UTF-8", standalone=True
+            )
+            work_dir = tempfile.mkdtemp(prefix=FLAT_TEMP_PREFIX)
+            target = os.path.join(work_dir, "flat.docx")
+            with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
+                for item in archive.infolist():
+                    data = archive.read(item.filename)
+                    if item.filename == DOCX_MAIN_PART:
+                        data = document
+                    out.writestr(item, data)
+            return target
+    except (OSError, KeyError, ValueError, etree.XMLSyntaxError, zipfile.BadZipFile):
+        # Битую или не-docx копию не делаем: разбор пойдёт прежним путём.
+        return None
+
+
+def _remove_flat_copy(path: str | None) -> None:
+    """Удаляет временную копию `flatten_nested_tables` вместе с каталогом."""
+    if not path:
+        return
+    shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
 def _read_tables(file_path: str) -> list[list[list[list[str]]]]:
     """Таблицы документа кусками ячеек: [Таблица][Строка][Ячейка][Абзац]."""
-    document = docx2python(file_path)
+    flat = flatten_nested_tables(file_path)
+    try:
+        document = docx2python(flat or file_path)
+    except Exception:
+        # Копия не должна остаться, если файл не открылся.
+        _remove_flat_copy(flat)
+        raise
     try:
         tables: list[list[list[list[str]]]] = []
         # body: [таблица][строка][ячейка][абзац]; абзацы вне таблиц — это
@@ -96,6 +195,8 @@ def _read_tables(file_path: str) -> list[list[list[list[str]]]]:
         close = getattr(document, "close", None)
         if callable(close):
             close()
+        _remove_flat_copy(flat)
+
 
 
 def extract_tables_with_lines(

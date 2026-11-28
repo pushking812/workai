@@ -227,12 +227,39 @@ def _table_html(table: Any) -> str:
             span = max(1, int(getattr(cell, "grid_span", 1) or 1))
             tag = "th" if index == 0 else "td"
             span_attr = f' colspan="{span}"' if span > 1 else ""
-            cells.append(f"<{tag}{span_attr}>{_esc(_cell_text(cell.text))}</{tag}>")
+            cells.append(f"<{tag}{span_attr}>{_cell_html(cell)}</{tag}>")
         if cells:
             rows.append("<tr>" + "".join(cells) + "</tr>")
     if not rows:
         return ""
     return '<table class="docx-table">' + "".join(rows) + "</table>"
+
+
+def _cell_html(cell: Any) -> str:
+    """Содержимое ячейки: текст абзацев и таблицы внутри ячейки по порядку.
+
+    `cell.text` отдаёт только абзацы, поэтому состав комплекта, набранный
+    таблицей внутри ячейки («Спецификация … в составе:»), раньше не показывался.
+    """
+    if not getattr(cell, "tables", None):
+        return _esc(_cell_text(cell.text))
+    parts: list[str] = []
+    texts: list[str] = []
+    for block in cell.iter_inner_content():
+        if hasattr(block, "rows"):
+            if texts:
+                parts.append("<br>".join(texts))
+                texts = []
+            chunk = _table_html(block)
+            if chunk:
+                parts.append(chunk)
+            continue
+        text = _cell_text(block.text)
+        if text:
+            texts.append(_esc(text))
+    if texts:
+        parts.append("<br>".join(texts))
+    return "".join(parts)
 
 
 # ---------- xlsx ----------

@@ -9,7 +9,8 @@
 
 * файл книги есть, zip цел и открывается openpyxl;
 * состав листов совпадает с типом отчёта (порядок листов тоже);
-* лист `Данные` не пуст, у `Сводная` последняя строка — «Общий итог»;
+* лист `Данные` не пуст, у `Сводная` последняя строка — «Общий итог» (у `ВОР+СО`
+  сводная без итоговой строки, поэтому там это не проверяется);
 * `Метаданные.Документ` — пути из `files.path`, файлы на месте;
 * в архиве нет частей Power Query (`xl/connections.xml`, `xl/queryTables/*`,
   `xl/pivotCache/*`, `customXml/item1.xml`);
@@ -42,15 +43,20 @@ PIVOT = report_book.SHEET_PIVOT
 ERRORS = report_book.SHEET_ERRORS
 
 # Листы по типу отчёта — в том порядке, в каком их пишет сборщик.
+# Сводная есть у каждого типа (`core.kit_report._build_type_book`).
 SHEETS: dict[str, tuple[str, ...]] = {
-    VOR: (META, DATA, ERRORS),
-    SPEC: (META, DATA, ERRORS),
+    VOR: (META, DATA, PIVOT, ERRORS),
+    SPEC: (META, DATA, PIVOT, ERRORS),
     CABLE_LOG: (META, DATA, PIVOT, ERRORS),
     kit_rows.LINKED_TYPE: (META, DATA, PIVOT)
     + tuple(name for name, _, _ in kit_report.LINK_SHEETS) + (ERRORS,),
     kit_rows.CABLE_LINKED_TYPE: (META, DATA, cable_link.SUMMARY_SHEET, PIVOT)
     + tuple(name for name, _, _ in cable_link.SHEETS) + (ERRORS,),
 }
+# Типы, у которых сводная кончается строкой «Общий итог». У `ВОР+СО` сводная —
+# иерархия комплект → работы → материалы → строки СО без итоговой строки
+# (`core.pivot.sheet_rows`, `docs/vor_so.md`).
+PIVOT_TOTAL_TYPES = frozenset({VOR, SPEC, CABLE_LOG, kit_rows.CABLE_LINKED_TYPE})
 # Части книги, которых в отчётах Python быть не должно.
 PQ_PARTS = ("xl/connections.xml", "xl/queryTables/", "xl/pivotCache/",
             "xl/pivotTables/", "customXml/item1.xml")
@@ -140,7 +146,7 @@ def check_book(path: str, report_type: str, paths: set[str]) -> list[str]:
             notes.append("лист `Данные` пуст")
         if META in sheets:
             notes += _check_meta(book[META], paths)
-        if PIVOT in sheets:
+        if PIVOT in sheets and report_type in PIVOT_TOTAL_TYPES:
             label = _last_label(book[PIVOT])
             if label != pivot.TOTAL_LABEL:
                 notes.append("сводная кончается «%s», а не «%s»"

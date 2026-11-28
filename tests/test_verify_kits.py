@@ -10,12 +10,19 @@ from scripts import verify_kits
 
 
 def test_types_have_expected_sheets():
-    """Состав листов по типам: журнал и связки — со сводной и листами отладки."""
-    assert verify_kits.SHEETS["ВОР"] == ("Метаданные", "Данные", "Ошибки")
+    """Состав листов по типам: сводная есть у всех, связки — с листами отладки."""
+    assert verify_kits.SHEETS["ВОР"] == ("Метаданные", "Данные", "Сводная", "Ошибки")
+    assert verify_kits.SHEETS["СО"] == ("Метаданные", "Данные", "Сводная", "Ошибки")
     assert verify_kits.SHEETS["КЖ"][2] == "Сводная"
     assert "Только_в_ВОР" in verify_kits.SHEETS["ВОР+СО"]
     assert "Только_в_КЖ" in verify_kits.SHEETS["КЖ+СО"]
     assert verify_kits.SHEETS["КЖ+СО"][2] == "Итоговая"
+
+
+def test_pivot_total_checked_only_for_types_with_total():
+    """«Общий итог» обязателен для ВОР/СО/КЖ/`КЖ+СО`; у `ВОР+СО` сводная без итога."""
+    assert "ВОР+СО" not in verify_kits.PIVOT_TOTAL_TYPES
+    assert {"ВОР", "СО", "КЖ", "КЖ+СО"} <= verify_kits.PIVOT_TOTAL_TYPES
 
 
 def test_missing_book_is_reported(tmp_path):
@@ -59,3 +66,38 @@ def test_pivot_total_is_read_from_row_header_column(tmp_path):
         assert verify_kits._last_label(opened["Сводная"]) == "Общий итог"
     finally:
         opened.close()
+
+
+def _book(path: str, report_type: str, pivot_tail: list[list]) -> str:
+    """Минимальная книга типа: листы по `SHEETS`, `Данные` с одной строкой."""
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for title in verify_kits.SHEETS[report_type]:
+        sheet = book.create_sheet(title)
+        if title == "Метаданные":
+            sheet.append(["Документ"])
+        elif title == "Данные":
+            sheet.append(["Колонка"])
+            sheet.append(["значение"])
+        elif title == "Сводная":
+            sheet.append(["Названия строк", "СуммаВОР"])
+            for row in pivot_tail:
+                sheet.append(row)
+    book.save(path)
+    book.close()
+    return path
+
+
+def test_pivot_without_total_is_fine_for_link_book(tmp_path):
+    """У `ВОР+СО` сводная кончается строкой СО — замечания об итоге нет."""
+    path = _book(str(tmp_path / "связь.xlsx"), "ВОР+СО",
+                 [["Работа", 10], ["п. 1 · Материал, шт.", None]])
+    assert verify_kits.check_book(path, "ВОР+СО", set()) == []
+
+
+def test_pivot_without_total_is_reported_for_vor(tmp_path):
+    """У ВОР сводная обязана кончаться «Общий итог»."""
+    path = _book(str(tmp_path / "вор.xlsx"), "ВОР", [["Работа", 10]])
+    notes = verify_kits.check_book(path, "ВОР", set())
+    assert notes and "Общий итог" in notes[0]
+

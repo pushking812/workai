@@ -140,6 +140,21 @@ def test_line_break_inside_paragraph_is_a_value():
     assert {row["КабельПровод|ПоПроекту|Марка"] for row in rows} == {"ПвБПнг(А)-HF"}
 
 
+def test_row_shorter_than_header_is_not_split():
+    """Строка короче шапки (пустые хвостовые ячейки) — не разбивается и не падает.
+
+    Индексы ролей берутся из шапки, а строка может быть короче: колонки длины в
+    ней нет, значит и позиций нет — `expand_positions` оставляет строку как есть.
+    """
+    table, lines = _build([_row([("ПвБПнг(А)-HF", "5х2,5", "87"),
+                                 ("ППГнг(А)-HF", "3х2,5", "84")])])
+    table[-1] = table[-1][:4]
+    lines[-1] = lines[-1][:4]
+    parsed = parse_table(table, cell_lines=lines)
+    assert len(parsed.rows) == 1
+    assert parsed.position_splits == []
+
+
 def test_vor_table_is_not_split():
     """Плоская таблица ВОР к колонкам журнала не относится — строки не меняются."""
     table = [["№", "Наименование", "Кол-во"], ["1", "Работа", "5"]]

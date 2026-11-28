@@ -221,6 +221,32 @@ def test_position_code_makes_glued_positions_unique(tmp_path):
     assert [row[columns.index(kzh.POSITION)] for row in rows] == ["3061/5", "3061/5#2", "3062/1"]
 
 
+def test_no_position_column_without_designation_role():
+    """Правила «Роли столбцов…» убрали обозначение — колонки `Код позиции` нет.
+
+    Код — это само обозначение кабеля: без него нумеровать нечего, а пустой
+    столбец в книге только путает (решение 2026-11-28).
+    """
+    columns = list(kzh.IDENTITY) + [kzh.SECTION] + [
+        name for name in kzh.KZH_ORDER if name != kzh.KZH_ORDER[0]]
+    names, rows = kzh.assign_positions(columns, [
+        ["kzh.doc", 1, 1, "КЛ-6кВ", "Щит", "Прибор", "", "ВВГнг(А)-LS", "3х2,5", 10]])
+    assert names == columns
+    assert kzh.POSITION not in names
+    # значения остались на своих ролях: строка не сдвинулась
+    row = dict(zip(names, rows[0]))
+    assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 10
+    assert row["Трасса|Начало"] == "Щит"
+
+
+def test_position_code_is_skipped_without_document_column():
+    """Без колонки `Документ` код не заполняется: уникальность по книге не проверить."""
+    names, rows = kzh.assign_positions(
+        [kzh.KZH_ORDER[0], kzh.LENGTH_COLUMN], [["3061/5", 10]])
+    assert kzh.POSITION in names
+    assert rows[0][names.index(kzh.POSITION)] == ""
+
+
 def test_duplicate_notes_explain_repeats():
     """Замечание на лист `Ошибки`: сколько позиций, где и почему повторяется."""
     columns = ["Документ", "Таблица", "Строка", kzh.SECTION, "ОбозначениеКабеляПро",

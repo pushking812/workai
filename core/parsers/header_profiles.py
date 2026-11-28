@@ -563,12 +563,24 @@ def _expand_positions(headers: list[str], table: list[list[str]],
     return cable_positions.expand_positions(table, cell_lines, role_headers, data_start)
 
 
+def _journal_rows_like(width: int, like: "ParsedTable | None") -> bool:
+    """Таблица после журнала похожа на его продолжение: ширины сопоставимы.
+
+    Узкая таблица (примечания в 2–3 колонки) продолжением журнала не считается:
+    иначе её текст встал бы под заголовки журнала и попал в книгу КЖ.
+    """
+    return bool(like is not None and like.hierarchical and like.all_headers
+                and width >= 3 and width * 2 >= len(like.all_headers))
+
+
 def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
                  cell_lines: list[list[list[str]]] | None = None) -> ParsedTable:
     """Шапка, профиль и строки данных без лишних колонок.
 
     `like` — первая таблица документа с шапкой. Продолжение без шапки той же
-    ширины получает её шапку и те же колонки, а не режет колонки по своим данным.
+    ширины получает её шапку и те же колонки, а не режет колонки по своим данным;
+    у иерархической таблицы (журнал) продолжение получает и её набор колонок
+    (`keep`), поэтому «Проложен» и прочие отброшенные колонки не сдвигают данные.
 
     `cell_lines` — разбивка ячеек на абзацы для строк с несколькими позициями
     кабеля: она делается до всех правок строк, чтобы длина не осталась склеенной.
@@ -580,10 +592,20 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
     scan: HeaderScan = scan_headers(table)
     headers = [join_levels(scan, index) for index in range(scan.width)]
     profile = detect_header_profile(headers, scan.hierarchical)
+    data_start = scan.data_start
+    # Продолжение журнала без шапки. Шапка журнала многоуровневая (объединённые
+    # ячейки над колонками), а строки продолжения начинаются с обозначения кабеля
+    # (`3061/5`), а не с номера пункта, поэтому `scan_headers` принимал их за
+    # заголовки. Таблица без объединений после журнала — это данные.
+    if (not scan.hierarchical and data_start
+            and _journal_rows_like(scan.width, like)):
+        headers = [""] * scan.width
+        profile = like.profile
+        data_start = 0
     notes: list[str] = []
     if cell_lines is not None and len(cell_lines) == len(table):
-        table, notes = _expand_positions(headers, table, cell_lines, scan.data_start, like)
-    data = table[scan.data_start :]
+        table, notes = _expand_positions(headers, table, cell_lines, data_start, like)
+    data = table[data_start:]
     if not scan.hierarchical:
         stage_codes: dict[str, str] = {}
         for index, header in enumerate(headers):
@@ -603,22 +625,38 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
             for row in data
             for index in range(like_width, width)
         )
+        # Журнал разрывается страницей: у продолжения может не быть хвостовых
+        # колонок, если в последних строках они пусты (docx не отдаёт пустые
+        # ячейки). Строки дополняются пустыми до ширины первой таблицы — иначе
+        # данные встали бы под чужие заголовки.
+        short_journal = _journal_rows_like(width, like) and width < like_width
         if (
             like is not None
             and not any(h.strip() for h in headers)
             and like.all_headers
-            and (width == like_width or extra_empty)
+            and (width == like_width or extra_empty or short_journal)
         ):
+            data = [list(row) + [""] * (like_width - len(row)) for row in data]
             data = [row[:like_width] for row in data]
             keep = list(like.keep)
             kept_headers = [like.all_headers[index] for index in keep]
+            rows_of = [[row[index] for index in keep] for row in data]
+            # Номера строк правит только плоская таблица — у журнала их не трогают,
+            # и продолжение должно совпадать с первой таблицей.
+            if not like.hierarchical:
+                rows_of = clean_row_numbers(kept_headers, rows_of)
             return ParsedTable(
                 kept_headers,
-                clean_row_numbers(kept_headers, [[row[index] for index in keep] for row in data]),
+                rows_of,
                 like.profile,
-                False,
+                # Продолжение обрабатывается так же, как первая таблица: у журнала
+                # плоские правила (`drop_itemless_rows`, `merge_wrapped_names`) не
+                # применяются, иначе строки продолжения терялись бы или склеивались.
+                bool(like.hierarchical),
                 [],
-                stage_codes={},
+                # Шифры стадий из шапки относятся ко всему документу: продолжение
+                # без шапки их наследует (`meta_json.stage_codes`, листы РД).
+                stage_codes=dict(like.stage_codes or {}),
                 all_headers=list(like.all_headers),
                 keep=keep,
                 position_splits=notes,
@@ -673,5 +711,10 @@ def _parse_table(table: list[list[str]], like: "ParsedTable | None" = None,
         profile,
         True,
         [(headers[index] or "(без названия)", reason) for index, reason in sorted(drop.items())],
+        # Шапка и набор оставленных колонок — для продолжений таблицы без шапки
+        # (журнал, разорванный разрывом страницы): у иерархической таблицы
+        # продолжение тоже должно получить её колонки, а не резать свои.
+        all_headers=list(headers),
+        keep=keep,
         position_splits=notes,
     )

@@ -166,6 +166,15 @@
 
 Код возврата 0 — совпало, 1 — есть отличия (печатаются первые 20 с адресами R<строка>C<колонка>). Функции модуля (`compare_books`, `compare_sheets`, `describe`, `same_value`, `row_count`) используются тестами `tests/test_golden.py` и `tests/test_golden_compare.py`.
 
+### verify_kits.py
+Проверка книг комплектов после «Сформировать отчеты» без Excel (только чтение): БД открывается без миграций, книги — openpyxl на чтение. Для каждой записи `reports` проверяется файл и zip, состав листов по типу отчёта (в порядке сборщика), непустой лист `Данные`, итоговая строка «Общий итог» в `Сводная`, `Метаданные.Документ` — пути из `files.path` с существующими файлами, отсутствие частей Power Query (`xl/connections.xml`, `xl/queryTables/*`, `xl/pivotCache/*`, `customXml/item1.xml`), `template_version = python` и текущая `algorithm_version`.
+
+    python -m scripts.verify_kits                    # все книги из `reports`
+    python -m scripts.verify_kits --kit АПС          # только книги комплекта с «АПС» в пути
+    python -m scripts.verify_kits --db data/app.db --root data/reports/kits
+
+Печатает строку на книгу и замечания под ней, в конце — «Проверено книг: N, с замечаниями: M». Код возврата 1 — есть замечания.
+
 ## Диагностика (только чтение)
 
 Отчёты по умолчанию лежат в `data/exports/probes/` (`dump_table_head.py` — в `data/exports/dumps/`).

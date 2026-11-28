@@ -111,11 +111,12 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
 
     Колонки берутся из правил окна «Роли столбцов…» (`core.column_rules`), по
     умолчанию — `KZH_ORDER`; `Раздел` и `Код позиции` — вычисляемые колонки рядом
-    со строкой документа и правилами не управляются. Файлы идут по возрастанию id, таблицы — по
-    `table_no`, строки — по `row_index`. Пустые строки документа и строки, где не
-    заполнена ни одна каноническая колонка книги, пропускаются: в книгу идут только
-    данные. Строка-раздел (`section_name`) запоминается и передаётся в колонку
-    `Раздел` следующих строк таблицы.
+    со строкой документа. `Код позиции` есть только тогда, когда в книгу идёт
+    обозначение кабеля (см. `assign_positions`). Файлы идут по возрастанию id,
+    таблицы — по `table_no`, строки — по `row_index`. Пустые строки документа и
+    строки, где не заполнена ни одна каноническая колонка книги, пропускаются: в
+    книгу идут только данные. Строка-раздел (`section_name`) запоминается и
+    передаётся в колонку `Раздел` следующих строк таблицы.
     """
     roles = _book_columns(connection)
     columns = list(IDENTITY) + [SECTION] + roles
@@ -156,21 +157,26 @@ def assign_positions(columns: Sequence[str], rows: Iterable[Sequence[Any]]) \
     есть уникальный код. Вместе с колонкой `Документ` код уникален в книге: по
     нему относят объём, а обозначение по КЖ остаётся как в документе.
 
-    Колонка встаёт сразу после `ОбозначениеКабеляПро`; если правила «Роли
-    столбцов…» убрали обозначение из книги — после `Раздел`.
+    Колонка встаёт сразу после `ОбозначениеКабеляПро`. Если правила «Роли
+    столбцов…» убрали обозначение из книги, колонки нет: код — это само
+    обозначение, без него нумеровать нечего (пустой столбец в книге не нужен).
+    Нет колонки `Документ` — код не заполняется: уникальность по книге не проверить.
     """
     names = list(columns)
     result = [list(row) for row in rows]
-    if POSITION not in names:
-        index = (names.index(KZH_ORDER[0]) + 1 if KZH_ORDER[0] in names
-                 else names.index(SECTION) + 1)
+    if POSITION in names:
+        index = names.index(POSITION)
+    elif KZH_ORDER[0] in names:
+        index = names.index(KZH_ORDER[0]) + 1
         names.insert(index, POSITION)
         result = [row[:index] + [""] + row[index:] for row in result]
-    index = names.index(POSITION)
-    if KZH_ORDER[0] in names:
-        for (_, code), items in _position_groups(names, result).items():
-            for number, row in enumerate(items, start=1):
-                row[index] = code if number == 1 else code + POSITION_SUFFIX + str(number)
+    else:
+        return names, result
+    if KZH_ORDER[0] not in names or "Документ" not in names:
+        return names, result
+    for (_, code), items in _position_groups(names, result).items():
+        for number, row in enumerate(items, start=1):
+            row[index] = code if number == 1 else code + POSITION_SUFFIX + str(number)
     return names, result
 
 

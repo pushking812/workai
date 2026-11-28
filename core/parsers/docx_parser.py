@@ -89,6 +89,11 @@ W = "{%s}" % W_NS
 # Ячейки строки вложенной таблицы разделяются так же, как в книгах отчётов
 # разделяются соседние значения одной ячейки (`core.parsers.cable_positions`).
 NESTED_CELL_SEPARATOR = " | "
+# Каждая строка вложенной таблицы — своя строка ячейки. В XML разделителем служит
+# U+2063 (невидимый разделитель), а не `\n`: XML не хранит переводы строк внутри
+# `<w:t>`, а `cell_parts` режет значения по `\n` (ручной перенос Word). После
+# склейки кусков ячейки маркер превращается в `\n`.
+NESTED_LINE_BREAK = "\u2063"
 FLAT_TEMP_PREFIX = "docx_flat_"
 
 
@@ -144,7 +149,7 @@ def flatten_nested_tables(file_path: str) -> str | None:
                 for offset, line in enumerate(_nested_table_lines(table)):
                     paragraph = etree.Element(W + "p")
                     run = etree.SubElement(paragraph, W + "r")
-                    etree.SubElement(run, W + "t").text = line
+                    etree.SubElement(run, W + "t").text = NESTED_LINE_BREAK + line
                     holder.insert(position + offset, paragraph)
                 holder.remove(table)
             document = etree.tostring(
@@ -199,6 +204,20 @@ def _read_tables(file_path: str) -> list[list[list[list[str]]]]:
 
 
 
+def _cell_text(parts: list[str]) -> str:
+    """Куски ячейки в одну строку: строки вложенной таблицы — с переносом.
+
+    Обычные абзацы склеиваются пробелом (как и раньше). Куски, пришедшие из
+    таблицы внутри ячейки, помечены `NESTED_LINE_BREAK`: каждый из них остаётся
+    отдельной строкой значения.
+    """
+    text = " ".join(parts)
+    if NESTED_LINE_BREAK not in text:
+        return text
+    lines = [line.strip() for line in text.split(NESTED_LINE_BREAK)]
+    return "\n".join(line for line in lines if line)
+
+
 def extract_tables_with_lines(
     file_path: str,
 ) -> tuple[list[list[list[str]]], list[list[list[list[str]]]]]:
@@ -209,8 +228,14 @@ def extract_tables_with_lines(
     важно, что ячейка набрана в несколько строк (`core.parsers.cable_positions`).
     """
     parts = _read_tables(file_path)
-    tables = [[[" ".join(cell) for cell in row] for row in table] for table in parts]
-    return tables, parts
+    tables = [[[_cell_text(cell) for cell in row] for row in table] for table in parts]
+    # Маркер строк вложенной таблицы — только для склейки: в абзацах ячейки
+    # (разбор позиций кабеля) он не нужен.
+    lines = [
+        [[[part.replace(NESTED_LINE_BREAK, "") for part in cell] for cell in row] for row in table]
+        for table in parts
+    ]
+    return tables, lines
 
 
 def extract_tables_from_docx(file_path: str) -> list[list[list[str]]]:

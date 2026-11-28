@@ -305,6 +305,7 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
+        report_book.wrap_line_breaks(sheet)
     book.save(path)
     book.close()
     return _book(connection, group, doc_type, path, len(rows), ids,
@@ -349,6 +350,7 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
+        report_book.wrap_line_breaks(sheet)
     book.save(path)
     book.close()
     return _book(connection, group, link_type, path, len(rows), ids, check_ids=[],
@@ -413,6 +415,7 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)
+        report_book.wrap_line_breaks(sheet)
     book.save(path)
     book.close()
     return _book(connection, group, doc_type, path, len(rows), source_ids, check_ids=[],

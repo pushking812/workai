@@ -142,6 +142,24 @@ def bold_header(sheet: Any) -> None:
         cell.font = Font(bold=True)
 
 
+def wrap_line_breaks(sheet: Any) -> int:
+    """Перенос текста в ячейках, где значение набрано в несколько строк.
+
+    Такие значения приходят из таблицы внутри ячейки документа (состав
+    комплекта «… в составе:»): строки состава остаются строками. Остальные
+    ячейки не трогаются — вид книг не меняется.
+    """
+    from openpyxl.styles import Alignment
+
+    wrapped = 0
+    for row in sheet.iter_rows():
+        for cell in row:
+            if isinstance(cell.value, str) and "\n" in cell.value:
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                wrapped += 1
+    return wrapped
+
+
 # Колонка пути разделов листа `Данные` (`core.pq_model`): уровни через « | ».
 SECTION_COLUMN = "Раздел"
 # Excel не поддерживает больше 7 уровней структуры.

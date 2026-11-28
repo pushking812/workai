@@ -381,6 +381,7 @@ def _build_book(connection: Any, path: str, report_type: str,
 
     for sheet in sheets:
         report_book.bold_header(sheet)
+        report_book.wrap_line_breaks(sheet)
     book.save(path)
     book.close()
     return data_count

@@ -104,6 +104,7 @@ class Controller:
                 )
             }
             kits_list = documents_store.list_kits(connection)
+            kits_by_id = {int(kit["id"]): kit for kit in kits_list}
             reports = documents_store.list_reports(connection)
         finally:
             connection.close()
@@ -119,7 +120,9 @@ class Controller:
             except ValueError:
                 meta = {}
             item["revision_date_source"] = meta.get("revision_date_source", "")
-            item.update(kits.kit_info(item))
+            # Дата комплекта — мода дат его документов; своя дата документа даёт пометку.
+            kit = kits_by_id.get(item.get("kit_id")) or {}
+            item.update(kits.kit_info(item, kit_date=kit.get("kit_date")))
         for item in found:
             item.update(_file_stat(item.get("path")))
             item["filename"] = os.path.basename(item.get("path") or "")
@@ -430,7 +433,16 @@ class Controller:
                     for item in plan
                 }
                 sources = {int(i) for i in group["file_ids"]}
-                for report in documents_store.list_reports(connection, kit_id=group.get("kit_id")):
+                candidates = {int(report["id"]): report
+                              for report in documents_store.list_reports(
+                                  connection, kit_id=group.get("kit_id"))}
+                if group.get("kit_id") is not None:
+                    # Отчёты без комплекта (старые записи, объединённые книги) чистим
+                    # тоже, если все их источники — документы этого комплекта.
+                    for report in documents_store.list_reports(connection):
+                        if report.get("kit_id") is None:
+                            candidates.setdefault(int(report["id"]), report)
+                for report in candidates.values():
                     key = (report["report_type"],
                            tuple(sorted(int(i) for i in report["source_document_ids"])))
                     if key in keep:

@@ -84,21 +84,24 @@ def version_rows(connection: Any, file_ids: list[int]) -> list[dict[str, Any]]:
     """Строки для проверки версий: файл и его версия (шифр, изм., дата комплекта).
 
     Шифр, номер и дата изменения берутся у комплекта, если документ лежит в папке
-    шифра: так ВОР и СО одного комплекта дают один ключ связи.
+    шифра: так ВОР и СО одной папки дают один ключ связи, даже если даты штампов
+    у документов разные (дата комплекта — мода дат папки).
     """
     rows: list[dict[str, Any]] = []
     for file_id in dict.fromkeys(int(i) for i in file_ids or []):
         document = database.get_file_by_id(connection, file_id)
         if document is None:
             continue
-        info = kits.kit_info(document)
+        kit = documents_store.get_kit(connection, document.get("kit_id")) or {}
+        info = kits.kit_info(document, kit_date=kit.get("kit_date"))
         in_folder = bool(kits.folder_kit(document.get("path") or ""))
         rows.append({
             "file_id": int(file_id),
             "filename": document.get("filename") or "",
             "project_doc_code": info.get("kit_code") or project_doc_code(document),
             "revision": info.get("kit_revision") if in_folder else document.get("revision"),
-            "revision_date": info.get("kit_date") or document.get("revision_date"),
+            "revision_date": kit.get("kit_date") or info.get("kit_date")
+            or document.get("revision_date"),
         })
     return rows
 
@@ -200,15 +203,21 @@ def collect_groups(
                             "reason": "нет сохранённых данных"})
             continue
         info = kits.kit_info(row)
-        key = (info.get("kit_code") or "", int(info.get("kit_revision") or 0),
-               str(info.get("kit_date") or ""))
+        kit_id = row.get("kit_id")
+        if kit_id is None:
+            # Отчёт регистрируется по комплекту: без `kit_id` он попал бы в NULL.
+            kit_id = documents_store.link_file_to_kit(connection, int(file_id))
+            row = database.get_file_by_id(connection, int(file_id)) or row
+        kit = documents_store.get_kit(connection, kit_id) or {}
+        key = (info.get("kit_code") or "", int(info.get("kit_revision") or 0))
         group = groups.setdefault(key, {
-            "kit_id": row.get("kit_id"),
-            "code": key[0], "revision": key[1], "date": key[2],
+            "kit_id": kit_id,
+            "code": key[0], "revision": key[1],
+            "date": str(kit.get("kit_date") or info.get("kit_date") or ""),
             "by_type": {}, "ids_by_type": {}, "file_ids": [],
         })
         if group["kit_id"] is None:
-            group["kit_id"] = row.get("kit_id")
+            group["kit_id"] = kit_id
         group["file_ids"].append(int(file_id))
         group["ids_by_type"].setdefault(row["doc_type"], []).append(int(file_id))
         items = row_builder(connection, row) if row_builder is not None else []

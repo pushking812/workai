@@ -61,10 +61,12 @@ def document_rows(connection: Any, file_id: int) -> list[dict[str, Any]]:
     document = database.get_file_by_id(connection, int(file_id))
     if document is None:
         return []
-    info = kits.kit_info(document)
+    kit_row = documents_store.get_kit(connection, document.get("kit_id")) or {}
+    info = kits.kit_info(document, kit_date=kit_row.get("kit_date"))
     code = info.get("kit_code") or ""
     revision = info.get("kit_revision")
-    revision_date = excel_serial(info.get("kit_date") or document.get("revision_date"))
+    revision_date = excel_serial(
+        kit_row.get("kit_date") or info.get("kit_date") or document.get("revision_date"))
     rows: list[dict[str, Any]] = []
     for table in documents_store.load_tables(connection, int(file_id)):
         key = table_key(int(file_id), table["table_no"])

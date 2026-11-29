@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from core import database as db
 from core import documents_store as store
+from core import kits as kits_lib
 
 KIT_PATH = r"C:\РД\ЕСТ-ПМ-80825-Р-1-СДС\ИЗМ1 - согласован\ВОР.docx"
 
@@ -38,8 +39,9 @@ def _tables():
 
 def test_kit_is_created_once_and_files_are_linked(tmp_path):
     con = _connect(tmp_path)
-    first = store.get_or_create_kit(con, "ЕСТ-ПМ-80825-Р-1-СДС", 1, "2026-09-17", r"C:\РД\kit")
-    assert store.get_or_create_kit(con, "ЕСТ-ПМ-80825-Р-1-СДС", 1, "2026-09-17") == first
+    first = store.get_or_create_kit(con, "ЕСТ-ПМ-80825-Р-1-СДС", 1, r"C:\РД\kit")
+    assert store.get_or_create_kit(con, "ЕСТ-ПМ-80825-Р-1-СДС", 1, r"C:\РД\kit") == first
+    assert store.get_or_create_kit(con, "ЕСТ-ПМ-80825-Р-1-СДС", 1, r"C:\РД\other") != first
     assert store.get_kit(con, first)["folder"] == r"C:\РД\kit"
 
     file_id = db.add_file(con, "a" * 64, KIT_PATH, "ВОР.docx", {
@@ -47,10 +49,39 @@ def test_kit_is_created_once_and_files_are_linked(tmp_path):
         "revision_date_source": "stamp", "stamp_date": "2026-09-17",
     }, status="SAVED")
     assert store.sync_kits(con) == 1
-    kits = store.list_kits(con)
-    assert len(kits) == 1 and kits[0]["files_count"] == 1
-    assert db.get_file_by_id(con, file_id)["kit_id"] == first
+    # Комплект берётся из папки документа, а не из тех, что созданы выше вручную.
+    linked = [kit for kit in store.list_kits(con) if kit["files_count"] == 1]
+    assert len(linked) == 1
+    assert linked[0]["folder"] == r"C:\РД\ЕСТ-ПМ-80825-Р-1-СДС\ИЗМ1 - согласован"
+    assert db.get_file_by_id(con, file_id)["kit_id"] == linked[0]["id"]
+    assert linked[0]["kit_date"] == "2026-09-17"  # дата комплекта — дата единственного документа
     assert store.sync_kits(con) == 0  # повторно ничего не меняется
+
+
+def test_kit_is_folder_and_date_is_mode(tmp_path):
+    """Комплект = папка: разные даты в одной папке дают один комплект, дата — мода."""
+    con = _connect(tmp_path)
+    same_folder = r"C:\РД\ЕСТ-ПМ-80825-Р-1-СДС\ИЗМ1"
+    vor = db.add_file(con, "1" * 64, same_folder + r"\ВОР.docx", "ВОР.docx", {
+        "doc_code": "ЕСТ-ПМ-80825-Р-1-СДС.ВОР", "revision": "1", "doc_type": "ВОР",
+        "revision_date_source": "stamp", "stamp_date": "2026-02-09"}, status="SAVED")
+    so = db.add_file(con, "2" * 64, same_folder + r"\СО.docx", "СО.docx", {
+        "doc_code": "ЕСТ-ПМ-80825-Р-1-СДС.СО", "revision": "1", "doc_type": "СО",
+        "revision_date_source": "stamp", "stamp_date": "2026-05-20"}, status="SAVED")
+    kzh = db.add_file(con, "3" * 64, same_folder + r"\КЖ.docx", "КЖ.docx", {
+        "doc_code": "ЕСТ-ПМ-80825-Р-1-СДС.КЖ", "revision": "1", "doc_type": "КЖ",
+        "revision_date_source": "stamp", "stamp_date": "2026-05-20"}, status="SAVED")
+
+    assert store.sync_kits(con) == 3
+    kits = store.list_kits(con)
+    assert len(kits) == 1, "документы одной папки должны попасть в один комплект"
+    assert kits[0]["kit_date"] == "2026-05-20"  # мода дат: 2 документа из 3
+    assert {db.get_file_by_id(con, i)["kit_id"] for i in (vor, so, kzh)} == {kits[0]["id"]}
+
+    info = kits_lib.kit_info(db.get_file_by_id(con, vor), kit_date=kits[0]["kit_date"])
+    assert info["kit_date"] == "2026-05-20"
+    assert "дата документа 09.02.2026" in info["kit_date_note"]
+    assert kits_lib.kit_info(db.get_file_by_id(con, so))["kit_date_note"] == ""
 
 
 def test_save_and_load_tables_keeps_empty_rows(tmp_path):

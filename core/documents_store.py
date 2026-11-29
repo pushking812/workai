@@ -48,25 +48,47 @@ def get_or_create_kit(
     connection: Any,
     code: str,
     revision: int = 0,
+    folder: str = "",
     kit_date: str = "",
-    folder: str | None = None,
 ) -> int:
-    """id комплекта (шифр + номер изменения + дата); создаёт запись при отсутствии."""
-    values = ((code or "").strip(), int(revision or 0), kit_date or "")
+    """id комплекта (шифр + номер изменения + папка); создаёт запись при отсутствии.
+
+    Дата комплекта — производное поле (`refresh_kit_date`): в ключ она не входит,
+    поэтому документы одной папки с разными датами штампов дают один комплект.
+    """
+    values = ((code or "").strip(), int(revision or 0), folder or "")
     row = connection.execute(
-        "SELECT id FROM kits WHERE code = ? AND revision = ? AND kit_date = ?", values
+        "SELECT id FROM kits WHERE code = ? AND revision = ? AND folder = ?", values
     ).fetchone()
     if row is not None:
-        if folder:
-            connection.execute("UPDATE kits SET folder = COALESCE(folder, ?) WHERE id = ?",
-                               (folder, int(row["id"])))
         return int(row["id"])
     cursor = connection.execute(
-        "INSERT INTO kits (code, revision, kit_date, folder) VALUES (?, ?, ?, ?)",
-        (*values, folder),
+        "INSERT INTO kits (code, revision, folder, kit_date) VALUES (?, ?, ?, ?)",
+        (*values, str(kit_date or "")[:10]),
     )
     connection.commit()
     return int(cursor.lastrowid)
+
+
+def refresh_kit_date(connection: Any, kit_id: int) -> str:
+    """Пересчитывает дату комплекта: мода дат его документов (при равенстве — поздняя)."""
+    rows = [dict(row) for row in connection.execute(
+        "SELECT path, revision_date, meta_json FROM files WHERE kit_id = ?", (int(kit_id),)
+    )]
+    date = kits.kit_date_for(rows)
+    connection.execute("UPDATE kits SET kit_date = ? WHERE id = ?", (date, int(kit_id)))
+    connection.commit()
+    return date
+
+
+def refresh_kit_dates(connection: Any) -> int:
+    """Пересчитывает даты всех комплектов. Возвращает число изменённых."""
+    changed = 0
+    for row in connection.execute("SELECT id, kit_date FROM kits ORDER BY id").fetchall():
+        date = refresh_kit_date(connection, int(row["id"]))
+        if str(row["kit_date"] or "") != date:
+            changed += 1
+    return changed
 
 
 def list_kits(connection: Any) -> list[dict[str, Any]]:
@@ -84,7 +106,7 @@ def set_file_kit(connection: Any, file_id: int, kit_id: int) -> None:
 
 
 def link_file_to_kit(connection: Any, file_id: int) -> int | None:
-    """Привязывает документ к комплекту (создаёт комплект при необходимости).
+    """Привязывает документ к комплекту папки (создаёт комплект при необходимости).
 
     Возвращает id комплекта или None, если шифр определить не удалось.
     """
@@ -95,17 +117,17 @@ def link_file_to_kit(connection: Any, file_id: int) -> int | None:
     code = info.get("kit_code") or ""
     if not code:
         return None
-    folder = (kits.folder_kit(row.get("path") or "") or {}).get("dir")
     kit_id = get_or_create_kit(
-        connection, code, int(info.get("kit_revision") or 0), info.get("kit_date") or "", folder
+        connection, code, int(info.get("kit_revision") or 0), info.get("kit_folder") or ""
     )
     if row.get("kit_id") != kit_id:
         set_file_kit(connection, int(row["id"]), kit_id)
+    refresh_kit_date(connection, kit_id)
     return kit_id
 
 
 def sync_kits(connection: Any) -> int:
-    """Проставляет `files.kit_id` по шифру и изменению из пути и штампа.
+    """Проставляет `files.kit_id` по шифру и изменению из пути и пересчитывает даты.
 
     Нужна для записей, сохранённых до версии 9, и для документов, у которых
     комплект определился позже. Возвращает число обновлённых файлов.
@@ -118,6 +140,7 @@ def sync_kits(connection: Any) -> int:
         kit_id = link_file_to_kit(connection, int(row["id"]))
         if kit_id is not None and row.get("kit_id") != kit_id:
             updated += 1
+    refresh_kit_dates(connection)
     return updated
 
 

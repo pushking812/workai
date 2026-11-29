@@ -121,12 +121,18 @@ function mergeRows(data) {
   for (const row of rows) {
     if (!row.doc_code) continue;
     const key = [row.doc_code, row.revision, row.revision_date].join("|");
-    if (!groups.has(key)) groups.set(key, new Set());
-    groups.get(key).add(row.hash);
+    if (!groups.has(key)) groups.set(key, new Map());
+    groups.get(key).set(row.hash, row.filename);
   }
   for (const row of rows) {
     const key = [row.doc_code, row.revision, row.revision_date].join("|");
-    row.is_variant = !!row.doc_code && groups.get(key).size > 1;
+    const group = groups.get(key);
+    row.is_variant = !!row.doc_code && !!group && group.size > 1;
+    // Файлы той же версии (шифр, изм., дата) — для пометки в строке: связь ВОР и СО
+    // по такой версии неоднозначна, какой документ нужен, решает пользователь.
+    row.variant_files = row.is_variant
+      ? [...group].filter(([hash]) => hash !== row.hash).map(([, name]) => name)
+      : [];
   }
   return rows;
 }
@@ -560,14 +566,25 @@ function fileRow(row) {
   tr.appendChild(check);
 
   const codeCell = cell(row.doc_code, "doc_code");
-  if (row.kit_problem || row.kit_forced) {
-    // Проблема с файлом: штамп не сходится с папкой комплекта (или принят в комплект вручную).
+  if (row.kit_problem || row.kit_forced || row.kit_date_note) {
+    // Проблема с файлом: штамп не сходится с папкой комплекта, документ принят в комплект
+    // вручную или своя дата документа не совпадает с датой комплекта (мода дат папки).
     tr.classList.add("kit-problem");
     codeCell.textContent = (row.doc_code || "") + " ⓘ";
-    codeCell.title = "Проблема с файлом: " + (row.kit_problem || "принят в комплект вручную");
+    const reason = row.kit_problem || (row.kit_forced ? "принят в комплект вручную" : "");
+    codeCell.title = ["Проблема с файлом: " + reason, row.kit_date_note]
+      .filter(Boolean).join(". ");
   }
   tr.appendChild(codeCell);
-  tr.appendChild(cell(row.revision, "revision"));
+  const revCell = cell(row.revision, "revision");
+  if (row.is_variant) {
+    // Та же версия лежит в нескольких файлах: пользователь сам решает, какой нужен.
+    revCell.textContent = (row.revision ?? "") + " ⓘ";
+    revCell.title = "Та же версия (шифр, изм., дата) есть ещё в файле: "
+      + row.variant_files.join(", ")
+      + ". Связь ВОР и СО по этой версии неоднозначна — оставьте нужный документ, лишний скройте";
+  }
+  tr.appendChild(revCell);
   const dateCell = cell(row.revision_date, "revision_date");
   if (row.revision_date && row.revision_date_source === "filename") {
     // дата взята из имени файла (новее даты штампа): пользователь должен это видеть

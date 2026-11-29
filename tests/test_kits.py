@@ -99,3 +99,63 @@ def test_controller_check_and_force(tmp_path):
     files = controller.get_files()["files"]
     assert files[0]["kit_forced"] is True
     assert controller.check_kits([file_id])["conflicts"] == []
+
+
+def test_document_date_prefers_stamp_date():
+    with_stamp = row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.СО",
+                     meta={"stamp_date": "2026-05-20"}, date="2026-02-09")
+    without = row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\b.docx", "ЕСТ-ПМ-80825-Р-1-АПС.ВОР",
+                  date="2026-02-09")
+    assert kits.document_date(with_stamp) == "2026-05-20"
+    assert kits.document_date(without) == "2026-02-09"
+
+
+def test_kit_date_is_mode_and_later_on_tie():
+    rows = [
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.СО",
+            meta={"stamp_date": "2026-02-09"}),
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\b.docx", "ЕСТ-ПМ-80825-Р-1-АПС.ВОР",
+            meta={"stamp_date": "2026-05-20"}),
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\c.docx", "ЕСТ-ПМ-80825-Р-1-АПС.КЖ",
+            meta={"stamp_date": "2026-05-20"}),
+    ]
+    assert kits.kit_date_for(rows) == "2026-05-20"  # мода: дата у двух документов из трёх
+    tie = [rows[0], rows[1]]
+    assert kits.kit_date_for(tie) == "2026-05-20"  # равенство частот — более поздняя
+    assert kits.kit_date_for([row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\d.docx",
+                                  "ЕСТ-ПМ-80825-Р-1-АПС.СО", date="")]) == ""
+
+
+def test_group_kits_by_folder_merges_document_dates():
+    same = ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\"
+    rows = [
+        row(same + "a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.СО", meta={"stamp_date": "2026-02-09"}, file_id=1),
+        row(same + "b.docx", "ЕСТ-ПМ-80825-Р-1-АПС.ВОР", meta={"stamp_date": "2026-05-20"}, file_id=2),
+    ]
+    groups = kits.group_kits(rows)
+    assert len(groups) == 1, "одна папка — один комплект, дата документа в ключ не входит"
+    assert [(key[0], key[1]) for key in groups] == [("ЕСТ-ПМ-80825-Р-1-АПС", 1)]
+    assert sorted(item["id"] for item in next(iter(groups.values()))) == [1, 2]
+
+
+def test_kit_info_uses_kit_date_and_notes_document_date():
+    info = kits.kit_info(
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.СО",
+            meta={"stamp_date": "2026-02-09"}),
+        kit_date="2026-05-20")
+    assert info["kit_date"] == "2026-05-20"
+    assert info["kit_date_note"] == "дата документа 09.02.2026 ≠ дата комплекта 20.05.2026"
+    assert info["kit_problem"] == ""  # расхождение дат — пометка, а не ошибка комплекта
+    same = kits.kit_info(
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\b.docx", "ЕСТ-ПМ-80825-Р-1-АПС.ВОР",
+            meta={"stamp_date": "2026-05-20"}),
+        kit_date="2026-05-20")
+    assert same["kit_date_note"] == ""
+
+
+def test_kit_folder_is_change_folder_or_file_folder():
+    inside = kits.kit_folder(
+        row(ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1\\Ред. формат\\a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.СО"))
+    assert inside == ROOT + "ЕСТ-ПМ-80825-Р-1-АПС\\ИЗМ1"
+    outside = kits.kit_folder(row("C:\\ВОР\\a.docx", "ЕСТ-ПМ-80825-Р-1-АПС.ВОР"))
+    assert outside == "C:\\ВОР"

@@ -14,16 +14,74 @@ def test_normalize_section_variants():
     assert cl.normalize_section("нет сечения") == ""
 
 
-def test_normalize_mark_lookalikes_and_composite():
+def test_normalize_mark_keeps_whole_brand():
+    """Ключ марки — вся марка: двойники и знаки не мешают, класс кабеля различается."""
     assert cl.normalize_mark("КВПЭфнг(А)-HF-5e 4x2x0,52") == cl.normalize_mark("КВПЭфнг(A)-HF-5E")
-    # составная ячейка: берётся первая марка
-    assert cl.normalize_mark("ПуГВнг(А)-LS цвет красный, ПуГВнг(А)-LS цвет синий") == cl.normalize_mark("ПуГВнг(А)-LS")
+    assert cl.normalize_mark("ППГнг(А)-HF") != cl.normalize_mark("ППГнг(А)-FRHF")
+    assert cl.normalize_mark("ППГнг(А)- FRHF") == cl.normalize_mark("ППГнг(А)-FRHF")
+    # составная ячейка: хвост («цвет красный») входит в ключ, разные цвета не склеиваются
+    assert cl.normalize_mark("ПуГВнг(А)-LS цвет красный") != cl.normalize_mark("ПуГВнг(А)-LS цвет синий")
 
 
 def test_mark_words_drop_category_word():
     assert "5e" in cl.mark_words("F/UTP Cat. 5e LSZH")
     assert "5e" in cl.mark_words("Витая пара F/UTP кат.5E 4х2х0,52 solid LSZH")
     assert "cat" not in cl.mark_words("F/UTP Cat. 5e LSZH")
+
+
+def test_mark_from_name_skips_service_words():
+    """СО без колонки «Тип, марка, обозначение»: марка — от служебных слов до сечения."""
+    assert cl.mark_from_name("Кабель силовой ПвБПнг(А)-HF 5х2,5") == cl.normalize_mark("ПвБПнг(А)-HF")
+    assert cl.mark_from_name("Кабель контрольный КПБПнг(А)-HF 19х2,5") == cl.normalize_mark("КПБПнг(А)-HF")
+    # хвост наименования после сечения в ключ не попадает, класс кабеля сохраняется
+    long_name = "Кабель силовой ППГнг(А)-FRHF 5х6 Кабеленесущие конструкции и сеть заземления"
+    assert cl.mark_from_name(long_name) == cl.normalize_mark("ППГнг(А)-FRHF")
+    assert cl.mark_from_name("Кабель силовой") == ""
+
+
+def test_pairs_do_not_mix_hf_and_frhf():
+    """HF и FRHF одного сечения — разные кабели: каждая марка берёт только свою строку СО."""
+    kzh = [{"Марка": "ППГнг(А)-HF", "Сечение": "5х6", "Длина": "490"},
+           {"Марка": "ППГнг(А)-FRHF", "Сечение": "5х6", "Длина": "238"}]
+    so = [{"Наименование": "Кабель силовой ППГнг(А)-HF 5х6", "Тип": "", "Ед": "м", "Кол": "490"},
+          {"Наименование": "Кабель силовой ППГнг(А)-FRHF 5х6", "Тип": "", "Ед": "м", "Кол": "270"}]
+    assert len(cl.so_groups(so)) == 2
+    pairs = {x["МаркаКЖ"]: x for x in cl.link(kzh, so)}
+    assert pairs["ППГнг(А)-HF"]["СО_м"] == 490 and pairs["ППГнг(А)-HF"]["Статус"] == "совпало"
+    assert pairs["ППГнг(А)-FRHF"]["СО_м"] == 270 and pairs["ППГнг(А)-FRHF"]["Статус"] == "СО больше"
+    assert {x["Режим"] for x in pairs.values()} == {"ключ"}
+
+
+def test_pair_marks_are_the_same_on_both_sides():
+    """Инвариант: в паре марка КЖ и марка СО — один и тот же ключ."""
+    kzh = [{"Марка": "ППГнг(А)-HF", "Сечение": "3х1,5", "Длина": "2806"},
+           {"Марка": "ППГнг(А)-FRHF", "Сечение": "3х1,5", "Длина": "2218"}]
+    so = [{"Наименование": "Кабель силовой ППГнг(А)-HF 3х1,5", "Тип": "", "Ед": "м", "Кол": "2642"},
+          {"Наименование": "Кабель силовой ППГнг(А)-FRHF 3х1,5", "Тип": "", "Ед": "м", "Кол": "2685"}]
+    records = cl.link(kzh, so)
+    assert len(records) == 2
+    for record in records:
+        assert record["КлючСО"], "у пары должна быть сторона СО"
+        assert record["КлючСО"].split("|")[0] == cl.normalize_mark(record["МаркаКЖ"])
+
+
+def test_so_groups_split_marks_when_type_is_empty():
+    """Одно сечение разных марок — разные группы.
+
+    Раньше марка бралась только из «Тип, марка, обозначение»: у СО без этой колонки все
+    марки сечения сливались в одну группу, она уходила в пару к одной марке КЖ, а вторая
+    оставалась «только в КЖ» (комплект ЭО1: 3х1,5 = 2685 + 787 + 2642 м).
+    """
+    so = [{"Наименование": "Кабель силовой ПвБПнг(А)-HF 3х1,5", "Тип": "", "Ед": "м", "Кол": "787"},
+          {"Наименование": "Кабель силовой ППГнг(А)-HF 3х1,5", "Тип": "", "Ед": "м", "Кол": "2642"}]
+    groups = cl.so_groups(so)
+    assert len(groups) == 2
+    assert sum(g["Длина"] for g in groups.values()) == 3429
+    kzh = [{"Марка": "ППГнг(А)-HF", "Сечение": "3х1,5", "Длина": "2642"},
+           {"Марка": "ПвБПнг(А)-HF", "Сечение": "3х1,5", "Длина": "787"}]
+    pairs = {x["МаркаКЖ"]: x for x in cl.link(kzh, so)}
+    assert {x["Статус"] for x in pairs.values()} == {"совпало"}
+    assert {x["Режим"] for x in pairs.values()} == {"ключ"}
 
 
 def test_so_meters_units():
@@ -180,13 +238,13 @@ def test_from_documents_links_kzh_and_so_rows(tmp_path):
     assert empty == [] and cl.summary(empty) == {"records": 0, "statuses": {}}
 
 
-def _add_sheet_document(connection, name, doc_type, canonical_rows):
+def _add_sheet_document(connection, name, doc_type, canonical_rows, kit="K"):
     """Документ с одной таблицей: шапка — канонические роли, строки — словари."""
     from core import database, documents_store
 
     file_id = database.add_file(
-        connection, "h_" + name, f"/x/K/ИЗМ0/{name}", name,
-        {"doc_code": f"K.{doc_type}", "doc_type": doc_type, "revision": "0",
+        connection, "h_" + name, f"/x/{kit}/ИЗМ0/{name}", name,
+        {"doc_code": f"{kit}.{doc_type}", "doc_type": doc_type, "revision": "0",
          "revision_date": "2026-05-20", "stamp_status": "OK"})
     headers = list(canonical_rows[0]) if canonical_rows else []
     documents_store.save_document_tables(connection, file_id, [{
@@ -271,4 +329,297 @@ def test_real_sds_kzh_vs_so():
     assert len(ok) >= 6
     assert ok["F/UTP Cat. 5e LSZH|4x2x0.52"]["Режим"] == "слова"
     assert ok["ТЗПпБПнг(А)-HF|52x4x0.9"]["КЖ_м"] == 1800
+
+
+
+
+def test_pivot_groups_sums_by_mark_and_section():
+    """Сводная книги `КЖ+СО`: марка → сечение → метры журнала и СО и число пар."""
+    records = [
+        {"Статус": "совпало", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
+         "КЖ_м": 10.0, "СО_м": 10.0},
+        {"Статус": "КЖ больше", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
+         "КЖ_м": 2.5, "СО_м": 1.0},
+        {"Статус": "только в СО", "МаркаКЖ": "", "Сечение": "1x2.5",
+         "КЖ_м": 0.0, "СО_м": 3.0},
+        {"Статус": "только в КЖ", "МаркаКЖ": "ТППнг(А)-HF", "Сечение": "",
+         "КЖ_м": 7.0, "СО_м": 0.0},
+    ]
+    groups = cl.pivot_groups(records)
+    # порядок марок — как в парах; пара без марки собирается в `EMPTY_MARK`
+    assert [group["Имя"] for group in groups] == ["ВВГнг(А)-LS", cl.EMPTY_MARK, "ТППнг(А)-HF"]
+    assert {group["Вид"] for group in groups} == {cl.PIVOT_KIND}
+    # две записи одной марки и сечения складываются: 12,5 - 11 = 1,5 и две пары
+    first = groups[0]
+    assert first["Строки"] == [("3x2.5", [12.5, 11.0, 1.5, 2], "")]
+    assert first["Итог"] == [12.5, 11.0, 1.5, 2]
+    assert first["Дети"] == []
+    assert groups[1]["Строки"] == [("1x2.5", [0.0, 3.0, -3.0, 1], "")]
+    # жильность журнала не заполнена — строка сводной всё равно есть
+    assert groups[2]["Строки"] == [(cl.EMPTY_SECTION, [7.0, 0.0, 7.0, 1], "")]
+    assert cl.pivot_groups([]) == [] and cl.pivot_groups(None) == []
+
+
+def test_kzh_row_without_mark_is_skipped():
+    """Строка журнала без марки в связь не идёт: пункт спецификации остаётся «только в СО»."""
+    kzh = [{"Марка": "", "Сечение": "3х2,5", "Длина": "10"}]
+    so = [{"Наименование": "Кабель ВВГнг(А)-LS", "Тип": "ВВГнг(А)-LS 3х2,5",
+           "Ед": "м", "Кол": "10"}]
+    records = cl.link(kzh, so)
+    assert [record["Статус"] for record in records] == [cl.ONLY_SO]
+    assert records[0]["МаркаКЖ"] == "" and records[0]["КЖ_м"] == 0.0
+
+
+def test_so_row_without_section_is_not_linked():
+    """Пункт спецификации без сечения в связь не идёт: строка журнала — «только в КЖ»."""
+    kzh = [{"Марка": "ВВГнг(А)-LS", "Сечение": "3х2,5", "Длина": "10"}]
+    so = [{"Наименование": "Кабель ВВГнг(А)-LS", "Тип": "ВВГнг(А)-LS", "Ед": "м", "Кол": "10"}]
+    assert cl.so_groups(so) == {}
+    assert [record["Статус"] for record in cl.link(kzh, so)] == [cl.ONLY_KZH]
+
+
+def test_kzh_without_section_links_by_mark_words():
+    """У журнала нет жильности — пара ищется по словам марки, если кандидат единственный."""
+    kzh = [{"Марка": "ТППнг(А)-HF", "Сечение": "", "Длина": "100"}]
+    so = [{"Наименование": "Кабель телефонный", "Тип": "ТППнг(А)-HF 20х2х0,64",
+           "Ед": "м", "Кол": "100"}]
+    records = cl.link(kzh, so)
+    assert [(record["Статус"], record["Режим"]) for record in records] == [("совпало", "слова")]
+    assert records[0]["Сечение"] == ""
+    assert records[0]["КлючСО"] == cl.normalize_mark("ТППнг(А)-HF") + "|20x2x0.64"
+
+
+def test_mark_from_name_without_section_takes_first_mark_word():
+    """Без сечения марка — первое значимое слово наименования, служебные пропускаются.
+
+    Хвост марки (`HF` после скобок) в этом случае теряется: ветка вызывается, только
+    когда сечение есть в типе, а в наименовании его нет, и тогда марка уже взята из
+    типа. Тест фиксирует поведение самой функции (двойники латиницы переводятся:
+    `н` -> `h`).
+    """
+    assert cl.mark_from_name("Кабель силовой ППГнг(А)-HF") == "ппгhг"
+    assert cl.mark_from_name("Кабель силовой OKL-5") == "okl5"
+    assert cl.mark_from_name("Провод ПуГВ") == cl.normalize_mark("ПуГВ")
+    assert cl.mark_from_name("Кабель силовой") == ""
+    assert cl.mark_from_name("") == ""
+
+
+def test_meters_text_for_notes():
+    """Метры в тексте замечаний `Ошибок`: целое без дробей, дробное — с запятой."""
+    from core import kit_report
+
+    assert kit_report._meters(10) == "10"
+    assert kit_report._meters(12.5) == "12,5"
+    assert kit_report._meters(0.125) == "0,125"
+    assert kit_report._meters("2 000") == "2000"
+    assert kit_report._meters(None) == "0"
+
+
+# Комплект книги `КЖ+СО`: шифр, номер изменения и дата у журнала и спецификации одни.
+LINK_KIT = "ЕСТ-ПМ-80825-Р-9-ЭС1"
+
+
+def _kzh_row(code, mark, section, length, start="Щит", end="Прибор"):
+    """Строка журнала: обозначение, трасса, марка, жильность и длина."""
+    return {"ОбозначениеКабеляПро": code, "Трасса|Начало": start, "Трасса|Конец": end,
+            "УчастокТрассыКаб": "", "КабельПровод|ПоПроекту|Марка": mark,
+            "КабельПровод|ПоПроекту|КолЧислоИСечЖил": section,
+            "КабельПровод|ПоПроекту|ДлинаМ": length}
+
+
+def _so_row(number, name, typ, qty, unit="м"):
+    """Строка спецификации: номер пункта, наименование, тип с маркой, единица и количество."""
+    return {"NПП": str(number), "НаименованиеИТехХар": name,
+            "ТипМаркаОбозначение": typ, "ЕдИзм": unit, "КолВо": qty}
+
+
+def _sheet_records(sheet):
+    """Строки листа книги словарями по шапке (значения как в книге)."""
+    header = [cell.value for cell in sheet[1]]
+    return [dict(zip(header, [cell.value for cell in row]))
+            for row in sheet.iter_rows(min_row=2)]
+
+
+def _pivot_by_mark(sheet):
+    """Сводная книги по (марка, сечение) и строка «Общий итог».
+
+    Строка марки — нулевой уровень `Структуры`, её сечения — первый; заголовки
+    итогов («Итог по марке …», «Общий итог») в группы не идут.
+    """
+    from core import pivot
+
+    groups, current, total = {}, "", []
+    for index, row in enumerate(sheet.iter_rows(min_row=2, values_only=True), start=2):
+        label = str(row[0] or "")
+        if label.startswith(pivot.TOTAL_LABEL):
+            total = list(row[1:])
+        elif sheet.row_dimensions[index].outline_level == 0:
+            if not label.startswith(pivot.SUBTOTAL_LABEL):
+                current = label
+        else:
+            groups[(current, label)] = list(row[1:])
+    return groups, total
+
+
+def _expected_pivot(records):
+    """Пересчёт сводной из пар `Итоговой`: (марка, сечение) → метры и число пар."""
+    groups: dict[tuple[str, str], list[float]] = {}
+    for record in records:
+        key = (record["МаркаКЖ"] or cl.EMPTY_MARK, record["Сечение"] or cl.EMPTY_SECTION)
+        entry = groups.setdefault(key, [0.0, 0.0, 0.0, 0])
+        entry[0] += record["КЖ_м"]
+        entry[1] += record["СО_м"]
+        entry[2] += record["Разница"]
+        entry[3] += 1
+    return groups, [sum(entry[index] for entry in groups.values()) for index in range(4)]
+
+
+def test_cable_link_book_sheets_agree(tmp_path):
+    """Книга `КЖ+СО` целиком: пары, отладочные листы, сводная, `Ошибки` и записи `links`.
+
+    Комплект собран так, чтобы были все статусы связи: три пары «совпало» (одна — с
+    повтором обозначения в журнале), «КЖ больше», «СО больше», «марка отличается»
+    (марки разные, а сечение и объём совпали), «только в КЖ» и «только в СО».
+    Строка журнала без марки в связь не идёт — её нет и в `Данные`.
+    """
+    import openpyxl
+
+    from api.controller import Controller
+    from core import database, documents_store, kit_report
+
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_sheet_document(connection, "кж.doc", "КЖ", [
+            _kzh_row("КЛ-1", "ВВГнг(А)-LS", "3х2,5", "10"),
+            _kzh_row("КЛ-2", "ВВГнг(А)-LS", "5х1,5", "20"),
+            _kzh_row("КЛ-3", "ППГнг(А)-HF", "3х1,5", "5"),
+            _kzh_row("КЛ-3", "ППГнг(А)-HF", "3х1,5", "2", start="Шкаф"),
+            _kzh_row("КЛ-4", "ПвБПнг(А)-HF", "3х1,5", "6"),
+            _kzh_row("КЛ-5", "КСБнг(А)-FRHF", "4х2х0,5", "70"),
+            _kzh_row("КЛ-6", "", "2х1", "8"),
+            _kzh_row("КЛ-7", "ВВГнг(А)-LS", "5х6", "12"),
+            _kzh_row("КЛ-8", "ВВГнг(А)-LS", "3х4", "5"),
+        ], kit=LINK_KIT)
+        so_id = _add_sheet_document(connection, "со.doc", "СО", [
+            _so_row(1, "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х2,5", "10"),
+            _so_row(2, "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 5х1,5", "15"),
+            _so_row(3, "Кабель ППГнг(А)-HF", "ППГнг(А)-HF 3х1,5", "7"),
+            _so_row(4, "Кабель ПвБПнг(А)-HF", "ПвБПнг(А)-HF 3х1,5", "6"),
+            _so_row(5, "Кабель", "КПСнг(А)-FRHF 4х2х0,5", "70"),
+            _so_row(6, "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х4", "8"),
+            _so_row(7, "Провод ПуГВ", "ПуГВ 1х2,5", "3"),
+        ], kit=LINK_KIT)
+    finally:
+        connection.close()
+
+    result = Controller(db).build_reports([kzh_id, so_id])
+    assert result["status"] == "ok"
+    book = next(item for item in result["books"] if item["doc_type"] == "КЖ+СО")
+    assert book["links"]["source_ids"] == [kzh_id]
+    assert book["links"]["target_ids"] == [so_id]
+    assert book["rows"] == 9  # 7 строк пар (пара с повтором раскрыта) и «только …»
+
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        assert workbook.sheetnames == [
+            "Метаданные", "Данные", "Итоговая", "Сводная",
+            "Пересечение", "Только_в_СО", "Только_в_КЖ", "Ошибки"]
+        # `Итоговая`: пары по марке и сечению в порядке документов, затем «только …»
+        summary = _sheet_records(workbook["Итоговая"])
+        pairs = [(row["Статус"], row["МаркаКЖ"] or "", row["Сечение"]) for row in summary]
+        assert pairs == [
+            ("совпало", "ВВГнг(А)-LS", "3x2.5"),
+            ("КЖ больше", "ВВГнг(А)-LS", "5x1.5"),
+            ("совпало", "ППГнг(А)-HF", "3x1.5"),
+            ("совпало", "ПвБПнг(А)-HF", "3x1.5"),
+            ("СО больше", "ВВГнг(А)-LS", "3x4"),
+            ("марка отличается", "КСБнг(А)-FRHF", "4x2x0.5"),
+            ("только в КЖ", "ВВГнг(А)-LS", "5x6"),
+            ("только в СО", "", "1x2.5"),
+        ]
+        assert [(row["КЖ_м"], row["СО_м"]) for row in summary] == [
+            (10, 10), (20, 15), (7, 7), (6, 6), (5, 8), (70, 70), (12, 0), (0, 3)]
+
+        # `Данные` — строки журнала против строк спецификации: у пары марки совпадают
+        data = _sheet_records(workbook["Данные"])
+        assert len(data) == 9
+        assert not [row for row in data if row["ОбозначениеКабеляПро"] == "КЛ-6"]
+        for row in data:
+            if row["Режим"] in ("ключ", "слова"):
+                assert cl.normalize_mark(row["КабельПровод|ПоПроекту|Марка"]) == \
+                    cl.normalize_mark(row["СО_ТипМаркаОбозначение"])
+        # повтор обозначения получает `Код позиции`, строки пары раскрыты обе
+        codes = [row["Код позиции"] for row in data if row["ОбозначениеКабеляПро"] == "КЛ-3"]
+        assert codes == ["КЛ-3", "КЛ-3#2"]
+
+        # отладочные листы — выборки строк `Данных`
+        assert len(_sheet_records(workbook["Пересечение"])) == 7
+        assert len(_sheet_records(workbook["Только_в_СО"])) == 1
+        assert len(_sheet_records(workbook["Только_в_КЖ"])) == 1
+
+        # `Сводная` = суммы `Итоговой`: марка → сечение, итоги марок и «Общий итог»
+        pivot_rows, total = _pivot_by_mark(workbook["Сводная"])
+        expected_rows, expected_total = _expected_pivot(summary)
+        assert pivot_rows == expected_rows
+        assert total == expected_total == [130, 119, 11, 8]
+        assert (cl.EMPTY_MARK, "1x2.5") in pivot_rows
+
+        # `Ошибки`: пары со статусом, отличным от «совпало», и повторы обозначений
+        assert [cell.value for cell in workbook["Ошибки"][1]] == \
+            list(kit_report.CABLE_LINK_ERRORS_HEADER)
+        errors = _sheet_records(workbook["Ошибки"])
+        label, note = kit_report.CABLE_LINK_ERRORS_HEADER
+        notes = {row[label]: row[note] for row in errors}
+        assert len(errors) == 6 and notes == {
+            "ВВГнг(А)-LS 5x1.5": "КЖ больше: КЖ 20 м, СО 15 м",
+            "ВВГнг(А)-LS 3x4": "СО больше: КЖ 5 м, СО 8 м",
+            "КСБнг(А)-FRHF 4x2x0.5": "марка отличается: КЖ 70 м, СО 70 м",
+            "ВВГнг(А)-LS 5x6": "только в КЖ: КЖ 12 м, СО 0 м",
+            "1x2.5": "только в СО: КЖ 0 м, СО 3 м",
+            "КЛ-3": "кж.doc: обозначение повторяется — 2 позиции (т. 1/3, т. 1/4; "
+                    "разные кабели под одним номером)",
+        }
+    finally:
+        workbook.close()
+
+    # Итог связи уходит в `links`: число пар и счётчики по статусам
+    connection = database.init_db(db)
+    try:
+        links = documents_store.list_links(connection, link_type=cl.LINK_TYPE)
+    finally:
+        connection.close()
+    assert len(links) == 1
+    assert links[0]["key_data"] == {
+        "records": 8,
+        "statuses": {"КЖ больше": 1, "СО больше": 1, "марка отличается": 1,
+                     "совпало": 3, "только в КЖ": 1, "только в СО": 1},
+    }
+
+
+def test_unresolved_headers_are_unique_by_document(tmp_path):
+    """Заголовки без роли: по документам без повторов, битые метаданные сборку не ломают."""
+    from core import database, kit_report
+
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        first = database.add_file(connection, "h_a", "/x/A/ИЗМ0/а.doc", "а.doc",
+                                  {"doc_type": "КЖ"})
+        second = database.add_file(connection, "h_b", "/x/B/ИЗМ0/б.doc", "б.doc",
+                                   {"doc_type": "КЖ"})
+        broken = database.add_file(connection, "h_c", "/x/C/ИЗМ0/в.doc", "в.doc",
+                                   {"doc_type": "КЖ"})
+        database.update_file_meta_by_id(
+            connection, first, {"mapping_unresolved": ["Трасса|Участок", "Хвост"]})
+        database.update_file_meta_by_id(
+            connection, second, {"mapping_unresolved": ["Хвост", "Лоток"]})
+        connection.execute("UPDATE files SET meta_json = ? WHERE id = ?",
+                           ("{битый json", broken))
+        connection.commit()
+        names = kit_report._unresolved_headers(
+            connection, [first, second, broken, first])
+    finally:
+        connection.close()
+    assert names == ["Трасса|Участок", "Хвост", "Лоток"]
 

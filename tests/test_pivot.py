@@ -262,6 +262,8 @@ def test_sections_kit_row_is_level_with_its_amount():
     assert not any(pivot.SUBTOTAL_LABEL in str(label) and "комплект" in str(label)
                    for label in labels)
 
+
+def test_drop_data_model_keeps_queries(tmp_path):
     """Снятие модели: части пивота и модели уходят, запросы и таблицы остаются."""
     if not os.path.isfile(TEMPLATE):
         pytest.skip("нет шаблона ВОР+СО (файлы .xlsx в .gitignore)")

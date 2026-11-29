@@ -163,7 +163,8 @@ def data_table(connection: Any, file_ids: list[int]) -> tuple[list[str], list[di
         document = database.get_file_by_id(connection, int(file_id))
         if document is None:
             continue
-        kit = kits.kit_info(document)
+        kit_row = documents_store.get_kit(connection, document.get("kit_id")) or {}
+        kit = kits.kit_info(document, kit_date=kit_row.get("kit_date"))
         head = {
             "ИмяФайла": document.get("filename") or "",
             "ШифрПроекта": kit["kit_code"] or _project_doc_code(document),

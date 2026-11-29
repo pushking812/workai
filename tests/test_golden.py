@@ -160,8 +160,8 @@ def _database(path: Path) -> Path:
     connection = database.init_db(str(path))
     try:
         connection.execute(
-            "INSERT INTO kits (id, code, revision, kit_date, folder) "
-            "VALUES (1, 'ЕСТ-АПС', 1, '2026-05-20', 'РД/АПС')")
+            "INSERT INTO kits (id, code, revision, folder, kit_date) "
+            "VALUES (1, 'ЕСТ-АПС', 1, 'РД/АПС', '2026-05-20')")
         connection.execute(
             "INSERT INTO files (id, hash, path, filename, status, doc_type, revision, "
             "revision_date, stamp_status, is_current, kit_id) "

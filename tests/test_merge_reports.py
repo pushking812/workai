@@ -213,7 +213,7 @@ def test_merged_vor_pivot_keeps_kit_sections_and_numbers(tmp_path):
     connection = database.init_db(db)
     try:
         kit_id = documents_store.get_or_create_kit(
-            connection, "ЕСТ-ПМ-80825-Р-1-АПС", 1, "2026-05-20")
+            connection, "ЕСТ-ПМ-80825-Р-1-АПС", 1, folder="РД/АПС", kit_date="2026-05-20")
         names = ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"]
         file_id = database.add_file(
             connection, "h_vor.docx", "/x/ВОР/vor.docx", "vor.docx",

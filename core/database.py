@@ -14,7 +14,9 @@ from typing import Any, Iterable
 
 # Путь от корня проекта, а не от папки запуска: иначе из другой папки открывается чужая (пустая) БД.
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "app.db")
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
+# Версия, где комплект — папка: ключ (шифр, изм., папка), дата комплекта — производное поле.
+SCHEMA_V11_VERSION = 11
 # Версия, убравшая колонку files.csv_path: данные документа живут только в БД.
 SCHEMA_V10_VERSION = 10
 # Версия, добавившая данные документов и отчёты в БД (ТЗ на переработку workai).
@@ -78,15 +80,18 @@ CREATE TABLE IF NOT EXISTS header_synonyms (
 
 # --- Схема v9: данные документов и отчёты живут в БД (ТЗ на переработку) -----
 
+# Схема v11: комплект — это папка (шифр + номер изменения + папка документа).
+# `kit_date` — производное поле: мода дат изменения документов папки, в ключ не входит.
+# БД тестовая (`docs/rework_plan.md`): при смене схемы её пересобирают, миграции не пишутся.
 CREATE_KITS_TABLE = """
 CREATE TABLE IF NOT EXISTS kits (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     code        TEXT    NOT NULL,
     revision    INTEGER NOT NULL DEFAULT 0,
+    folder      TEXT    NOT NULL DEFAULT '',
     kit_date    TEXT    NOT NULL DEFAULT '',
-    folder      TEXT,
     created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE(code, revision, kit_date)
+    UNIQUE(code, revision, folder)
 )
 """
 

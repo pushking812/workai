@@ -60,10 +60,15 @@ EMPTY_SECTION = "сечение не указано"
 _LOOKALIKE = str.maketrans("авекмнорстух", "abekmhopctyx")
 _SEC_RE = re.compile(r"\d+(?:[.,]\d+)?(?:\s*[xх×*]\s*\d+(?:[.,]\d+)?)+", re.IGNORECASE)
 _STOP = {"cat", "cat.", "кат", "кат.", "категории", "нг(а)", "нг", "кабель", "провод", "solid"}
+# Служебные слова наименования СО перед маркой: «Кабель силовой ПвБПнг(А)-HF 5х2,5».
+_NAME_STOP = {"кабель", "провод", "силовой", "контрольный", "гибкий", "монтажный",
+              "экранированный", "витая", "пара", "кабельный"}
 _CABLE_WORD = re.compile(r"кабел|провод|витая|шнур", re.IGNORECASE)
 _NOT_CABLE = re.compile(r"канал|лоток|короб|труб|штанг|хомут|держател", re.IGNORECASE)
 _CAT_RE = re.compile(r"(?<![^\W\d_])(?:cat|кат)\.?\s*(?=\d)")  # «Cat. 5e», «кат.5E» -> «5e»
 _SPLIT = re.compile(r"[\s,;()\[\]«»\"']+")
+# Знаки внутри марки убираются: `ППГнг(А)-HF` -> `ппгнгаhf`, `Cat. 5e` -> `cat5e`.
+_MARK_CLEAN = re.compile(r"[^0-9a-z\u0430-\u044f]+")
 
 
 def _t(x):
@@ -88,11 +93,15 @@ def normalize_section(text):
 
 
 def normalize_mark(text):
-    """Марка без сечения: нижний регистр, двойники -> латиница, без пробелов.
-    Составная ячейка («... цвет красный, ... цвет синий») даёт первую марку."""
+    """Ключ марки: вся марка без сечения, нижний регистр, двойники -> латиница, без знаков.
+
+    Класс кабеля различается: `ППГнг(А)-HF` -> `ппгнгаhf`, `ППГнг(А)-FRHF` ->
+    `ппгнгаfrhf`. Раньше бралось только первое слово, и обе марки сходились в
+    ключ `ппгнг`: пары строились по объёму всего сечения, а в `Пересечение`
+    к строке журнала подставлялись строки спецификации других марок.
+    """
     s = _SEC_RE.sub(" ", _t(text)).lower().replace("ё", "е")
-    first = [w for w in _SPLIT.split(s) if w]
-    return "".join(first[:1]).translate(_LOOKALIKE) if first else ""
+    return _MARK_CLEAN.sub("", "".join(_SPLIT.split(s))).translate(_LOOKALIKE)
 
 
 def mark_words(text):
@@ -139,9 +148,41 @@ def kzh_groups(rows):
     return out
 
 
+def mark_from_name(text):
+    """Марка из наименования СО: от служебных слов до сечения.
+
+    «Кабель силовой ППГнг(А)-FRHF 5х6 Кабеленесущие…» -> ключ `ппгнгаfrhf`:
+    марку берём перед сечением (идём назад до служебного слова), поэтому хвост
+    наименования после сечения в ключ не попадает, а класс кабеля (HF / FRHF)
+    сохраняется. В части спецификаций колонка «Тип, марка, обозначение» пустая,
+    и марка есть только в наименовании.
+    """
+    raw = _t(text)
+    match = _SEC_RE.search(raw)
+    head = raw[: match.start()] if match else raw
+    words = [word.strip(".,;:") for word in _SPLIT.split(head.lower().replace("ё", "е"))]
+    words = [word for word in words if word]
+    taken: list[str] = []
+    if match:
+        for word in reversed(words):
+            if word in _NAME_STOP or word in _STOP:
+                break
+            taken.insert(0, word)
+    else:
+        for word in words:
+            if word in _NAME_STOP or word in _STOP:
+                continue
+            taken.append(word)
+            break
+    if not taken:
+        return ""
+    return _MARK_CLEAN.sub("", "".join(taken)).translate(_LOOKALIKE)
+
+
 def so_groups(rows):
     """СО -> {(марка, сечение): {"Длина", "Строк", "Слова", "Строки"}}; только строки с длиной и сечением.
-    Сечение берётся из типа/марки, если там нет - из наименования; марка - тип без сечения."""
+    Сечение берётся из типа/марки, если там нет - из наименования; марка - тип без сечения,
+    а если «Тип, марка, обозначение» пустой - из наименования (`mark_from_name`)."""
     out = {}
     for r in rows:
         m = so_meters(r.get("Ед"), r.get("Кол"))
@@ -153,7 +194,7 @@ def so_groups(rows):
         sec = normalize_section(typ) or normalize_section(name)
         if not sec:
             continue
-        mark = normalize_mark(typ)
+        mark = normalize_mark(typ) or mark_from_name(name)
         key = (mark, sec)
         g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": [], "Строки": []})
         g["Длина"] += m

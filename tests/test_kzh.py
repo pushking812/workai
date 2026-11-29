@@ -18,6 +18,7 @@ import pytest
 from api.controller import Controller
 from core import database, documents_import, documents_store, kit_report, kit_rows, kzh, pivot, versions
 from core import cable_link
+from core.parsers.header_profiles import ParsedTable
 
 KIT_CODE = "ЕСТ-ПМ-80825-Р-1-ЭС1"
 
@@ -68,6 +69,25 @@ TRASS_HEADER = [
 TRASS_CANONICAL = [
     "ОбозначениеКабеляПро", "Трасса|Начало", "УчастокТрассыКаб", "Трасса|Конец",
     "ПроходЧерез|КабЛотокМ",
+]
+# Шапка с подколонками трассы (журналы ИСЦ, СКС, СЧ — версия словаря 12): все
+# подколонки получают роль `Трасса|Начало`/`Трасса|Конец`, а «Марка» в блоке
+# конца — отдельная роль только для БД (`kzh.KZH_DROPPED`). Значения подколонок
+# склеиваются в одну ячейку (`documents_import.join_roles`).
+SUB_TRACE_HEADER = [
+    "ОбозначениеКабеляПро",
+    "Трасса|Начало|СтойкаИсц", "Трасса|Начало|ПатчПанельКом", "Трасса|Начало|Порт",
+    "Трасса|Конец|Шкаф", "Трасса|Конец|ПатчПанельОптКро", "Трасса|Конец|Порт",
+    "Трасса|Конец|Марка",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
+]
+SUB_TRACE_CANONICAL = [
+    "ОбозначениеКабеляПро",
+    "Трасса|Начало", "Трасса|Начало", "Трасса|Начало",
+    "Трасса|Конец", "Трасса|Конец", "Трасса|Конец", "Трасса|Конец|Марка",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
 ]
 
 
@@ -161,6 +181,7 @@ def test_order_is_cable_columns_only():
     (CABLE_PIPES, CABLE_PIPES),
     (WRAPPED_HEADER, WRAPPED_CANONICAL),
     (TRASS_HEADER, TRASS_CANONICAL),
+    (SUB_TRACE_HEADER, SUB_TRACE_CANONICAL),
 ])
 def test_parser_headers_map_to_known_roles(tmp_path, headers, expected):
     """Все шапки КЖ из 22 файлов разбираются без «заголовков без роли»."""
@@ -655,3 +676,64 @@ def test_controller_builds_and_reuses_kzh_report(cable, tmp_path, monkeypatch):
 
     again = ctl.build_reports([file_id])
     assert again.get("reused") is True and again["skipped_existing"] == 1
+
+
+def _sub_trace_table() -> ParsedTable:
+    """Таблица журнала ИСЦ: шапка с подколонками трассы и одна строка документа."""
+    return ParsedTable(
+        headers=list(SUB_TRACE_HEADER),
+        rows=[["516/001", "SC4.16.1-7", "PP.4.16.1-7.1", "2",
+               "SC2.16.26-7", "PP.2.16.26-7-MI2-1E1", "2", "UFTP4-C6-S23-IN-LSZH-GY",
+               "UFTP4-C6-S23-IN-LSZH-GY", "4x2x0.5", "75"]],
+        profile="cable_basic",
+        hierarchical=True,
+    )
+
+
+def test_trace_sub_columns_are_joined(tmp_path):
+    """Подколонки трассы склеиваются в одну ячейку — шапка книги остаётся стандартной."""
+    connection = database.init_db(str(tmp_path / "t.db"))
+    try:
+        payload, unresolved = documents_import.table_payload(
+            connection, _sub_trace_table(), 1, merge_roles=True)
+    finally:
+        connection.close()
+    assert unresolved == []
+    row = payload["rows"][0]["canonical"]
+    assert row["Трасса|Начало"] == "SC4.16.1-7 / PP.4.16.1-7.1 / 2"
+    assert row["Трасса|Конец"] == "SC2.16.26-7 / PP.2.16.26-7-MI2-1E1 / 2"
+    # марка трассы — своя роль только для БД, марка кабеля не тронута
+    assert row["Трасса|Конец|Марка"] == "UFTP4-C6-S23-IN-LSZH-GY"
+    assert row["КабельПровод|ПоПроекту|Марка"] == "UFTP4-C6-S23-IN-LSZH-GY"
+
+
+def test_trace_join_skips_empty_and_repeats(tmp_path):
+    """Пустые подколонки и повторы («-» дважды, «ПортПлинт» дважды) не дублируются."""
+    table = ParsedTable(
+        headers=["Трасса|Начало|Помещение", "Трасса|Начало|ПортПлинт",
+                 "Трасса|Конец|Помещение", "Трасса|Конец|ПортПлинт", "Трасса|Конец|ПортПлинт"],
+        rows=[["Пом.0.16.25", "", "-", "-", "-"]],
+        profile="cable_basic",
+        hierarchical=True,
+    )
+    connection = database.init_db(str(tmp_path / "t.db"))
+    try:
+        payload, _unresolved = documents_import.table_payload(
+            connection, table, 1, merge_roles=True)
+    finally:
+        connection.close()
+    row = payload["rows"][0]["canonical"]
+    assert row["Трасса|Начало"] == "Пом.0.16.25"
+    assert row["Трасса|Конец"] == "-"
+
+
+def test_trace_sub_columns_keep_last_without_merge(tmp_path):
+    """Без склейки (ВОР, СО) поведение прежнее: побеждает последняя непустая колонка."""
+    connection = database.init_db(str(tmp_path / "t.db"))
+    try:
+        payload, _unresolved = documents_import.table_payload(connection, _sub_trace_table(), 1)
+    finally:
+        connection.close()
+    row = payload["rows"][0]["canonical"]
+    assert row["Трасса|Начало"] == "2"
+    assert row["Трасса|Конец"] == "2"

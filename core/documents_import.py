@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from core import database, documents_store
+from core import database, doc_types, documents_store
 from core.doc_converter import read_doc_stamp_source
 from core.parsers.docx_parser import extract_tables_with_lines
 from core.parsers.header_profiles import ParsedTable, parse_table
@@ -24,6 +24,8 @@ from core.transformer.fuzzy_matcher import find_best_match
 from core.transformer.schema_analyzer import analyze_and_save_schema, normalize_header
 
 NUMBER_ROLE = "NПП"
+# Разделитель значений одной роли: `|` занят уровнями шапки, `#` — кодом позиции.
+ROLE_SEPARATOR = " / "
 # Кэш .doc -> .docx: тот же каталог, что у консольного разбора папки.
 CONVERTED_DIR = os.path.join("data", "converted")
 
@@ -52,6 +54,25 @@ def canonical_columns(connection: Any, headers: list[str]) -> tuple[list[str], l
     return canonical, unresolved
 
 
+def join_roles(canonical: list[str], values: list[str]) -> dict[str, str]:
+    """Значения по ролям: несколько колонок одной роли склеиваются через ` / `.
+
+    Подколонки нестандартной шапки КЖ («Трасса|Начало|Стойка», `…|ПатчПанель`,
+    `…|Порт`) получают одну роль, поэтому их значения идут в одну ячейку в порядке
+    колонок документа. Пустые и повторяющиеся значения пропускаются: в книге
+    колонка остаётся одной, как у стандартной шапки, а видно всё, что в документе.
+    """
+    parts: dict[str, list[str]] = {}
+    for name, value in zip(canonical, values):
+        text = str(value if value is not None else "").strip()
+        if not name or not text:
+            continue
+        items = parts.setdefault(name, [])
+        if text not in items:
+            items.append(text)
+    return {name: ROLE_SEPARATOR.join(items) for name, items in parts.items()}
+
+
 def _number_column(canonical: list[str]) -> int | None:
     for index, name in enumerate(canonical):
         if name == NUMBER_ROLE:
@@ -64,8 +85,15 @@ def table_payload(
     parsed: ParsedTable,
     table_no: int,
     fallback_headers: list[str] | None = None,
+    *,
+    merge_roles: bool = False,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Таблица в формате `documents_store.save_document_tables` и несопоставленные заголовки."""
+    """Таблица в формате `documents_store.save_document_tables` и несопоставленные заголовки.
+
+    `merge_roles` — значения нескольких колонок одной роли склеиваются (`join_roles`).
+    Так приводится к стандартной шапка КЖ с подколонками трассы; у остальных типов
+    колонка с ролью одна, и прежнее поведение (побеждает последняя непустая) остаётся.
+    """
     headers = list(parsed.headers) or list(fallback_headers or [])
     canonical, unresolved = canonical_columns(connection, headers)
     number_column = _number_column(canonical)
@@ -78,11 +106,14 @@ def table_payload(
         else:
             row_no = values[0] if values else ""
         is_empty = not any(value.strip() for value in values)
-        canonical_row = {
-            name: value
-            for name, value in zip(canonical, values)
-            if name and value.strip()
-        }
+        if merge_roles:
+            canonical_row = join_roles(canonical, values)
+        else:
+            canonical_row = {
+                name: value
+                for name, value in zip(canonical, values)
+                if name and value.strip()
+            }
         rows.append({
             "row_index": index,
             "row_no_original": row_no.strip() or None,
@@ -114,6 +145,9 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     file_id = int(document["id"])
     path = document.get("path") or ""
     file_hash = document.get("hash") or ""
+    # Подколонки трассы есть только в кабельных журналах: у ВОР и СО колонка с
+    # ролью одна, и склейка не нужна (там же лежит вывод, сверяемый с PQ).
+    merge_roles = document.get("doc_type") == doc_types.CABLE_LOG
     try:
         # `.doc` сначала конвертируется в `.docx` (кэш в `data/converted`).
         source = read_doc_stamp_source(path, CONVERTED_DIR) if path else path
@@ -144,7 +178,8 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
             continue
         if schema_hash is None and any(parsed.headers):
             schema_hash = analyze_and_save_schema(connection, parsed.headers, file_hash)
-        item, missing = table_payload(connection, parsed, len(payload) + 1, first_headers)
+        item, missing = table_payload(connection, parsed, len(payload) + 1, first_headers,
+                                      merge_roles=merge_roles)
         if not item["rows"]:
             continue
         if schema_hash and not mapping_saved:

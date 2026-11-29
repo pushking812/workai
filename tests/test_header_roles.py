@@ -134,3 +134,21 @@ def test_controller_returns_header_roles(tmp_path):
     result = Controller(db_path=_db(tmp_path)).get_header_roles()
     assert result["status"] == "ok"
     assert [group["doc_type"] for group in result["types"]] == ["ВОР", "СО", "КЖ"]
+
+
+def test_trace_sub_columns_resolve_and_stay_out_of_book(tmp_path):
+    """Подколонки трассы находят роль в справочнике и не расширяют книгу КЖ."""
+    db_path = str(tmp_path / "t.db")
+    connection = database.init_db(db_path)
+    try:
+        _add(connection, "sub.doc", "КЖ",
+             ["Трасса|Начало|Стойка", "Трасса|Конец|Шкаф", "Трасса|Конец|Марка"],
+             ["", "", ""])
+    finally:
+        connection.close()
+
+    kzh_group = {group["doc_type"]: group for group in _types(db_path)}["КЖ"]
+    assert kzh_group["unresolved"] == []
+    assert "Трасса|Конец|Марка" in kzh_group["roles"]
+    # новая роль — только для БД: в книгу идут те же 7 колонок
+    assert kzh_group["book"] == list(kzh.KZH_ORDER)

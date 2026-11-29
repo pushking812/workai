@@ -17,7 +17,7 @@ def test_fresh_db_has_v9_tables_and_kit_column(tmp_path):
     columns = {row["name"] for row in con.execute("PRAGMA table_info(files)")}
     assert "kit_id" in columns
     assert "csv_path" not in columns  # v10: CSV в пайплайне больше нет
-    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 11
+    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 12
 
 
 def test_old_v8_db_is_migrated_without_data_loss(tmp_path):

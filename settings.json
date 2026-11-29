@@ -155,8 +155,8 @@
   ],
   "background_mode": true,
   "interval_minutes": 60,
-  "force_update": true,
-  "drop_stale_reports": true,
+  "force_update": false,
+  "drop_stale_reports": false,
   "use_viewer": false,
   "ui": {
     "sort": {

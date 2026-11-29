@@ -15,8 +15,9 @@
 
 Строки идут в порядке файлов, таблиц и строк документа; пустые строки
 пропускаются. Строка-раздел журнала («КЛ-6кВ» — объединённая ячейка на всю ширину
-таблицы) в данные не идёт: её текст пишется в колонку `Раздел` и тянется вниз до
-следующего раздела, как у СО (`core.pq_model.so_table`), поэтому структура листа
+таблицы или одна ячейка второй колонки) в данные не идёт: её текст пишется в
+колонку `Раздел` и тянется вниз до следующего раздела, как у СО
+(`core.pq_model.so_table`), поэтому структура листа
 `Данные` строится по разделам (`report_book.apply_section_levels`). Колонка
 `ДлинаМ` пишется числом (`report_book.apply_model_formats`), остальное — текстом
 как в документе.
@@ -92,18 +93,27 @@ def value(name: str, raw: Any) -> Any:
     return raw
 
 
-def section_name(values: Sequence[Any]) -> str:
+def section_name(values: Sequence[Any], *, single: bool = False) -> str:
     """Название раздела из строки журнала; пусто — строка разделом не является.
 
-    В docx раздел журнала — объединённая ячейка на всю ширину таблицы, поэтому
-    парсер отдаёт его текст в каждой колонке (та же проверка, что при разборе
-    шапки: `core.parsers.header_profiles._is_section_row`). Строка с одним
-    заполненным значением разделом не считается — это может быть обрывок данных.
+    `values` — значения по всем колонкам таблицы в её порядке. В docx раздел
+    журнала — объединённая ячейка на всю ширину таблицы, поэтому парсер отдаёт
+    его текст в каждой колонке (та же проверка, что при разборе шапки:
+    `core.parsers.header_profiles._is_section_row`). В части журналов подпись
+    набрана одной ячейкой второй колонки («КЛ-6кВ» в ЭС1) — её видит `single`.
+
+    `single` — одиночное значение тоже раздел. Первая колонка не в счёт: там
+    обозначение кабеля, и одиночное значение в ней разделом не бывает — это
+    обрывок строки, а не заголовок.
     """
     filled = [str(item).strip() for item in values if str(item if item is not None else "").strip()]
-    if len(filled) >= 2 and len(set(filled)) == 1:
+    if not filled or len(set(filled)) != 1:
+        return ""
+    if len(filled) >= 2:
         return filled[0]
-    return ""
+    if not single:
+        return ""
+    return "" if str(values[0] if values else "").strip() else filled[0]
 
 
 def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
@@ -116,7 +126,10 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
     таблицы — по `table_no`, строки — по `row_index`. Пустые строки документа и
     строки, где не заполнена ни одна каноническая колонка книги, пропускаются: в
     книгу идут только данные. Строка-раздел (`section_name`) запоминается и
-    передаётся в колонку `Раздел` следующих строк таблицы.
+    передаётся в колонку `Раздел` следующих строк таблицы. Раздел ищется по всем
+    колонкам таблицы (`canonical_headers`), а не только по книжным: если подпись
+    набрана одной ячейкой второй колонки, она тоже раздел — при условии, что ниже
+    в таблице есть данные (обрывок строки в конце разделом не считается).
     """
     roles = _book_columns(connection)
     columns = list(IDENTITY) + [SECTION] + roles
@@ -125,13 +138,21 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
         document = database.get_file_by_id(connection, file_id) or {}
         filename = document.get("filename") or ""
         for table in documents_store.load_tables(connection, file_id):
+            headers = list(table.get("canonical_headers") or [])
+            stored = documents_store.load_rows(connection, table["id"])
+            # Раздел одной ячейкой засчитывается, только если ниже есть заполненные
+            # строки: хвост оборванной строки (перенос «Участка трассы») — не раздел.
+            last_filled = max((position for position, item in enumerate(stored)
+                               if item.get("canonical")), default=-1)
             section = ""
-            for row in documents_store.load_rows(connection, table["id"]):
+            for position, row in enumerate(stored):
                 canonical = row.get("canonical") or {}
                 values = [canonical.get(name) or "" for name in roles]
                 if row.get("is_empty") or not any(str(item).strip() for item in values):
                     continue
-                title = section_name(values)
+                title = section_name(
+                    [canonical.get(name) or "" for name in headers or canonical],
+                    single=position < last_filled)
                 if title:
                     section = title
                     continue

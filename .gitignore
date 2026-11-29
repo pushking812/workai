@@ -23,3 +23,6 @@ _run_all.py
 _vor_*
 1.py
 *.bak
+
+# Покрытие тестов
+.coverage

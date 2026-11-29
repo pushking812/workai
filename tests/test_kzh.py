@@ -314,6 +314,104 @@ def test_section_row_becomes_section_column(tmp_path):
     assert {child["Имя"] for group in groups for child in group["Дети"]} == {"ВВГнг(А)-LS"}
 
 
+def _section_row(index, name, column="Трасса|Начало"):
+    """Строка-раздел журнала: подпись одной ячейкой (вторая колонка таблицы)."""
+    return {"row_index": index, "cells": ["", name], "is_empty": False,
+            "canonical": {column: name}}
+
+
+def _cable_row(index, code, mark="ВВГнг(А)-LS", section="3х2,5", length="10"):
+    """Строка данных журнала с полным набором книжных ролей."""
+    return {"row_index": index, "cells": [code], "is_empty": False, "canonical": {
+        "ОбозначениеКабеляПро": code, "Трасса|Начало": "Щит", "Трасса|Конец": "Прибор",
+        "КабельПровод|ПоПроекту|Марка": mark,
+        "КабельПровод|ПоПроекту|КолЧислоИСечЖил": section,
+        "КабельПровод|ПоПроекту|ДлинаМ": length}}
+
+
+def test_section_label_in_one_cell_becomes_section(tmp_path):
+    """Раздел одной ячейкой второй колонки («КЛ-6кВ» в ЭС1) — тоже раздел."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            _section_row(1, "КЛ-6кВ"),
+            _cable_row(2, "W1.1"),
+            _section_row(3, "КЛ-0,4кВ"),
+            _cable_row(4, "N1.1"),
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    section = columns.index(kzh.SECTION)
+    code = columns.index(kzh.KZH_ORDER[0])
+    assert [row[code] for row in rows] == ["W1.1", "N1.1"]
+    assert [row[section] for row in rows] == ["КЛ-6кВ", "КЛ-0,4кВ"]
+
+
+def test_section_label_in_first_column_stays_data(tmp_path):
+    """Одиночное значение в первой колонке — обозначение кабеля, а не раздел."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            _cable_row(1, "989/457"),
+            {"row_index": 2, "cells": ["989/458"], "is_empty": False,
+             "canonical": {"ОбозначениеКабеляПро": "989/458"}},
+            _cable_row(3, "989/459"),
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    section = columns.index(kzh.SECTION)
+    code = columns.index(kzh.KZH_ORDER[0])
+    assert [row[code] for row in rows] == ["989/457", "989/458", "989/459"]
+    assert {row[section] for row in rows} == {""}
+
+
+def test_section_label_at_table_end_stays_data(tmp_path):
+    """Хвост оборванной строки (одиночное значение в конце таблицы) — не раздел."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            _cable_row(1, "5601/0000", mark="ТЗПпБПнг(А)-HF", section="27x4x0,9", length="1750"),
+            {"row_index": 2, "cells": ["пом. 8г по сущ. кабельным конструкциям"],
+             "is_empty": False,
+             "canonical": {"Трасса|Начало": "пом. 8г по сущ. кабельным конструкциям"}},
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    section = columns.index(kzh.SECTION)
+    assert len(rows) == 2
+    assert {row[section] for row in rows} == {""}
+
+
+def test_section_spread_over_columns_outside_book_roles(tmp_path):
+    """Раздел виден по всем колонкам таблицы, а не только по книжным (ЭС1 изм. 0).
+
+    «КЛ-6кВ» стоит одной ячейкой трассы и объединённой ячейкой бирок; в книжные
+    роли попадает только трасса, и прежняя проверка раздел не видела.
+    """
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_cable(connection, rows=[
+            {"row_index": 1, "cells": ["", "КЛ-6кВ"], "is_empty": False,
+             "canonical": {"Трасса|Начало": "КЛ-6кВ", "NКабеляИЦвеБир": "КЛ-6кВ",
+                           "МаркировкаКабелей|СторонаБирки|Лицевая": "КЛ-6кВ",
+                           "МаркировкаКабелей|СторонаБирки|Оборотная": "КЛ-6кВ"}},
+            _cable_row(2, "W1.1", mark="ПвБПнг(А)-HF", section="3х70/35", length="8"),
+        ])
+        columns, rows = kzh.build(connection, [file_id])
+    finally:
+        connection.close()
+    section = columns.index(kzh.SECTION)
+    code = columns.index(kzh.KZH_ORDER[0])
+    assert [(row[code], row[section]) for row in rows] == [("W1.1", "КЛ-6кВ")]
+
+
 def test_pivot_groups_tree_by_section_and_mark():
     """Сводная КЖ: раздел → тип кабеля → марка и жильность, длины суммируются."""
     columns = list(kzh.COLUMNS)

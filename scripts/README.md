@@ -265,7 +265,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pq_eval.ps1 -Workboo
 ## Помещения и справочник (подробно: `docs/rooms.md`)
 
 ### rooms_to_excel.py
-Сводит PDF-экспликации из `ДопФайлы\Помещения` в `data/exports/Помещения.xlsx` (листы «Помещения», «Проверка», «Файлы», «Сверка_CSV», «Сверка_AI»). Ключ `--ocr_with_ai`: файлы без текстового слоя целиком уходят в модель (нужен ключ `ASK_API_KEY` или `ai_api_key` в `data/config.json`).
+Сводит PDF-экспликации из `ДопФайлы\Помещения` в `data/exports/Помещения.xlsx` (листы «Помещения», «Проверка», «Файлы», «Сверка_CSV», «Сверка_AI»). Ключ `--ocr_with_ai`: файлы без текстового слоя целиком уходят в модель (нужен ключ `ASK_API_KEY` или `ai_api_key` в `%APPDATA%/workai/state.json`).
 
     python -m scripts.rooms_to_excel
 

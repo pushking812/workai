@@ -1137,7 +1137,7 @@ async function loadSettings() {
 
 function showAiKeyState(s) {
   $("ai-key-state").textContent = s.ai_key_from_env ? "Ключ взят из переменной окружения ASK_API_KEY."
-    : s.ai_key_set ? "Ключ сохранён (в data/config.json)." : "Ключ не задан: AI работать не будет.";
+    : s.ai_key_set ? `Ключ сохранён (в ${s.state_path || "state.json"}).` : "Ключ не задан: AI работать не будет.";
 }
 
 async function saveAiSettings(withKey) {

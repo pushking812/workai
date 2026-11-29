@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from core import document_report, kit_report, report_merge
+from core import config, document_report, kit_report, report_merge
 
 
 @pytest.fixture(autouse=True)
@@ -20,4 +20,13 @@ def reports_in_tmp(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(kit_report, "REPORTS_KITS_ROOT", str(root / "kits"))
     monkeypatch.setattr(report_merge, "MERGED_ROOT", str(root / "merged"))
     monkeypatch.setattr(document_report, "REPORTS_ROOT", str(root / "documents"))
+    return root
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path_factory, monkeypatch):
+    """Настройки проекта и машинный слой — во временной папке: реальные файлы не трогаем."""
+    root = tmp_path_factory.mktemp("settings")
+    monkeypatch.setattr(config, "PROJECT_ROOT", str(root))
+    monkeypatch.setenv("WORKAI_STATE_DIR", str(root / "state"))
     return root

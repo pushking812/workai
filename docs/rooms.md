@@ -47,7 +47,7 @@
 
 ## 5. AI (Ask API)
 
-- Клиент `core/ai_client.py`. Ключ: переменная `ASK_API_KEY`, иначе `ai_api_key` в `data/config.json` (`data/` в `.gitignore`). Настройки `use_ai`, `ai_api_key`, `ai_model`; окно получает `config.public_view` (ключ скрыт). Чекбокс «Использовать AI» остаётся, потому что данные уходят на внешний сервер.
+- Клиент `core/ai_client.py`. Ключ: переменная `ASK_API_KEY`, иначе `ai_api_key` в машинном слое настроек `%APPDATA%/workai/state.json` (переносимые настройки — `settings.json` в git). Настройки `use_ai`, `ai_api_key`, `ai_model`; окно получает `config.public_view` (ключ скрыт). Чекбокс «Использовать AI» остаётся, потому что данные уходят на внешний сервер.
 - Для PDF: `kind: "pdf"`, `application/pdf`. Подробности в `docs/Ask API docs.txt`.
 - Правило: в модель идут только точечные случаи после сужения алгоритмом; исключение — файлы без текстового слоя целиком.
 

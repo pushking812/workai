@@ -1,4 +1,12 @@
-"""Настройки приложения: хранятся в `data/config.json` между сессиями."""
+"""Настройки приложения: переносимые — в `settings.json`, машинные — в профиле.
+
+`settings.json` лежит в корне проекта и хранится в git: после `git pull` настройки
+приложения и интерфейса приезжают вместе с кодом. Секрет AI и координаты окна
+переносить между машинами нельзя, поэтому они живут отдельно — в
+`%APPDATA%/workai/state.json` (папку меняет переменная `WORKAI_STATE_DIR`).
+Пути внутри проекта (`root`, `directories`) в файле записаны относительно корня
+клона, чтобы настройки работали в другом локальном репозитории.
+"""
 
 from __future__ import annotations
 
@@ -8,7 +16,13 @@ from typing import Any
 
 from core.doc_types import KNOWN_DOC_TYPES
 
-CONFIG_PATH = os.path.join("data", "config.json")
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+# Переносимые настройки — в git; старый `data/config.json` — источник миграции.
+SHARED_FILE = "settings.json"
+LEGACY_FILE = os.path.join("data", "config.json")
+# Машинные настройки: секрет и координаты окна на конкретном мониторе.
+STATE_FILE = "state.json"
+STATE_KEYS = ("ai_api_key", "viewer_geometry")
 
 DEFAULTS: dict[str, Any] = {
     "directories": [],
@@ -41,11 +55,14 @@ DEFAULTS: dict[str, Any] = {
 
 
 def public_view(settings: dict[str, Any]) -> dict[str, Any]:
-    """Настройки для окна: ключ AI наружу не отдаётся, только признак «ключ есть»."""
+    """Настройки для окна: ключ AI наружу не отдаётся, только признаки «ключ есть»."""
     data = dict(settings)
     data["ai_key_set"] = bool(os.environ.get("ASK_API_KEY") or data.get("ai_api_key"))
     data["ai_key_from_env"] = bool(os.environ.get("ASK_API_KEY"))
     data.pop("ai_api_key", None)
+    # Окну нужны пути файлов настроек: подсказка, где лежит ключ AI.
+    data["settings_path"] = settings_path()
+    data["state_path"] = state_path()
     return data
 
 
@@ -128,7 +145,6 @@ def _normalize_ui(raw: Any) -> dict[str, Any]:
         ui["expanded"] = [k for k in raw["expanded"] if isinstance(k, str)]
     return ui
 
-
 def _normalize(raw: Any) -> dict[str, Any]:
     data = dict(DEFAULTS)
     data["known_types"] = list(KNOWN_DOC_TYPES)
@@ -178,28 +194,154 @@ def _normalize(raw: Any) -> dict[str, Any]:
     return data
 
 
-def load_config(path: str | None = None) -> dict[str, Any]:
-    """Читает конфиг; при отсутствии или порче файла возвращает значения по умолчанию."""
+def settings_path() -> str:
+    """Переносимые настройки: `settings.json` в корне проекта (отслеживается git)."""
+    return os.path.join(PROJECT_ROOT, SHARED_FILE)
+
+
+def legacy_path() -> str:
+    """Прежнее место настроек — `data/config.json` (`data/` в `.gitignore`)."""
+    return os.path.join(PROJECT_ROOT, LEGACY_FILE)
+
+
+def state_dir() -> str:
+    """Папка машинных настроек: `WORKAI_STATE_DIR` или `%APPDATA%/workai`."""
+    override = os.environ.get("WORKAI_STATE_DIR")
+    if override:
+        return override
+    base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "workai")
+
+
+def state_path() -> str:
+    """Машинные настройки (ключ AI, геометрия окна) — вне репозитория."""
+    return os.path.join(state_dir(), STATE_FILE)
+
+
+def _is_absolute(path: str) -> bool:
+    return bool(path) and (os.path.isabs(path) or (len(path) > 1 and path[1] == ":"))
+
+
+def _absolute(path: str) -> str:
+    """Путь из файла: относительный считается от корня проекта (другой клон)."""
+    if not path or _is_absolute(path):
+        return path
+    return os.path.normpath(os.path.join(PROJECT_ROOT, path))
+
+
+def _relative(path: str) -> str:
+    """Путь внутри проекта — относительно корня клона; чужой остаётся абсолютным."""
+    if not path or not _is_absolute(path):
+        return path
     try:
-        with open(path or CONFIG_PATH, encoding="utf-8") as handle:
-            return _normalize(json.load(handle))
+        rel = os.path.relpath(path, PROJECT_ROOT)
+    except ValueError:  # другой диск
+        return path
+    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep):
+        return path
+    return rel
+
+
+def _absolutize(data: dict[str, Any]) -> dict[str, Any]:
+    """Пути наружу — абсолютные: окно и скрипты работают с файловой системой."""
+    data = dict(data)
+    data["root"] = _absolute(data.get("root") or "")
+    data["directories"] = [_absolute(p) for p in data.get("directories") or []]
+    return data
+
+
+def _read(path: str) -> dict[str, Any]:
+    """Содержимое файла настроек; битый или отсутствующий файл — пустой словарь."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
     except (OSError, ValueError):
-        return _normalize(None)
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write(path: str, data: dict[str, Any]) -> None:
+    """Атомарная запись с переводом строки в конце: дифф в git не «дёргается». """
+    folder = os.path.dirname(path)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+    os.replace(tmp, path)
+
+
+def _shared(data: dict[str, Any]) -> dict[str, Any]:
+    """Переносимая часть в порядке `DEFAULTS`; пути — относительно корня клона."""
+    shared: dict[str, Any] = {}
+    for key in DEFAULTS:
+        if key in STATE_KEYS:
+            continue
+        shared[key] = data.get(key, DEFAULTS[key])
+    shared["root"] = _relative(shared.get("root") or "")
+    directories = shared.get("directories")
+    if isinstance(directories, list):
+        shared["directories"] = [_relative(p) for p in directories if isinstance(p, str)]
+    return shared
+
+
+def _store(data: dict[str, Any]) -> None:
+    """Пишет оба слоя: `settings.json` (git) и `state.json` (профиль машины)."""
+    _write(settings_path(), _shared(data))
+    _write(state_path(), {key: data.get(key, DEFAULTS[key]) for key in STATE_KEYS})
+
+
+def migrate_legacy() -> bool:
+    """Разовый перенос `data/config.json` в `settings.json` + `state.json`."""
+    if os.path.exists(settings_path()):
+        return False
+    legacy = legacy_path()
+    if not os.path.exists(legacy):
+        return False
+    _store(_normalize(_read(legacy)))
+    return True
+
+
+def load_config(path: str | None = None) -> dict[str, Any]:
+    """Читает настройки; при отсутствии или порче файла — значения по умолчанию.
+
+    Явный `path` — один файл (тесты и утилиты). Без пути: миграция старого конфига,
+    затем переносимые настройки проекта и поверх них машинный слой.
+    """
+    if path is not None:
+        return _normalize(_read(path))
+    migrate_legacy()
+    data = _read(settings_path())
+    state = _read(state_path())
+    for key in STATE_KEYS:
+        if key in state:
+            data[key] = state[key]
+    return _absolutize(_normalize(data))
 
 
 def save_config(settings: dict[str, Any], path: str | None = None) -> dict[str, Any]:
-    """Сохраняет настройки (только известные ключи) и возвращает записанное."""
-    target = path or CONFIG_PATH
+    """Сохраняет настройки (только известные ключи) и возвращает записанное.
+
+    Без явного `path` настройки делятся на два слоя: `settings.json` в git и
+    `state.json` в профиле машины; пути наружу возвращаются абсолютными.
+    """
+    if path is not None:
+        merged = _normalize(_read(path))
+        if isinstance(settings, dict):
+            merged.update({k: v for k, v in settings.items() if k in DEFAULTS})
+        data = _normalize(merged)
+        _write(path, data)
+        return data
+    migrate_legacy()
     # Частичное обновление: ключи, которых нет в `settings`, сохраняют прежнее значение.
-    merged = load_config(target)
+    merged = _normalize(_read(settings_path()))
+    state = _read(state_path())
+    for key in STATE_KEYS:
+        if key in state:
+            merged[key] = state[key]
     if isinstance(settings, dict):
         merged.update({k: v for k, v in settings.items() if k in DEFAULTS})
     data = _normalize(merged)
-    folder = os.path.dirname(target)
-    if folder:
-        os.makedirs(folder, exist_ok=True)
-    tmp = target + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-    os.replace(tmp, target)
-    return data
+    _store(data)
+    return _absolutize(data)

@@ -426,7 +426,7 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
 
 def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]],
                              extra: list[list[str]] | None = None) -> int:
-    """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `совпало`.
+    """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `объёмы совпали`.
 
     `extra` — замечания по журналу (повторяющиеся обозначения кабеля),
     строки `[обозначение, замечание]`.
@@ -441,7 +441,7 @@ def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]],
             continue
         label = " ".join(str(record.get(name) or "").strip()
                          for name in ("МаркаКЖ", "Сечение")).strip()
-        rows.append([label, "%s: КЖ %s м, СО %s м" % (
+        rows.append([label, "%s: %s м в КЖ, %s м в СО" % (
             status, _meters(record.get("КЖ_м")), _meters(record.get("СО_м")))])
     rows.extend([list(row) for row in extra or []])
     for row in rows:

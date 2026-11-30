@@ -27,8 +27,8 @@ def test_cable_sheet_from_books_and_docx_free(tmp_path, monkeypatch):
     monkeypatch.setattr(mlr, "read_kzh", lambda p: [{"Марка": "ТППнг(А)-HF", "Сечение": "20х2х0,64", "Длина": "105", "Шифр": "А-СДС"}])
     sheets, summary = mlr.build(str(tmp_path / "vor.xlsx"), str(so), kzh_docx="x.docx")
     cols, rows = sheets["КЖ_СО"]
-    assert rows[0]["Статус"] == "совпало" and rows[0]["Шифр"] == "А-СДС"
-    assert "совпало" in summary[0]
+    assert rows[0]["Статус"] == "объёмы совпали" and rows[0]["Шифр"] == "А-СДС"
+    assert "объёмы совпали" in summary[0]
 
 
 def test_main_writes_workbook(tmp_path, monkeypatch):
@@ -55,4 +55,4 @@ def test_real_sds_full_report(tmp_path):
     wb = openpyxl.load_workbook(out)
     assert set(wb.sheetnames) == {"СВОР_Статусы", "СВОР_ВОР", "КЖ_СО"}
     stat = [r[0].value for r in wb["СВОР_ВОР"].iter_rows(min_row=2)]
-    assert stat.count("совпало") >= 100
+    assert stat.count("объёмы совпали") >= 100

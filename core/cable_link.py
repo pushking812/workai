@@ -26,7 +26,7 @@ TOLERANCE = 0.005
 LINK_TYPE = "КЖ-СО"
 LINK_COLUMNS = ("Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО")
 # Статус пары, при котором замечаний нет.
-LINK_OK = "совпало"
+LINK_OK = "объёмы совпали"
 # Статусы строки, у которой пары нет: только в журнале или только в спецификации.
 ONLY_KZH = "только в КЖ"
 ONLY_SO = "только в СО"
@@ -207,7 +207,7 @@ def so_groups(rows):
 def _status(kzh, so):
     if abs(kzh - so) <= TOLERANCE * max(abs(kzh), abs(so)):
         return LINK_OK
-    return "КЖ больше" if kzh > so else "СО больше"
+    return "в КЖ больше" if kzh > so else "в СО больше"
 
 
 def link_by_project(kzh_rows, so_rows):
@@ -227,7 +227,8 @@ def link_by_project(kzh_rows, so_rows):
 
 def link(kzh_rows, so_rows):
     """Пары КЖ-СО. Запись: {"Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО"}.
-    Статусы: совпало / КЖ больше / СО больше / марка отличается (сечение и объём те же) / только в КЖ / только в СО."""
+    Статусы: объёмы совпали / в КЖ больше / в СО больше / марка отличается (сечение и объём
+    те же) / только в КЖ / только в СО."""
     kz, so = kzh_groups(kzh_rows), so_groups(so_rows)
     return [record for record, _kzh_key, _so_key in _pairs(kz, so)]
 

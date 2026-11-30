@@ -47,8 +47,8 @@ def test_pairs_do_not_mix_hf_and_frhf():
           {"Наименование": "Кабель силовой ППГнг(А)-FRHF 5х6", "Тип": "", "Ед": "м", "Кол": "270"}]
     assert len(cl.so_groups(so)) == 2
     pairs = {x["МаркаКЖ"]: x for x in cl.link(kzh, so)}
-    assert pairs["ППГнг(А)-HF"]["СО_м"] == 490 and pairs["ППГнг(А)-HF"]["Статус"] == "совпало"
-    assert pairs["ППГнг(А)-FRHF"]["СО_м"] == 270 and pairs["ППГнг(А)-FRHF"]["Статус"] == "СО больше"
+    assert pairs["ППГнг(А)-HF"]["СО_м"] == 490 and pairs["ППГнг(А)-HF"]["Статус"] == "объёмы совпали"
+    assert pairs["ППГнг(А)-FRHF"]["СО_м"] == 270 and pairs["ППГнг(А)-FRHF"]["Статус"] == "в СО больше"
     assert {x["Режим"] for x in pairs.values()} == {"ключ"}
 
 
@@ -80,7 +80,7 @@ def test_so_groups_split_marks_when_type_is_empty():
     kzh = [{"Марка": "ППГнг(А)-HF", "Сечение": "3х1,5", "Длина": "2642"},
            {"Марка": "ПвБПнг(А)-HF", "Сечение": "3х1,5", "Длина": "787"}]
     pairs = {x["МаркаКЖ"]: x for x in cl.link(kzh, so)}
-    assert {x["Статус"] for x in pairs.values()} == {"совпало"}
+    assert {x["Статус"] for x in pairs.values()} == {"объёмы совпали"}
     assert {x["Режим"] for x in pairs.values()} == {"ключ"}
 
 
@@ -95,7 +95,7 @@ def test_exact_key_sums_both_sides():
            {"Марка": "ТППнг(А)-HF", "Сечение": "20x2x0,64", "Длина": "55"}]
     so = [{"Наименование": "Кабель телефонный", "Тип": "ТППнг(А)-HF 20х2х0,64", "Ед": "м", "Кол": "105"}]
     r = cl.link(kzh, so)
-    assert len(r) == 1 and r[0]["Статус"] == "совпало" and r[0]["Режим"] == "ключ"
+    assert len(r) == 1 and r[0]["Статус"] == "объёмы совпали" and r[0]["Режим"] == "ключ"
 
 
 def test_words_mode_finds_single_candidate():
@@ -103,7 +103,7 @@ def test_words_mode_finds_single_candidate():
     so = [{"Наименование": "Витая пара F/UTP кат.5E 4х2х0,52 solid LSZH нг(А)-HF", "Тип": "LC1-C5E04-327-T-P-R",
            "Ед": "м", "Кол": "1979"}]
     r = cl.link(kzh, so)
-    assert [x["Статус"] for x in r] == ["совпало"] and r[0]["Режим"] == "слова"
+    assert [x["Статус"] for x in r] == ["объёмы совпали"] and r[0]["Режим"] == "слова"
 
 
 def test_words_mode_ambiguous_is_not_linked():
@@ -118,15 +118,15 @@ def test_difference_and_tolerance():
     so = [{"Наименование": "Кабель", "Тип": "К 2х1", "Ед": "м", "Кол": "100"}]
     near = cl.link([{"Марка": "К", "Сечение": "2х1", "Длина": "100,4"}], so)
     far = cl.link([{"Марка": "К", "Сечение": "2х1", "Длина": "110"}], so)
-    assert near[0]["Статус"] == "совпало"
-    assert far[0]["Статус"] == "КЖ больше" and far[0]["Разница"] == 10
+    assert near[0]["Статус"] == "объёмы совпали"
+    assert far[0]["Статус"] == "в КЖ больше" and far[0]["Разница"] == 10
 
 
 def test_so_units_not_length_are_ignored_and_km_converted():
     so = [{"Наименование": "Кабель", "Тип": "К 2х1", "Ед": "км", "Кол": "0,1"},
           {"Наименование": "Патч-корд", "Тип": "PC 2х1", "Ед": "шт.", "Кол": "3"}]
     r = cl.link([{"Марка": "К", "Сечение": "2х1", "Длина": "100"}], so)
-    assert len(r) == 1 and r[0]["Статус"] == "совпало"
+    assert len(r) == 1 and r[0]["Статус"] == "объёмы совпали"
 
 
 def test_non_cable_meters_are_not_reported_as_only_in_so():
@@ -172,7 +172,7 @@ def test_link_by_project_does_not_mix_codes():
            {"Марка": "К", "Сечение": "2х1", "Длина": "99", "Шифр": "Б"}]
     so = [{"Наименование": "Кабель", "Тип": "К 2х1", "Ед": "м", "Кол": "10", "Шифр": "А"}]
     r = {x["Шифр"]: x["Статус"] for x in cl.link_by_project(kzh, so)}
-    assert r == {"А": "совпало", "Б": "только в КЖ"}
+    assert r == {"А": "объёмы совпали", "Б": "только в КЖ"}
 
 
 def test_project_code_strips_doc_type():
@@ -188,7 +188,7 @@ def test_real_sds_kzh_vs_so_book_through_project_code():
     if not (kzh and book):
         pytest.skip("нет КЖ СДС или книги СО")
     r = cl.link_by_project(read_kzh(str(kzh)), read_so_book(str(book)))
-    ok = [x for x in r if x["Статус"] == "совпало"]
+    ok = [x for x in r if x["Статус"] == "объёмы совпали"]
     assert len(ok) >= 6 and all(x["Шифр"] == "ЕСТ-ПМ-80825-Р-2-СДС" for x in ok)
 
 
@@ -232,9 +232,9 @@ def test_from_documents_links_kzh_and_so_rows(tmp_path):
     finally:
         connection.close()
     assert len(records) == 1
-    assert records[0]["Статус"] == "совпало" and records[0]["Режим"] == "ключ"
+    assert records[0]["Статус"] == "объёмы совпали" and records[0]["Режим"] == "ключ"
     assert records[0]["КЖ_м"] == records[0]["СО_м"] == 10
-    assert cl.summary(records) == {"records": 1, "statuses": {"совпало": 1}}
+    assert cl.summary(records) == {"records": 1, "statuses": {"объёмы совпали": 1}}
     assert empty == [] and cl.summary(empty) == {"records": 0, "statuses": {}}
 
 
@@ -295,7 +295,7 @@ def test_sheet_expands_pairs_and_splits_debug_rows(tmp_path):
     assert columns == list(kzh.COLUMNS) + ["СО_" + name for name in cl.SO_DATA_FIELDS] \
         + list(cl.DATA_TAIL)
     rows = [dict(zip(columns, row)) for row in result["rows"]]
-    assert [row["Статус"] for row in rows] == ["совпало", "только в КЖ", "только в СО"]
+    assert [row["Статус"] for row in rows] == ["объёмы совпали", "только в КЖ", "только в СО"]
     # пара: строка журнала слева, строка спецификации справа
     assert (rows[0]["ОбозначениеКабеляПро"], rows[0]["СО_NПП"]) == ("КЛ-1", "1")
     assert rows[0]["КабельПровод|ПоПроекту|ДлинаМ"] == 10
@@ -310,7 +310,7 @@ def test_sheet_expands_pairs_and_splits_debug_rows(tmp_path):
     assert len(cl.crossing_rows(result["rows"], columns)) + len(only_kzh) + len(only_so) == 3
     # пары (лист `Итоговая`) считаются по тем же строкам
     assert [record["Статус"] for record in result["records"]] == \
-        ["совпало", "только в КЖ", "только в СО"]
+        ["объёмы совпали", "только в КЖ", "только в СО"]
     assert empty["rows"] == [] and empty["records"] == []
 
 
@@ -325,7 +325,7 @@ def test_real_sds_kzh_vs_so():
         pytest.skip("нет конвертированных КЖ/СО СДС")
     from core.cable_docs import read_kzh, read_so
     r = cl.link(read_kzh(str(kzh)), read_so(str(so)))
-    ok = {x["МаркаКЖ"] + "|" + x["Сечение"]: x for x in r if x["Статус"] == "совпало"}
+    ok = {x["МаркаКЖ"] + "|" + x["Сечение"]: x for x in r if x["Статус"] == "объёмы совпали"}
     assert len(ok) >= 6
     assert ok["F/UTP Cat. 5e LSZH|4x2x0.52"]["Режим"] == "слова"
     assert ok["ТЗПпБПнг(А)-HF|52x4x0.9"]["КЖ_м"] == 1800
@@ -336,9 +336,9 @@ def test_real_sds_kzh_vs_so():
 def test_pivot_groups_sums_by_mark_and_section():
     """Сводная книги `КЖ+СО`: марка → сечение → метры журнала и СО и число пар."""
     records = [
-        {"Статус": "совпало", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
+        {"Статус": "объёмы совпали", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
          "КЖ_м": 10.0, "СО_м": 10.0},
-        {"Статус": "КЖ больше", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
+        {"Статус": "в КЖ больше", "МаркаКЖ": "ВВГнг(А)-LS", "Сечение": "3x2.5",
          "КЖ_м": 2.5, "СО_м": 1.0},
         {"Статус": "только в СО", "МаркаКЖ": "", "Сечение": "1x2.5",
          "КЖ_м": 0.0, "СО_м": 3.0},
@@ -384,7 +384,7 @@ def test_kzh_without_section_links_by_mark_words():
     so = [{"Наименование": "Кабель телефонный", "Тип": "ТППнг(А)-HF 20х2х0,64",
            "Ед": "м", "Кол": "100"}]
     records = cl.link(kzh, so)
-    assert [(record["Статус"], record["Режим"]) for record in records] == [("совпало", "слова")]
+    assert [(record["Статус"], record["Режим"]) for record in records] == [("объёмы совпали", "слова")]
     assert records[0]["Сечение"] == ""
     assert records[0]["КлючСО"] == cl.normalize_mark("ТППнг(А)-HF") + "|20x2x0.64"
 
@@ -477,8 +477,8 @@ def _expected_pivot(records):
 def test_cable_link_book_sheets_agree(tmp_path):
     """Книга `КЖ+СО` целиком: пары, отладочные листы, сводная, `Ошибки` и записи `links`.
 
-    Комплект собран так, чтобы были все статусы связи: три пары «совпало» (одна — с
-    повтором обозначения в журнале), «КЖ больше», «СО больше», «марка отличается»
+    Комплект собран так, чтобы были все статусы связи: три пары «объёмы совпали» (одна — с
+    повтором обозначения в журнале), «в КЖ больше», «в СО больше», «марка отличается»
     (марки разные, а сечение и объём совпали), «только в КЖ» и «только в СО».
     Строка журнала без марки в связь не идёт — её нет и в `Данные`.
     """
@@ -529,11 +529,11 @@ def test_cable_link_book_sheets_agree(tmp_path):
         summary = _sheet_records(workbook["Итоговая"])
         pairs = [(row["Статус"], row["МаркаКЖ"] or "", row["Сечение"]) for row in summary]
         assert pairs == [
-            ("совпало", "ВВГнг(А)-LS", "3x2.5"),
-            ("КЖ больше", "ВВГнг(А)-LS", "5x1.5"),
-            ("совпало", "ППГнг(А)-HF", "3x1.5"),
-            ("совпало", "ПвБПнг(А)-HF", "3x1.5"),
-            ("СО больше", "ВВГнг(А)-LS", "3x4"),
+            ("объёмы совпали", "ВВГнг(А)-LS", "3x2.5"),
+            ("в КЖ больше", "ВВГнг(А)-LS", "5x1.5"),
+            ("объёмы совпали", "ППГнг(А)-HF", "3x1.5"),
+            ("объёмы совпали", "ПвБПнг(А)-HF", "3x1.5"),
+            ("в СО больше", "ВВГнг(А)-LS", "3x4"),
             ("марка отличается", "КСБнг(А)-FRHF", "4x2x0.5"),
             ("только в КЖ", "ВВГнг(А)-LS", "5x6"),
             ("только в СО", "", "1x2.5"),
@@ -565,18 +565,18 @@ def test_cable_link_book_sheets_agree(tmp_path):
         assert total == expected_total == [130, 119, 11, 8]
         assert (cl.EMPTY_MARK, "1x2.5") in pivot_rows
 
-        # `Ошибки`: пары со статусом, отличным от «совпало», и повторы обозначений
+        # `Ошибки`: пары со статусом, отличным от «объёмы совпали», и повторы обозначений
         assert [cell.value for cell in workbook["Ошибки"][1]] == \
             list(kit_report.CABLE_LINK_ERRORS_HEADER)
         errors = _sheet_records(workbook["Ошибки"])
         label, note = kit_report.CABLE_LINK_ERRORS_HEADER
         notes = {row[label]: row[note] for row in errors}
         assert len(errors) == 6 and notes == {
-            "ВВГнг(А)-LS 5x1.5": "КЖ больше: КЖ 20 м, СО 15 м",
-            "ВВГнг(А)-LS 3x4": "СО больше: КЖ 5 м, СО 8 м",
-            "КСБнг(А)-FRHF 4x2x0.5": "марка отличается: КЖ 70 м, СО 70 м",
-            "ВВГнг(А)-LS 5x6": "только в КЖ: КЖ 12 м, СО 0 м",
-            "1x2.5": "только в СО: КЖ 0 м, СО 3 м",
+            "ВВГнг(А)-LS 5x1.5": "в КЖ больше: 20 м в КЖ, 15 м в СО",
+            "ВВГнг(А)-LS 3x4": "в СО больше: 5 м в КЖ, 8 м в СО",
+            "КСБнг(А)-FRHF 4x2x0.5": "марка отличается: 70 м в КЖ, 70 м в СО",
+            "ВВГнг(А)-LS 5x6": "только в КЖ: 12 м в КЖ, 0 м в СО",
+            "1x2.5": "только в СО: 0 м в КЖ, 3 м в СО",
             "КЛ-3": "кж.doc: обозначение повторяется — 2 позиции (т. 1/3, т. 1/4; "
                     "разные кабели под одним номером)",
         }
@@ -592,8 +592,8 @@ def test_cable_link_book_sheets_agree(tmp_path):
     assert len(links) == 1
     assert links[0]["key_data"] == {
         "records": 8,
-        "statuses": {"КЖ больше": 1, "СО больше": 1, "марка отличается": 1,
-                     "совпало": 3, "только в КЖ": 1, "только в СО": 1},
+        "statuses": {"в КЖ больше": 1, "в СО больше": 1, "марка отличается": 1,
+                     "объёмы совпали": 3, "только в КЖ": 1, "только в СО": 1},
     }
 
 

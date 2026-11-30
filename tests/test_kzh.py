@@ -545,7 +545,7 @@ def test_kit_book_links_kzh_with_so(tmp_path):
 
     link = by_type["КЖ+СО"]
     assert os.path.basename(link["path"]).startswith("КЖ+СО_")
-    assert link["links"]["summary"] == {"records": 1, "statuses": {"совпало": 1}}
+    assert link["links"]["summary"] == {"records": 1, "statuses": {"объёмы совпали": 1}}
     workbook = openpyxl.load_workbook(link["path"])
     try:
         assert workbook.sheetnames == [
@@ -557,7 +557,7 @@ def test_kit_book_links_kzh_with_so(tmp_path):
         assert header[:5] == ["Документ", "Таблица", "Строка", "Раздел", "ОбозначениеКабеляПро"]
         assert header[-3:] == ["Статус", "Режим", "КлючСО"]
         row = dict(zip(header, [cell.value for cell in sheet[2]]))
-        assert (row["Статус"], row["Режим"]) == ("совпало", "ключ")
+        assert (row["Статус"], row["Режим"]) == ("объёмы совпали", "ключ")
         assert row["КабельПровод|ПоПроекту|Марка"] == "ВВГнг(А)-LS"
         assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 10
         assert (row["СО_NПП"], row["СО_ЕдИзм"], float(row["СО_КолВо"])) == ("1", "м", 10)
@@ -566,7 +566,7 @@ def test_kit_book_links_kzh_with_so(tmp_path):
         assert [cell.value for cell in summary_sheet[1]] == list(cable_link.LINK_COLUMNS)
         summary_row = [cell.value for cell in summary_sheet[2]]
         assert (summary_row[0], summary_row[2], summary_row[4], summary_row[5]) == \
-            ("совпало", "ВВГнг(А)-LS", 10, 10)
+            ("объёмы совпали", "ВВГнг(А)-LS", 10, 10)
         # Отладочные листы: пара одна, поэтому в `Пересечении` строка, в «только» — нет.
         assert workbook["Пересечение"].max_row == 2
         assert workbook["Только_в_СО"].max_row == 1 and workbook["Только_в_КЖ"].max_row == 1
@@ -590,7 +590,7 @@ def test_kit_book_links_kzh_with_so(tmp_path):
     finally:
         connection.close()
     assert [(item["source_doc_id"], item["target_doc_id"]) for item in links] == [(kzh_id, so_id)]
-    assert links[0]["key_data"]["statuses"] == {"совпало": 1}
+    assert links[0]["key_data"]["statuses"] == {"объёмы совпали": 1}
 
     # Пересборка считает связь заново: дублей в `links` не появляется.
     assert ctl.build_reports([kzh_id, so_id], force=True)["status"] == "ok"
@@ -602,7 +602,7 @@ def test_kit_book_links_kzh_with_so(tmp_path):
 
 
 def test_cable_link_errors_sheet_lists_mismatches(tmp_path):
-    """`Ошибки` книги `КЖ+СО`: строки со статусом, отличным от «совпало»."""
+    """`Ошибки` книги `КЖ+СО`: строки со статусом, отличным от «объёмы совпали»."""
     db = str(tmp_path / "t.db")
     connection = database.init_db(db)
     try:
@@ -628,7 +628,7 @@ def test_cable_link_errors_sheet_lists_mismatches(tmp_path):
         sheet = workbook["Ошибки"]
         assert [cell.value for cell in sheet[1]] == list(kit_report.CABLE_LINK_ERRORS_HEADER)
         assert sheet.cell(row=2, column=1).value == "ВВГнг(А)-LS 3x2.5"  # сечение нормализовано
-        assert sheet.cell(row=2, column=2).value == "КЖ больше: КЖ 12 м, СО 10 м"
+        assert sheet.cell(row=2, column=2).value == "в КЖ больше: 12 м в КЖ, 10 м в СО"
     finally:
         workbook.close()
 

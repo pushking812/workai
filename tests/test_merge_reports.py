@@ -379,7 +379,7 @@ def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
         assert header[:5] == ["Источник", "Документ", "Таблица", "Строка", "Раздел"]
         assert header[-3:] == ["Статус", "Режим", "КлючСО"]
         row = dict(zip(header, [cell.value for cell in merged["Данные"][2]]))
-        assert (row["Источник"], row["Статус"], row["Режим"]) == ("Отчет 1", "совпало", "ключ")
+        assert (row["Источник"], row["Статус"], row["Режим"]) == ("Отчет 1", "объёмы совпали", "ключ")
         assert row["КабельПровод|ПоПроекту|ДлинаМ"] == 10
         assert (row["СО_NПП"], float(row["СО_КолВо"])) == ("1", 10)
         # `Итоговая` — пары с суммами по марке и сечению (бывший `Данные`).
@@ -388,7 +388,7 @@ def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
             ["Источник"] + list(cable_link.LINK_COLUMNS)
         summary_row = [cell.value for cell in summary_sheet[2]]
         assert (summary_row[1], summary_row[3], summary_row[5], summary_row[6]) == \
-            ("совпало", "ВВГнг(А)-LS", 10, 10)
+            ("объёмы совпали", "ВВГнг(А)-LS", 10, 10)
         assert row["КлючСО"] == summary_row[8]
         assert merged["Пересечение"].max_row == 2
         assert merged["Только_в_СО"].max_row == 1 and merged["Только_в_КЖ"].max_row == 1

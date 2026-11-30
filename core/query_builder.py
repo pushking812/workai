@@ -260,7 +260,7 @@ def collect_variants(
     документа. Возвращает {роль: [вариант, ...]} и список заголовков без роли.
     """
     aliases = aliases or {}
-    ignored = header_dictionary.ignored_keys(connection)
+    ignored = header_dictionary.ignored_keys()
     found: dict[str, list[str]] = {}
     unresolved: list[str] = []
     seen: dict[str, str | None] = {}
@@ -273,7 +273,7 @@ def collect_variants(
                 if not header or database.synonym_key(header) in ignored:
                     continue  # решено игнорировать всегда: остаётся под сырым именем
                 if header not in seen:
-                    seen[header] = _resolve_role(connection, header, roles, aliases)
+                    seen[header] = _resolve_role(header, roles, aliases)
                 role = seen[header]
                 if role is None:
                     if header not in unresolved:
@@ -283,8 +283,8 @@ def collect_variants(
     return found, unresolved
 
 
-def _resolve_role(connection: Any, header: str, roles: list[str], aliases: dict[str, str]) -> str | None:
-    match = find_best_match(connection, header)
+def _resolve_role(header: str, roles: list[str], aliases: dict[str, str]) -> str | None:
+    match = find_best_match(header)
     if match["requires_manual_review"] or not match["suggested_canonical"]:
         return None
     role = aliases.get(match["suggested_canonical"], match["suggested_canonical"])
@@ -317,8 +317,8 @@ def analyze_headers(
     templates = templates or TEMPLATES
     connection = database.init_db(db_path)
     try:
-        ignored = header_dictionary.ignored_keys(connection)
-        extra = header_dictionary.user_roles(connection)
+        ignored = header_dictionary.ignored_keys()
+        extra = header_dictionary.user_roles()
         items: dict[str, dict[str, Any]] = {}
         all_roles: list[str] = []
         for file_id in dict.fromkeys(int(i) for i in file_ids or []):
@@ -336,7 +336,7 @@ def analyze_headers(
                 for column, header in enumerate(first, 1):
                     if not header or database.synonym_key(header) in ignored:
                         continue
-                    if _resolve_role(connection, header, roles, aliases) is not None:
+                    if _resolve_role(header, roles, aliases) is not None:
                         continue
                     item = items.setdefault(header, {"header": header, "count": 0, "suspicious": False,
                                                     "files": []})
@@ -348,7 +348,7 @@ def analyze_headers(
                         item["files"].append(entry)
         unresolved = list(items.values())
         for item in unresolved:
-            item["candidates"] = header_dictionary.suggest(connection, item["header"], all_roles)
+            item["candidates"] = header_dictionary.suggest(item["header"], all_roles)
         return {"roles": all_roles, "unresolved": unresolved}
     finally:
         connection.close()
@@ -862,7 +862,7 @@ def _reference_for(spec: dict[str, str], doc_type: str, rows: list[dict[str, Any
     file_ids = list(dict.fromkeys(r["file_id"] for r in rows))
     connection = database.init_db(db_path)
     try:
-        extra = [r for r in header_dictionary.user_roles(connection) if r not in template_roles]
+        extra = [r for r in header_dictionary.user_roles() if r not in template_roles]
         variants, unresolved = collect_variants(
             connection, file_ids, template_roles + extra, ROLE_ALIASES.get(doc_type))
     finally:

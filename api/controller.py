@@ -642,64 +642,57 @@ class Controller:
     def apply_header_decisions(self, decisions: list[dict[str, Any]]) -> dict[str, Any]:
         """Решения по заголовкам: assign (role), new (role), ignore (навсегда), skip (ничего)."""
         done, errors = 0, []
-        connection = database.init_db(self.db_path)
-        try:
-            for item in decisions or []:
-                header, action = item.get("header") or "", item.get("action")
-                role = (item.get("role") or "").strip()
-                try:
-                    if action == "assign":
-                        header_dictionary.set_alias(connection, role, header)
-                    elif action == "new":
-                        role = header_dictionary.add_canonical(connection, role or header)
-                        header_dictionary.set_alias(connection, role, header)
-                    elif action == "ignore":
-                        header_dictionary.ignore_header(connection, header)
-                    elif action != "skip":
-                        continue
-                    done += action != "skip"
-                except header_dictionary.DictionaryError as exc:
-                    errors.append(f"{header}: {exc}")
-        finally:
-            connection.close()
+        for item in decisions or []:
+            header, action = item.get("header") or "", item.get("action")
+            role = (item.get("role") or "").strip()
+            try:
+                if action == "assign":
+                    header_dictionary.set_alias(role, header)
+                elif action == "new":
+                    role = header_dictionary.add_canonical(role or header)
+                    header_dictionary.set_alias(role, header)
+                elif action == "ignore":
+                    header_dictionary.ignore_header(header)
+                elif action != "skip":
+                    continue
+                done += action != "skip"
+            except header_dictionary.DictionaryError as exc:
+                errors.append(f"{header}: {exc}")
         return {"status": "error" if errors else "ok", "applied": done, "errors": errors,
                 "message": "; ".join(errors)}
 
     def get_dictionary(self) -> dict[str, Any]:
-        connection = database.init_db(self.db_path)
-        try:
-            # `type_sets` — наборы ролей по типам: по ним окно фильтрует имена.
-            return {"status": "ok", "type_sets": header_roles.role_type_sets(),
-                    **header_dictionary.list_dictionary(connection)}
-        finally:
-            connection.close()
+        # `type_sets` — наборы ролей по типам: по ним окно фильтрует имена.
+        return {"status": "ok", "type_sets": header_roles.role_type_sets(),
+                **header_dictionary.list_dictionary()}
 
     def edit_dictionary(self, op: str, args: dict[str, Any] | None = None) -> dict[str, Any]:
         """Правка справочника: add_alias, remove_alias, add_canonical, rename_canonical,
-        delete_canonical, unignore."""
+        delete_canonical, unignore.
+
+        Справочник живёт в `dictionary.json` (`core.header_dictionary`), поэтому БД
+        здесь не нужна: правка сразу видна разбору и попадает в git.
+        """
         args = args or {}
         hd = header_dictionary
         operations = {
-            "add_alias": lambda c: hd.set_alias(c, args.get("canonical", ""), args.get("text", "")),
-            "remove_alias": lambda c: hd.remove_alias(c, args.get("key", "")),
-            "add_canonical": lambda c: hd.add_canonical(c, args.get("name", "")),
-            "rename_canonical": lambda c: hd.rename_canonical(c, args.get("old", ""), args.get("new", "")),
-            "delete_canonical": lambda c: hd.delete_canonical(c, args.get("name", "")),
-            "unignore": lambda c: hd.unignore_header(c, args.get("key", "")),
-            "ignore": lambda c: hd.ignore_header(c, args.get("text", "")),
-            "rename_alias": lambda c: hd.rename_alias(
-                c, args.get("key", ""), args.get("canonical", ""), args.get("text", "")),
-            "rename_ignored": lambda c: hd.rename_ignored(c, args.get("key", ""), args.get("text", "")),
+            "add_alias": lambda: hd.set_alias(args.get("canonical", ""), args.get("text", "")),
+            "remove_alias": lambda: hd.remove_alias(args.get("key", "")),
+            "add_canonical": lambda: hd.add_canonical(args.get("name", "")),
+            "rename_canonical": lambda: hd.rename_canonical(args.get("old", ""), args.get("new", "")),
+            "delete_canonical": lambda: hd.delete_canonical(args.get("name", "")),
+            "unignore": lambda: hd.unignore_header(args.get("key", "")),
+            "ignore": lambda: hd.ignore_header(args.get("text", "")),
+            "rename_alias": lambda: hd.rename_alias(
+                args.get("key", ""), args.get("canonical", ""), args.get("text", "")),
+            "rename_ignored": lambda: hd.rename_ignored(args.get("key", ""), args.get("text", "")),
         }
         if op not in operations:
             return {"status": "error", "message": f"Неизвестная операция: {op}"}
-        connection = database.init_db(self.db_path)
         try:
-            operations[op](connection)
+            operations[op]()
         except header_dictionary.DictionaryError as exc:
             return {"status": "error", "message": str(exc)}
-        finally:
-            connection.close()
         return self.get_dictionary()
 
     def get_header_roles(self) -> dict[str, Any]:

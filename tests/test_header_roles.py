@@ -110,11 +110,7 @@ def test_controller_dictionary_has_type_sets(tmp_path):
 
 def test_ignored_header_is_not_shown(tmp_path):
     db = _db(tmp_path)
-    connection = database.init_db(db)
-    try:
-        header_dictionary.ignore_header(connection, "СтранныйЗаголовок")
-    finally:
-        connection.close()
+    header_dictionary.ignore_header("СтранныйЗаголовок")
     vor = _types(db)[0]
     assert vor["unresolved"] == []
 
@@ -122,11 +118,7 @@ def test_ignored_header_is_not_shown(tmp_path):
 def test_assigned_role_removes_column_from_window(tmp_path):
     """Назначение роли — это синоним справочника, поэтому столбец уходит из окна."""
     db = _db(tmp_path)
-    connection = database.init_db(db)
-    try:
-        header_dictionary.set_alias(connection, "КолВо", "СтранныйЗаголовок")
-    finally:
-        connection.close()
+    header_dictionary.set_alias("КолВо", "СтранныйЗаголовок")
     assert _types(db)[0]["unresolved"] == []
 
 

@@ -1,8 +1,8 @@
-"""Справочник КЖ (версия 5): точное сопоставление заголовков кабельного журнала."""
+"""Заголовки кабельного журнала: марка, жильность, длина, участок трассы."""
 
 from __future__ import annotations
 
-from core import database as db
+from core import header_dictionary as hd
 from core.transformer.fuzzy_matcher import find_exact_match
 
 MARKA = "КабельПровод|ПоПроекту|Марка"
@@ -10,8 +10,7 @@ JILY = "КабельПровод|ПоПроекту|КолЧислоИСечЖи
 DLINA = "КабельПровод|ПоПроекту|ДлинаМ"
 
 
-def test_kzh_headers_from_parser_match_exactly(tmp_path):
-    con = db.init_db(str(tmp_path / "t.db"))
+def test_kzh_headers_from_parser_match_exactly():
     expected = {
         "ОбозначениеКабеляПро": "ОбозначениеКабеляПро",
         "Трасса|Начало": "Трасса|Начало",
@@ -22,34 +21,26 @@ def test_kzh_headers_from_parser_match_exactly(tmp_path):
         "УчастокТрассыКаб": "УчастокТрассыКаб",
     }
     for header, canonical in expected.items():
-        found = find_exact_match(con, header)
+        found = find_exact_match(header)
         assert found is not None, header
         assert found["suggested_canonical"] == canonical
 
 
-def test_short_variants_map_to_same_canonical(tmp_path):
-    con = db.init_db(str(tmp_path / "t.db"))
-    assert db.get_canonical_for_synonym(con, "ПоПроекту|Марка") == MARKA
-    assert db.get_canonical_for_synonym(con, "ПоПроекту|КолЧислоИСечЖил") == JILY
-    assert db.get_canonical_for_synonym(con, "ПоПроекту|ДлинаМ") == DLINA
+def test_short_variants_map_to_same_canonical():
+    assert hd.canonical_for("ПоПроекту|Марка") == MARKA
+    assert hd.canonical_for("ПоПроекту|КолЧислоИСечЖил") == JILY
+    assert hd.canonical_for("ПоПроекту|ДлинаМ") == DLINA
 
 
-def test_xlsx_and_extra_column_names(tmp_path):
-    con = db.init_db(str(tmp_path / "t.db"))
-    assert db.get_canonical_for_synonym(con, "Участок трассы кабеля") == "УчастокТрассыКаб"
-    assert db.get_canonical_for_synonym(con, "Кабель, провод|По проекту|Длина, м") == DLINA
-    assert db.get_canonical_for_synonym(con, "Обозначение кабеля, провода") == "ОбозначениеКабеляПро"
+def test_xlsx_and_extra_column_names():
+    assert hd.canonical_for("Участок трассы кабеля") == "УчастокТрассыКаб"
+    assert hd.canonical_for("Кабель, провод|По проекту|Длина, м") == DLINA
+    assert hd.canonical_for("Обозначение кабеля, провода") == "ОбозначениеКабеляПро"
 
 
-def test_migration_v4_to_v5_keeps_user_synonyms(tmp_path):
-    path = str(tmp_path / "t.db")
-    con = db.init_db(path)
-    con.execute("DELETE FROM header_synonyms WHERE canonical_name = 'УчастокТрассыКаб'")
-    db.add_synonym(con, "МойСтолбец", "моя колонка")
-    con.execute("PRAGMA user_version = 4")
-    con.commit()
-    con.close()
-    con = db.init_db(path)
-    assert db.get_canonical_for_synonym(con, "Участок трассы кабеля") == "УчастокТрассыКаб"
-    assert db.get_canonical_for_synonym(con, "Моя колонка") == "МойСтолбец"
-    assert con.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION
+def test_user_alias_survives_seed_merge():
+    hd.add_canonical("МойСтолбец")
+    hd.set_alias("МойСтолбец", "моя колонка")
+    hd.load()
+    assert hd.canonical_for("Участок трассы кабеля") == "УчастокТрассыКаб"
+    assert hd.canonical_for("Моя колонка") == "МойСтолбец"

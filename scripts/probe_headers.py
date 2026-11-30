@@ -3,7 +3,7 @@
 Использование:
     python scripts/probe_headers.py [--out data/exports/probes] <папка_с_CSV>
 
-Справочник берётся из временной БД, рабочие БД не затрагиваются.
+Справочник берётся из `dictionary.json`, рабочие БД не затрагиваются.
 В консоль печатаются ход работы, строки «статус оценка метод частота заголовок ->
 каноническое» и итог. В `headers_match_<папка>.xlsx` те же строки; CSV, которые
 не прочитались или пусты, перечислены ниже с пометкой и причиной.
@@ -14,13 +14,11 @@ from __future__ import annotations
 import argparse
 import csv
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from core import database  # noqa: E402
 from core.transformer.fuzzy_matcher import find_best_match  # noqa: E402
 from scripts.report_utils import (  # noqa: E402
     MARK_ERROR, MARK_SKIPPED, Progress, list_documents, print_plan,
@@ -66,10 +64,7 @@ def main() -> None:
             continue
         headers.update(names)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        connection = database.init_db(str(Path(tmp) / "probe.db"))
-        results = [(h, n, find_best_match(connection, h)) for h, n in headers.most_common()]
-        connection.close()
+    results = [(h, n, find_best_match(h)) for h, n in headers.most_common()]
 
     rows: list[list] = []
     review = 0

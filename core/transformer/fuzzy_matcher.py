@@ -1,18 +1,18 @@
 """Сопоставление заголовков с каноническими именами (ТЗ Этапа 2, п. 2.2-2.3).
 
-Точный поиск через справочник `header_synonyms` даёт оценку 100, нечёткий
-(rapidfuzz, `token_sort_ratio`, порог 85) подбирает ближайшее имя.
+Точный поиск по справочнику (`core.header_dictionary`, файл `dictionary.json`)
+даёт оценку 100, нечёткий (rapidfuzz, `token_sort_ratio`, порог 85) подбирает
+ближайшее имя.
 """
 
 from __future__ import annotations
 
 import re
-import sqlite3
 from typing import Any
 
 from rapidfuzz import fuzz, process
 
-from core import database
+from core import database, header_dictionary
 
 EXACT_SCORE = 100.0
 MATCH_THRESHOLD = 85.0
@@ -23,11 +23,13 @@ _HYPHEN_RE = re.compile(r"[-–—]")
 _ABBREVIATION_RE = re.compile(r"([а-яёa-z]{2,})[-–—]([а-яёa-z]{2,})")
 
 
-def find_best_match(
-    connection: sqlite3.Connection,
-    header: str,
-    threshold: float = MATCH_THRESHOLD,
-) -> dict[str, Any]:
+def _pairs() -> list[tuple[str, str]]:
+    """Пары «ключ синонима — каноническое имя» из справочника."""
+    return [(key, name) for name, entry in header_dictionary.current()["canonical"].items()
+            for key in entry["synonyms"]]
+
+
+def find_best_match(header: str, threshold: float = MATCH_THRESHOLD) -> dict[str, Any]:
     """Лучшее каноническое имя для заголовка (точно, затем нечётко).
 
     Сначала точный поиск по справочнику (оценка 100). Иначе заголовок
@@ -37,7 +39,7 @@ def find_best_match(
     `requires_manual_review: True`. Если подсказки нет, `suggested_canonical`
     равен None.
     """
-    exact = find_exact_match(connection, header)
+    exact = find_exact_match(header)
     if exact is not None:
         return exact
 
@@ -52,17 +54,15 @@ def find_best_match(
     if not key:
         return result
 
-    rows = connection.execute(
-        "SELECT canonical_name, synonym_normalized FROM header_synonyms"
-    ).fetchall()
+    rows = _pairs()
     if not rows:
         return result
-    keys = [row["synonym_normalized"] for row in rows]
-    best = process.extractOne(key, keys, scorer=fuzz.token_sort_ratio)
+    best = process.extractOne(key, [synonym for synonym, _name in rows],
+                              scorer=fuzz.token_sort_ratio)
     if best is None:
         return result
     _, score, index = best
-    result["suggested_canonical"] = rows[index]["canonical_name"]
+    result["suggested_canonical"] = rows[index][1]
     result["score"] = round(float(score), 1)
     result["requires_manual_review"] = score < threshold
     if score < threshold:
@@ -75,7 +75,7 @@ def find_best_match(
     return result
 
 
-def _abbreviation_match(header: str, rows: list[sqlite3.Row]) -> str | None:
+def _abbreviation_match(header: str, rows: list[tuple[str, str]]) -> str | None:
     """Сокращение с дефисом («кол-во» -> «количество»).
 
     Часть до дефиса должна быть началом слова, часть после - его концом, а
@@ -96,21 +96,17 @@ def _abbreviation_match(header: str, rows: list[sqlite3.Row]) -> str | None:
         else:
             parts.append(re.escape(database.synonym_key(token)))
     pattern = re.compile("".join(parts))
-    names = {
-        row["canonical_name"]
-        for row in rows
-        if pattern.fullmatch(row["synonym_normalized"])
-    }
+    names = {name for synonym, name in rows if pattern.fullmatch(synonym)}
     return names.pop() if len(names) == 1 else None
 
 
-def find_exact_match(connection: sqlite3.Connection, header: str) -> dict[str, Any] | None:
+def find_exact_match(header: str) -> dict[str, Any] | None:
     """Точное совпадение заголовка со справочником синонимов.
 
     Принимает сырой или уже нормализованный заголовок. Возвращает запись
     отчёта (формат п. 2.3) или None, если заголовка в справочнике нет.
     """
-    canonical = database.get_canonical_for_synonym(connection, header)
+    canonical = header_dictionary.canonical_for(header)
     if canonical is None:
         return None
     return {

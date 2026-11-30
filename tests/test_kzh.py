@@ -183,10 +183,9 @@ def test_order_is_cable_columns_only():
     (TRASS_HEADER, TRASS_CANONICAL),
     (SUB_TRACE_HEADER, SUB_TRACE_CANONICAL),
 ])
-def test_parser_headers_map_to_known_roles(tmp_path, headers, expected):
+def test_parser_headers_map_to_known_roles(headers, expected):
     """Все шапки КЖ из 22 файлов разбираются без «заголовков без роли»."""
-    canonical, unresolved = _run(str(tmp_path / "t.db"),
-                                 documents_import.canonical_columns, headers)
+    canonical, unresolved = documents_import.canonical_columns(headers)
     assert canonical == expected
     assert unresolved == []
     assert set(canonical) <= set(kzh.KZH_ORDER) | set(kzh.KZH_DROPPED)
@@ -690,14 +689,10 @@ def _sub_trace_table() -> ParsedTable:
     )
 
 
-def test_trace_sub_columns_are_joined(tmp_path):
+def test_trace_sub_columns_are_joined():
     """Подколонки трассы склеиваются в одну ячейку — шапка книги остаётся стандартной."""
-    connection = database.init_db(str(tmp_path / "t.db"))
-    try:
-        payload, unresolved = documents_import.table_payload(
-            connection, _sub_trace_table(), 1, merge_roles=True)
-    finally:
-        connection.close()
+    payload, unresolved = documents_import.table_payload(
+        _sub_trace_table(), 1, merge_roles=True)
     assert unresolved == []
     row = payload["rows"][0]["canonical"]
     assert row["Трасса|Начало"] == "SC4.16.1-7 / PP.4.16.1-7.1 / 2"
@@ -707,7 +702,7 @@ def test_trace_sub_columns_are_joined(tmp_path):
     assert row["КабельПровод|ПоПроекту|Марка"] == "UFTP4-C6-S23-IN-LSZH-GY"
 
 
-def test_trace_join_skips_empty_and_repeats(tmp_path):
+def test_trace_join_skips_empty_and_repeats():
     """Пустые подколонки и повторы («-» дважды, «ПортПлинт» дважды) не дублируются."""
     table = ParsedTable(
         headers=["Трасса|Начало|Помещение", "Трасса|Начало|ПортПлинт",
@@ -716,24 +711,15 @@ def test_trace_join_skips_empty_and_repeats(tmp_path):
         profile="cable_basic",
         hierarchical=True,
     )
-    connection = database.init_db(str(tmp_path / "t.db"))
-    try:
-        payload, _unresolved = documents_import.table_payload(
-            connection, table, 1, merge_roles=True)
-    finally:
-        connection.close()
+    payload, _unresolved = documents_import.table_payload(table, 1, merge_roles=True)
     row = payload["rows"][0]["canonical"]
     assert row["Трасса|Начало"] == "Пом.0.16.25"
     assert row["Трасса|Конец"] == "-"
 
 
-def test_trace_sub_columns_keep_last_without_merge(tmp_path):
+def test_trace_sub_columns_keep_last_without_merge():
     """Без склейки (ВОР, СО) поведение прежнее: побеждает последняя непустая колонка."""
-    connection = database.init_db(str(tmp_path / "t.db"))
-    try:
-        payload, _unresolved = documents_import.table_payload(connection, _sub_trace_table(), 1)
-    finally:
-        connection.close()
+    payload, _unresolved = documents_import.table_payload(_sub_trace_table(), 1)
     row = payload["rows"][0]["canonical"]
     assert row["Трасса|Начало"] == "2"
     assert row["Трасса|Конец"] == "2"

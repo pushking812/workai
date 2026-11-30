@@ -204,7 +204,7 @@ def test_real_document_report_columns_match_parser(tmp_path):
 
     con = database.init_db(str(tmp_path / "real.db"))
     file_id = database.add_file(con, "k" * 64, str(documents[0]), "doc.docx", {"doc_type": "ВОР"})
-    payload, _ = table_payload(con, parsed, 1)
+    payload, _ = table_payload(parsed, 1)
     documents_store.save_document_tables(con, file_id, [payload])
 
     result = document_report.build_document_report(con, file_id, root=str(tmp_path / "reports"))

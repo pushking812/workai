@@ -21,17 +21,15 @@ def _file(con):
     })
 
 
-def test_canonical_columns_from_dictionary(tmp_path):
-    con = _con(tmp_path)
+def test_canonical_columns_from_dictionary():
     canonical, unresolved = documents_import.canonical_columns(
-        con, ["№ п/п", "Наименование работ", "Ед. изм.", "Количество", "Хвост"]
+        ["№ п/п", "Наименование работ", "Ед. изм.", "Количество", "Хвост"]
     )
     assert canonical[:4] == ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо"]
     assert unresolved == ["Хвост"]
 
 
-def test_table_payload_keeps_empty_rows_and_number_issues(tmp_path):
-    con = _con(tmp_path)
+def test_table_payload_keeps_empty_rows_and_number_issues():
     parsed = ParsedTable(
         headers=["№ п/п", "Наименование работ"],
         rows=[["1", "Работа"], ["", ""], ["2)", "Другое"]],
@@ -39,7 +37,7 @@ def test_table_payload_keeps_empty_rows_and_number_issues(tmp_path):
         hierarchical=False,
         number_issues=["2)"],
     )
-    payload, unresolved = documents_import.table_payload(con, parsed, 1)
+    payload, unresolved = documents_import.table_payload(parsed, 1)
     assert unresolved == []
     assert payload["canonical_headers"] == ["NПП", "НаименованиеРабот"]
     assert payload["rows"][0]["canonical"] == {"NПП": "1", "НаименованиеРабот": "Работа"}

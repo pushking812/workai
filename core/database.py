@@ -15,24 +15,12 @@ from typing import Any, Iterable
 # Путь от корня проекта, а не от папки запуска: иначе из другой папки открывается чужая (пустая) БД.
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "app.db")
 SCHEMA_VERSION = 12
-# Версия 12: словарь КЖ — подколонки трассы и дубль марки (`SYNONYMS_V12_VERSION`).
-SCHEMA_V12_VERSION = 12
 # Версия, где комплект — папка: ключ (шифр, изм., папка), дата комплекта — производное поле.
 SCHEMA_V11_VERSION = 11
 # Версия, убравшая колонку files.csv_path: данные документа живут только в БД.
 SCHEMA_V10_VERSION = 10
 # Версия, добавившая данные документов и отчёты в БД (ТЗ на переработку workai).
 SCHEMA_V9_VERSION = 9
-# Версия, добавившая блок «Маркировка кабелей» (V7_KZH_NAMES).
-SYNONYMS_V7_VERSION = 7
-# Версия, добавившая блок «Проход через» (V6_KZH_NAMES).
-SYNONYMS_V6_VERSION = 6
-# Версия схемы, в которой справочник синонимов заполняется базовым набором.
-SYNONYMS_SEED_VERSION = 3
-# Версия, добавившая ФормулаРасчета и NЛСР и убравшая «примечание» из ссылки.
-SYNONYMS_V4_VERSION = 4
-# Версия, добавившая канонические имена КЖ (KZH_SYNONYMS).
-SYNONYMS_V5_VERSION = 5
 
 CREATE_FILES_TABLE = """
 CREATE TABLE IF NOT EXISTS files (
@@ -68,15 +56,6 @@ CREATE TABLE IF NOT EXISTS schemas (
     normalized_headers_json TEXT NOT NULL,
     mapping_json            TEXT,
     created_at              TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-)
-"""
-
-CREATE_SYNONYMS_TABLE = """
-CREATE TABLE IF NOT EXISTS header_synonyms (
-    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-    canonical_name      TEXT NOT NULL,
-    synonym_normalized  TEXT NOT NULL UNIQUE,
-    confidence_score    REAL NOT NULL DEFAULT 1.0
 )
 """
 
@@ -322,34 +301,6 @@ SO_SYNONYMS: dict[str, tuple[str, ...]] = {
     "Масса1ЕдКг": ("масса 1 ед., кг", "масса единицы, кг", "масса ед., кг"),
     "Примечание": ("примечание", "прим.", "приме- чание", "приме чание"),
 }
-# Версия, добавившая колонки СО (SO_SYNONYMS).
-SYNONYMS_V8_VERSION = 8
-# Версия 9: варианты написания колонок КЖ с переносом в первом столбце,
-# «Участок трассы кабеля» под группой «Трасса» и «Каб. лоток, м» в «Проход через».
-SYNONYMS_V9_VERSION = 9
-# Версия 12: подколонки трассы («Трасса|Начало|Стойка») и дубль марки — шапка
-# «Трасса → Начало/Конец → подколонка» (`KZH_SYNONYMS`).
-SYNONYMS_V12_VERSION = 12
-
-V7_KZH_NAMES: tuple[str, ...] = (
-    "NКабеляИЦвеБир",
-    "МаркировкаКабелей|СторонаБирки|Лицевая",
-    "МаркировкаКабелей|СторонаБирки|Оборотная",
-)
-
-V6_KZH_NAMES: tuple[str, ...] = (
-    "ПроходЧерез|Трубу|Обозначение",
-    "ПроходЧерез|Трубу|ДиамПоСтаМм",
-    "ПроходЧерез|Трубу|ДлинаМ",
-    "ПроходЧерез|ПротяжЯщикN",
-)
-
-# Что миграция на версию 4 вносит в уже существующие БД версии 3.
-V4_NEW_SYNONYMS: dict[str, tuple[str, ...]] = {
-    name: SEED_SYNONYMS[name] for name in ("ФормулаРасчета", "NЛСР")
-}
-# «Примечание» относили к ссылке на чертежи по ошибке — убираем.
-V4_REMOVED_SYNONYMS: tuple[tuple[str, str], ...] = (("СсылкаНаЧерСпе", "примечание"),)
 
 CREATE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_files_schema_hash ON files(schema_hash)",
@@ -411,11 +362,14 @@ def get_connection(db_path: str | None = None) -> sqlite3.Connection:
 
 
 def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Создаёт таблицы files и schemas и индексы, если их ещё нет."""
+    """Создаёт таблицы files и schemas и индексы, если их ещё нет.
+
+    Справочник заголовков в БД не живёт: его источник — `dictionary.json`
+    (`core.header_dictionary`), базовый набор — константы этого модуля.
+    """
     connection = get_connection(db_path)
     connection.execute(CREATE_FILES_TABLE)
     connection.execute(CREATE_SCHEMAS_TABLE)
-    connection.execute(CREATE_SYNONYMS_TABLE)
     for statement in CREATE_V9_TABLES:
         connection.execute(statement)
     # БД, созданные до Этапа 2, могут не иметь колонки schema_hash.
@@ -444,25 +398,6 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         migrate_v9(connection)
     if previous_version < SCHEMA_V10_VERSION:
         migrate_v10(connection)
-    # Базовый справочник заполняется один раз — при миграции на версию 3,
-    # чтобы удалённые пользователем синонимы не возвращались.
-    if previous_version < SYNONYMS_SEED_VERSION:
-        seed_dictionary(connection)
-    else:
-        if previous_version < SYNONYMS_V4_VERSION:
-            migrate_synonyms_v4(connection)
-        if previous_version < SYNONYMS_V5_VERSION:
-            migrate_synonyms_v5(connection)
-        if previous_version < SYNONYMS_V6_VERSION:
-            migrate_synonyms_v6(connection)
-        if previous_version < SYNONYMS_V7_VERSION:
-            migrate_synonyms_v7(connection)
-        if previous_version < SYNONYMS_V8_VERSION:
-            migrate_synonyms_v8(connection)
-        if previous_version < SYNONYMS_V9_VERSION:
-            migrate_synonyms_v9(connection)
-        if previous_version < SYNONYMS_V12_VERSION:
-            migrate_synonyms_v12(connection)
     return connection
 
 
@@ -489,74 +424,6 @@ def migrate_v10(connection: sqlite3.Connection) -> None:
     existing = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
     if "csv_path" in existing:
         connection.execute("ALTER TABLE files DROP COLUMN csv_path")
-    connection.commit()
-
-
-def migrate_synonyms_v8(connection: sqlite3.Connection) -> None:
-    """БД версии 7 -> 8: колонки СО. Существующие записи не меняются."""
-    for canonical, synonyms in SO_SYNONYMS.items():
-        for synonym in (canonical, *synonyms):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v9(connection: sqlite3.Connection) -> None:
-    """БД версии 8 -> 9: варианты написания колонок КЖ. Существующие записи не меняются."""
-    for canonical, synonyms in KZH_SYNONYMS.items():
-        for synonym in (canonical, *synonyms):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v12(connection: sqlite3.Connection) -> None:
-    """БД версии 11 -> 12: подколонки трассы и дубль марки.
-
-    Пишутся все написания `KZH_SYNONYMS` (журнал целиком): ключ справочника —
-    `normalize_header(text).casefold()`, а нормализация усекает слова с третьего,
-    поэтому одно написание закрывает несколько подколонок («патчпанельком»
-    покрывает и «ПатчПанельКроПан»). Уже занятые ключи не перезаписываются
-    (`add_synonym` — `INSERT OR IGNORE`), ручные синонимы остаются.
-    """
-    for canonical, synonyms in KZH_SYNONYMS.items():
-        for synonym in (canonical, *synonyms):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v5(connection: sqlite3.Connection) -> None:
-    """БД версии 4 -> 5: канонические имена КЖ. Существующие записи не меняются."""
-    for canonical, synonyms in KZH_SYNONYMS.items():
-        if canonical in V6_KZH_NAMES or canonical in V7_KZH_NAMES:
-            continue
-        for synonym in (canonical, *synonyms):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v6(connection: sqlite3.Connection) -> None:
-    """БД версии 5 -> 6: блок «Проход через». Существующие записи не меняются."""
-    for canonical in V6_KZH_NAMES:
-        for synonym in (canonical, *KZH_SYNONYMS[canonical]):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v7(connection: sqlite3.Connection) -> None:
-    """БД версии 6 -> 7: блок «Маркировка кабелей». Существующие записи не меняются."""
-    for canonical in V7_KZH_NAMES:
-        for synonym in (canonical, *KZH_SYNONYMS[canonical]):
-            add_synonym(connection, canonical, synonym, 1.0)
-
-
-def migrate_synonyms_v4(connection: sqlite3.Connection) -> None:
-    """БД версии 3 -> 4: новые канонические имена и удаление «примечание».
-
-    Удаляется только запись, которая всё ещё указывает на СсылкаНаЧерСпе:
-    если пользователь перенёс синоним на другое имя, он остаётся.
-    """
-    for canonical, synonyms in V4_NEW_SYNONYMS.items():
-        for synonym in (canonical, *synonyms):
-            add_synonym(connection, canonical, synonym, 1.0)
-    for canonical, synonym in V4_REMOVED_SYNONYMS:
-        connection.execute(
-            "DELETE FROM header_synonyms WHERE canonical_name = ? AND synonym_normalized = ?",
-            (canonical, synonym_key(synonym)),
-        )
     connection.commit()
 
 
@@ -787,58 +654,6 @@ def synonym_key(text: object) -> str:
     from core.transformer.schema_analyzer import normalize_header
 
     return normalize_header(text).casefold()
-
-
-def add_synonym(
-    connection: sqlite3.Connection,
-    canonical_name: str,
-    synonym: str,
-    confidence: float = 1.0,
-) -> bool:
-    """Добавляет синоним (любой текст, нормализуется сам).
-
-    Существующий синоним не меняется: возвращает False, если ключ уже занят.
-    """
-    key = synonym_key(synonym)
-    if not key:
-        return False
-    cursor = connection.execute(
-        "INSERT OR IGNORE INTO header_synonyms "
-        "(canonical_name, synonym_normalized, confidence_score) VALUES (?, ?, ?)",
-        (canonical_name, key, confidence),
-    )
-    connection.commit()
-    return cursor.rowcount > 0
-
-
-def seed_dictionary(connection: sqlite3.Connection) -> int:
-    """Заполняет справочник базовыми значениями. Возвращает число новых записей.
-
-    Идемпотентна и ничего не перезаписывает: ручные синонимы сохраняются.
-    """
-    added = 0
-    for source in (SEED_SYNONYMS, KZH_SYNONYMS, SO_SYNONYMS):
-        for canonical, synonyms in source.items():
-            for synonym in (canonical, *synonyms):
-                added += add_synonym(connection, canonical, synonym, 1.0)
-    return added
-
-
-def get_canonical_for_synonym(
-    connection: sqlite3.Connection, normalized_header: str
-) -> str | None:
-    """Каноническое имя для заголовка или None, если его нет в справочнике.
-
-    Принимает как уже нормализованный заголовок, так и сырой текст.
-    """
-    key = synonym_key(normalized_header)
-    if not key:
-        return None
-    row = connection.execute(
-        "SELECT canonical_name FROM header_synonyms WHERE synonym_normalized = ?",
-        (key,),
-    ).fetchone()
-    return row["canonical_name"] if row else None
 
 
 def get_files_by_schema(connection: sqlite3.Connection, schema_hash: str) -> list[dict[str, Any]]:

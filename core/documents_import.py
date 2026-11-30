@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from core import database, doc_types, documents_store
+from core import database, doc_types, documents_store, header_dictionary
 from core.doc_converter import read_doc_stamp_source
 from core.parsers.docx_parser import extract_tables_with_lines
 from core.parsers.header_profiles import ParsedTable, parse_table
@@ -30,7 +30,7 @@ ROLE_SEPARATOR = " / "
 CONVERTED_DIR = os.path.join("data", "converted")
 
 
-def canonical_columns(connection: Any, headers: list[str]) -> tuple[list[str], list[str]]:
+def canonical_columns(headers: list[str]) -> tuple[list[str], list[str]]:
     """Канонические имена по колонкам и список несопоставленных заголовков.
 
     Сначала точный поиск по справочнику синонимов, затем нечёткое сопоставление
@@ -43,9 +43,9 @@ def canonical_columns(connection: Any, headers: list[str]) -> tuple[list[str], l
         if not text:
             canonical.append("")
             continue
-        name = database.get_canonical_for_synonym(connection, text)
+        name = header_dictionary.canonical_for(text)
         if not name:
-            match = find_best_match(connection, text)
+            match = find_best_match(text)
             if not match.get("requires_manual_review"):
                 name = match.get("suggested_canonical")
         canonical.append(name or "")
@@ -81,7 +81,6 @@ def _number_column(canonical: list[str]) -> int | None:
 
 
 def table_payload(
-    connection: Any,
     parsed: ParsedTable,
     table_no: int,
     fallback_headers: list[str] | None = None,
@@ -95,7 +94,7 @@ def table_payload(
     колонка с ролью одна, и прежнее поведение (побеждает последняя непустая) остаётся.
     """
     headers = list(parsed.headers) or list(fallback_headers or [])
-    canonical, unresolved = canonical_columns(connection, headers)
+    canonical, unresolved = canonical_columns(headers)
     number_column = _number_column(canonical)
     issues = {str(value).strip() for value in parsed.number_issues or []}
     rows: list[dict[str, Any]] = []
@@ -178,7 +177,7 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
             continue
         if schema_hash is None and any(parsed.headers):
             schema_hash = analyze_and_save_schema(connection, parsed.headers, file_hash)
-        item, missing = table_payload(connection, parsed, len(payload) + 1, first_headers,
+        item, missing = table_payload(parsed, len(payload) + 1, first_headers,
                                       merge_roles=merge_roles)
         if not item["rows"]:
             continue

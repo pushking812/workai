@@ -63,8 +63,8 @@ def unresolved_by_type(connection: Any) -> list[dict[str, Any]]:
     записи в БД. `book` — роли, которые идут в книгу (`core.column_rules`).
     Порядок типов — как в `ROLE_SETS`, столбцов — по числу документов.
     """
-    ignored = header_dictionary.ignored_keys(connection)
-    extra = header_dictionary.user_roles(connection)
+    ignored = header_dictionary.ignored_keys()
+    extra = header_dictionary.user_roles()
     marks = ",".join("?" for _ in STORED_STATUSES)
     result: list[dict[str, Any]] = []
     for doc_type in ROLE_SETS:
@@ -91,7 +91,7 @@ def unresolved_by_type(connection: Any) -> list[dict[str, Any]]:
                     continue
                 # Роль из справочника, назначенная уже после сохранения документа,
                 # действует сразу: столбец уходит из списка.
-                if database.get_canonical_for_synonym(connection, key):
+                if header_dictionary.canonical_for(key):
                     continue
                 item = items.setdefault(header, {"header": header, "key": key, "files": []})
                 entry = {"id": row["file_id"], "filename": row["filename"]}
@@ -110,7 +110,7 @@ def unresolved_by_type(connection: Any) -> list[dict[str, Any]]:
         unresolved = []
         for item in items.values():
             item["count"] = len(item["files"])
-            item["candidates"] = header_dictionary.suggest(connection, item["header"], roles)
+            item["candidates"] = header_dictionary.suggest(item["header"], roles)
             unresolved.append(item)
         unresolved.sort(key=lambda item: (-item["count"], item["header"].casefold()))
         dropped_list = []

@@ -122,47 +122,33 @@ def test_dictionary_editing(tmp_path, monkeypatch):
     assert ctl.edit_dictionary("нет такой", {})["status"] == "error"
 
 
-def test_user_roles_table_survives_reopen(tmp_path):
-    db = str(tmp_path / "t.db")
-    connection = database.init_db(db)
-    header_dictionary.add_canonical(connection, "Масса")
-    connection.close()
-    connection = database.init_db(db)
-    try:
-        assert header_dictionary.user_roles(connection) == ["Масса"]
-    finally:
-        connection.close()
+def test_user_role_survives_reopen():
+    header_dictionary.add_canonical("Масса")
+    header_dictionary.reset_cache()
+    assert header_dictionary.user_roles() == ["Масса"]
 
 
-def test_synonym_labels_keep_case(tmp_path):
-    connection = database.init_db(str(tmp_path / 't.db'))
-    try:
-        header_dictionary.add_canonical(connection, 'Масса')
-        header_dictionary.set_alias(connection, 'Масса', 'Вес, кг')
-        data = header_dictionary.list_dictionary(connection)
-        cur = next(c for c in data['canonical'] if c['name'] == 'Масса')
-        assert cur['labels'][database.synonym_key('Вес, кг')] == 'Вес, кг'
-        seed = next(c for c in data['canonical'] if c['name'] == 'КабельПровод|ПоПроекту|КолЧислоИСечЖил')
-        assert any(v != k for k, v in seed['labels'].items())
-        # Каноническое имя не показывается среди своих синонимов.
-        for item in data['canonical']:
-            assert database.synonym_key(item['name']) not in item['synonyms']
-    finally:
-        connection.close()
+def test_synonym_labels_keep_case():
+    header_dictionary.add_canonical('Масса')
+    header_dictionary.set_alias('Масса', 'Вес, кг')
+    data = header_dictionary.list_dictionary()
+    cur = next(c for c in data['canonical'] if c['name'] == 'Масса')
+    assert cur['labels'][database.synonym_key('Вес, кг')] == 'Вес, кг'
+    seed = next(c for c in data['canonical'] if c['name'] == 'КабельПровод|ПоПроекту|КолЧислоИСечЖил')
+    assert any(v != k for k, v in seed['labels'].items())
+    # Каноническое имя не показывается среди своих синонимов.
+    for item in data['canonical']:
+        assert database.synonym_key(item['name']) not in item['synonyms']
 
 
-def test_rename_alias_and_ignored(tmp_path):
-    connection = database.init_db(str(tmp_path / 'd.db'))
-    try:
-        name = header_dictionary.add_canonical(connection, 'Роль1')
-        header_dictionary.set_alias(connection, name, 'Старый')
-        header_dictionary.rename_alias(connection, database.synonym_key('Старый'), name, 'Новый Вар')
-        keys = header_dictionary.list_dictionary(connection)['canonical']
-        syn = [c for c in keys if c['name'] == name][0]
-        assert database.synonym_key('Новый Вар') in syn['synonyms']
-        assert database.synonym_key('Старый') not in syn['synonyms']
-        header_dictionary.ignore_header(connection, 'Мусор')
-        header_dictionary.rename_ignored(connection, database.synonym_key('Мусор'), 'Мусор 2')
-        assert [i['raw'] for i in header_dictionary.list_dictionary(connection)['ignored']] == ['Мусор 2']
-    finally:
-        connection.close()
+def test_rename_alias_and_ignored():
+    name = header_dictionary.add_canonical('Роль1')
+    header_dictionary.set_alias(name, 'Старый')
+    header_dictionary.rename_alias(database.synonym_key('Старый'), name, 'Новый Вар')
+    keys = header_dictionary.list_dictionary()['canonical']
+    syn = [c for c in keys if c['name'] == name][0]
+    assert database.synonym_key('Новый Вар') in syn['synonyms']
+    assert database.synonym_key('Старый') not in syn['synonyms']
+    header_dictionary.ignore_header('Мусор')
+    header_dictionary.rename_ignored(database.synonym_key('Мусор'), 'Мусор 2')
+    assert [i['raw'] for i in header_dictionary.list_dictionary()['ignored']] == ['Мусор 2']

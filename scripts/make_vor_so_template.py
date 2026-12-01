@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 import zipfile
 from xml.sax.saxutils import escape, unescape
 
@@ -41,6 +42,15 @@ WORK = os.path.join("data", "_vor_so_pq")
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+# Пространство имён идентификаторов таблиц, которые Excel пишет сам (`xr3:uid`).
+XR3 = "http://schemas.microsoft.com/office/spreadsheetml/2010/11/main"
+# Постоянный namespace для `uuid5`: uid таблицы не должен меняться от сборки к сборке.
+UID_NAMESPACE = uuid.UUID("6f1d0f9a-3f7e-4b6a-9a0e-2d6b7c1f8e33")
+
+
+def _table_uid(name: str) -> str:
+    """Идентификатор таблицы книги: тот же, что Excel хранит в `xr3:uid` (GUID в скобках)."""
+    return "{%s}" % str(uuid.uuid5(UID_NAMESPACE, name)).upper()
 
 SO_REF = ["ИмяФайла", "Таблица", "Строка", "Раздел", "Комплект", "NПП", "НаименованиеИТехХар", "ЕдИзм", "КолВо", "Примечание"]
 
@@ -110,6 +120,24 @@ def _worksheet(sheetdata: str, dimension: str, cols: str, tab_selected: bool = F
             '<tableParts count="1"><tablePart r:id="rId1"/></tableParts></worksheet>')
 
 
+def _add_date_cell_style(styles_xml: str) -> tuple[str, int]:
+    """Добавляет стиль ячейки с форматом даты (`numFmtId="14"`) и возвращает (xml, индекс).
+
+    Excel переносит формат первой строки данных на все строки результата, поэтому у
+    `ДатаИзм` в шаблоне важна именно ячейка со стилем даты: пользовательский код
+    «DD.MM.YYYY» (numFmtId 164) Excel сохраняет латиницей, и проверка шаблона его не
+    видит. Индекс — номер нового `xf` в `cellXfs` (нумерация с нуля).
+    """
+    block = re.search(r'<cellXfs count="(\d+)">(.*?)</cellXfs>', styles_xml, re.S)
+    if not block:
+        raise SystemExit("в xl/styles.xml книги нет блока cellXfs")
+    count = int(block.group(1))
+    xf = '<xf numFmtId="14" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'
+    updated = (styles_xml[:block.start()] + f'<cellXfs count="{count + 1}">' + block.group(2) + xf
+               + "</cellXfs>" + styles_xml[block.end():])
+    return updated, count
+
+
 def _add_date_dxf(styles_xml: str) -> tuple[str, int]:
     """Добавляет в стили дифференциальный формат «дата» (для dataDxfId столбцов таблицы) и возвращает (xml, индекс)."""
     dxf = '<dxf><numFmt numFmtId="14" formatCode="dd/mm/yyyy"/></dxf>'
@@ -131,8 +159,11 @@ def _query_table(table_id: int, name: str, columns: list[str], date_dxf: int) ->
     cols = "".join(f'<tableColumn id="{i}" uniqueName="{i}" name="{escape(c)}" queryTableFieldId="{i}"'
                    + (f' dataDxfId="{date_dxf}"' if c == "ДатаИзм" else "") + "/>"
                    for i, c in enumerate(columns, 1))
+    # `xr3:uid` — идентификатор таблицы, который Excel пишет сам при сохранении книги с
+    # таблицами-запросами; без него книга открывается, но Excel считает таблицу «чужой».
     return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-            f'<table xmlns="{NS}" id="{table_id}" name="{name}" displayName="{name}" ref="A1:{last}2" '
+            f'<table xmlns="{NS}" xmlns:xr3="{XR3}" xr3:uid="{_table_uid(name)}" id="{table_id}" '
+            f'name="{name}" displayName="{name}" ref="A1:{last}2" '
             'tableType="queryTable" totalsRowShown="0">'
             f'<autoFilter ref="A1:{last}2"/><tableColumns count="{n}">{cols}</tableColumns>'
             '<tableStyleInfo name="TableStyleMedium7" showFirstColumn="0" showLastColumn="0" '
@@ -172,10 +203,17 @@ def _query_sheet(files: dict[str, bytes], n: int, name: str, columns: list[str],
     """
     last = qb._col_letter(len(columns) - 1)
     widths = widths + [14] * (len(columns) - len(widths))
+    # Шапка — общими строками (как пишет Excel): у листов-таблиц запроса текст хранится
+    # в `sharedStrings.xml`, а не inline; иначе шапка не читается ни Excel-инструментами, ни тестами.
+    files["xl/sharedStrings.xml"], indexes = _shared_strings(
+        _text_of(files["xl/sharedStrings.xml"]), list(columns))
+    head = "".join(f'<c r="{qb._col_letter(i)}1" t="s"><v>{indexes[name]}</v></c>'
+                   for i, name in enumerate(columns))
     date_cols = {i: date_style for i, c in enumerate(columns, 1) if c == "ДатаИзм"}
     # Excel переносит формат первой строки данных на все строки результата, поэтому стиль задаём и в ячейке второй строки
     row2 = "".join(f'<c r="{qb._col_letter(i - 1)}2" s="{s}"/>' for i, s in date_cols.items())
-    sheet = _worksheet(_row(1, columns) + f'<row r="2" spans="1:{len(columns)}">{row2}</row>', f"A1:{last}2",
+    sheet = _worksheet(f'<row r="1" spans="1:{len(columns)}">{head}</row>'
+                       + f'<row r="2" spans="1:{len(columns)}">{row2}</row>', f"A1:{last}2",
                        _cols(widths, date_cols))
     files[f"xl/worksheets/sheet{n}.xml"] = sheet.encode("utf-8")
     files[f"xl/worksheets/_rels/sheet{n}.xml.rels"] = _rels(f"../tables/table{table_id}.xml").encode("utf-8")
@@ -268,6 +306,11 @@ def _query_fields(block: str, columns: list[str]) -> str:
             item = _attribute(item, attribute, number)
         items.append(item)
     return f'<queryTableFields count="{len(columns)}">' + "".join(items) + "</queryTableFields>"
+
+
+def _text_of(value: bytes | str) -> str:
+    """Содержимое части пакета текстом: `sharedStrings.xml` в `files` бывает и байтами, и строкой."""
+    return value.decode("utf-8") if isinstance(value, (bytes, bytearray)) else value
 
 
 def _shared_strings(text: str, values: list[str]) -> tuple[str, dict[str, int]]:
@@ -421,7 +464,7 @@ def build() -> None:
     files["xl/workbook.xml"] = wb0.encode("utf-8")
 
     # --- Параметры (лист 10, таблица 10) и листы с таблицами запросов ---
-    styles_xml, date_style = qb._add_date_style(text("xl/styles.xml"))
+    styles_xml, date_style = _add_date_cell_style(text("xl/styles.xml"))
     styles_xml, date_dxf = _add_date_dxf(styles_xml)
     files["xl/styles.xml"] = styles_xml.encode("utf-8")
     _params_sheet(files, 10, 10)
@@ -490,7 +533,8 @@ def build() -> None:
     with zipfile.ZipFile(TARGET, "w", zipfile.ZIP_DEFLATED) as dst:
         for name in out_order:
             if name in files:
-                dst.writestr(name, files[name])
+                value = files[name]
+                dst.writestr(name, value.encode("utf-8") if isinstance(value, str) else value)
     # версия шаблона живёт в книге: сборка сверяет её с core.versions.TEMPLATE_VERSION
     versions.stamp_template(TARGET)
 

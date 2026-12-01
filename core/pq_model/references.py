@@ -27,6 +27,12 @@ _SPEC_DASHES = (("(", ","), (")", ","), (";", ","), ("–", "-"), ("—", "-"), 
 _NAME_TRIM = " .№ицяюей"
 _DIGITS = "0123456789"
 _NUMBER_RE = re.compile(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)")
+# Маркеры спецификации: полная запись `fnSplitReferences` — `.СО`, короткая — `.С`
+# (шифр спецификации заканчивается на `.С`: `ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.`).
+# Короткая запись считается маркером, только если сразу за `.С` нет буквы,
+# иначе `.СХ`, `.СП` и подобные шифры чертежей стали бы спецификациями.
+_SPEC_LONG = ".СО"
+_SPEC_SHORT = re.compile(r"\.С(?![А-Яа-яЁёA-Za-z])")
 # Шифр комплекта: `ЕСТ-ПМ-80825-Р-1-АПС`, `ЕСТ-ПМ-80825-1-АПС` → `ЕСТ-ПМ-80825-`.
 _PROJECT_RE = re.compile(r"^(.+?-\d{3,})-")
 
@@ -37,12 +43,30 @@ def project_prefix(code: Any) -> str:
     return match.group(1) + "-" if match else ""
 
 
+def spec_position(text: Any) -> tuple[int, int]:
+    """Маркер спецификации в строке ссылки: позиция и длина (`-1, 0` — маркера нет).
+
+    Сначала ищется полная запись `.СО`, затем короткая `.С` (шифр спецификации
+    заканчивается на `.С`, например `ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.`). Короткая
+    запись принимается, только если следующего знака нет или он не буква.
+    """
+    upper = _text(text).upper()
+    position = upper.find(_SPEC_LONG)
+    if position > -1:
+        return position, len(_SPEC_LONG)
+    match = _SPEC_SHORT.search(upper)
+    if match:
+        return match.start(), match.end() - match.start()
+    return -1, 0
+
+
 def split_references(text: Any, prefix: str) -> dict[str, str | None]:
     """`fnSplitReferences`: текст ссылок → {'Чертежи': …, 'Спецификации': …}.
 
     Строки результата соединяются переводом строки. Текст режется по префиксу;
-    кусок с `.СО` — спецификация, без него — чертёж; смешанный кусок
-    (`…. Л. 5 ….СО поз. 3`) делится на чертёж и спецификацию.
+    кусок с маркером спецификации (`.СО` или короткая запись `.С`) — спецификация,
+    без него — чертёж; смешанный кусок (`…. Л. 5 ….СО поз. 3`) делится на чертёж
+    и спецификацию.
     """
     if not prefix:
         raise ValueError("не задан префикс ссылок (Prefix): не удалось определить по шифру")
@@ -52,9 +76,9 @@ def split_references(text: Any, prefix: str) -> dict[str, str | None]:
     for chunk in flat.split(prefix)[1:]:
         full = prefix + chunk.strip()
         upper = full.upper()
-        has_spec = ".СО" in upper
+        pos_spec, _marker = spec_position(full)
+        has_spec = pos_spec > -1
         mixed = has_spec and (". Л." in upper or ".Л." in upper)
-        pos_spec = upper.find(".СО") if has_spec else -1
         if mixed and pos_spec > 0:
             draw: str | None = full[:pos_spec]
         elif not has_spec:
@@ -132,9 +156,9 @@ def _chertezhi_line(line: str) -> dict[str, str]:
 
 def _spec_line(line: str) -> dict[str, str]:
     """Строка перечня спецификаций: шифр и позиции (`fnParseSpec`)."""
-    pos = line.upper().find(".СО")
+    pos, marker = spec_position(line)
     shifr = line[:pos].strip() if pos > -1 else line.strip()
-    raw = line[pos + 3:] if pos > -1 else ""
+    raw = line[pos + marker:] if pos > -1 else ""
     first = _first_digit(raw)
     cut = raw[first:] if first > -1 else raw.strip()
     for source, target in _SPEC_DASHES:

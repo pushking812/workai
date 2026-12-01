@@ -5,9 +5,26 @@ let
     
     ProcessLine = (line as text) as record =>
         let
-            posCO = Text.PositionOf(Text.Upper(line), ".СО"),
-            shifr = if posCO > -1 then Text.Trim(Text.Start(line, posCO)) else Text.Trim(line),
-            listyRaw = if posCO > -1 then Text.Range(line, posCO + 3, Text.Length(line) - posCO - 3) else "",
+            upperLine = Text.Upper(line),
+            // Маркер спецификации: полная запись «.СО» или короткая «.С» (шифр
+            // спецификации заканчивается на «.С»: «ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.»).
+            // Короткая запись принимается, только если сразу за «.С» нет буквы.
+            posLong = Text.PositionOf(upperLine, ".СО"),
+            posShortList = List.RemoveNulls(
+                List.Transform(
+                    {".С ", ".С.", ".С,", ".С;", ".С(", ".С)"},
+                    each let p = Text.PositionOf(upperLine, _) in if p = -1 then null else p
+                )
+            ),
+            posLastShort = Text.PositionOf(upperLine, ".С", Occurrence.Last),
+            posShort = if List.IsEmpty(posShortList) then
+                           (if posLastShort = Text.Length(upperLine) - 2 then posLastShort else -1)
+                       else List.Min(posShortList),
+            posSpec = if posLong >= 0 then posLong else posShort,
+            markerLen = if posLong >= 0 then 3 else 2,
+            
+            shifr = if posSpec > -1 then Text.Trim(Text.Range(line, 0, posSpec)) else Text.Trim(line),
+            listyRaw = if posSpec > -1 then Text.Range(line, posSpec + markerLen, Text.Length(line) - posSpec - markerLen) else "",
             
             firstDigit = 
                 let

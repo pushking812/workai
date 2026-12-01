@@ -252,6 +252,36 @@ def test_numbering_row_is_dropped_like_pq(tmp_path):
     assert first["Раздел"] == "Оборудование"
 
 
+def test_vor_takes_positions_from_short_spec_reference(tmp_path):
+    """Ссылка `…-АПТ.С поз.14.` даёт `NППРДСО = 14`, лист чертежа остаётся в `ЛистыРД`."""
+    connection = database.init_db(str(tmp_path / "s.db"))
+    file_id = database.add_file(
+        connection, "c" * 64, KIT_PATH, "ВОР.docx",
+        {"doc_code": "X.ВОР", "doc_type": "ВОР", "revision": "1",
+         "revision_date_source": "stamp", "stamp_date": "2026-05-20"},
+        status="SAVED",
+    )
+    documents_store.save_document_tables(connection, file_id, [{
+        "table_no": 1,
+        "headers": ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во", "Ссылка на чертежи, спецификации"],
+        "canonical_headers": ["NПП", "НаименованиеРабот", "ЕдИзм", "КолВо", "СсылкаНаЧерСпе"],
+        "rows": [
+            {"row_index": 1, "cells": ["1", "Работа", "шт.", "1",
+                                       "ЕСТ-ПМ-80825-Р-1-АПС Л. 9 ЕСТ-ПМ-80825-Р-1-АПС.С поз.14."],
+             "canonical": {"NПП": "1", "НаименованиеРабот": "Работа", "ЕдИзм": "шт.", "КолВо": "1",
+                           "СсылкаНаЧерСпе": "ЕСТ-ПМ-80825-Р-1-АПС Л. 9 ЕСТ-ПМ-80825-Р-1-АПС.С поз.14."}},
+        ],
+    }])
+    try:
+        header, rows = vor_table.build(connection, [file_id])
+    finally:
+        connection.close()
+    first = dict(zip(header, rows[0]))
+    assert first["NППРДСО"] == "14"
+    assert first["ЛистыРД"] == "9"
+
+
+
 
 def test_project_prefix_is_the_book_parameter():
     """`Prefix` книги ВОР — часть шифра до номера проекта (лист `Prefix` шаблона)."""
@@ -274,6 +304,21 @@ def test_references_split_into_drawings_and_specs():
     assert mixed["Спецификации"] == "ЕСТ-ПМ-80825-Р-1-КСОБ.СО поз. 3"
 
 
+def test_short_spec_marker_is_a_specification():
+    """Короткая запись `.С` (шифр спецификации `…-АПТ.С`) — тоже спецификация (АПТ Изм1)."""
+    prefix = "ЕСТ-ПМ-80825-"
+    short = references.split_references(
+        "ЕСТ-ПМ-80825-Р-1-АПТ Л. 9 ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.", prefix)
+    assert short["Чертежи"] == "ЕСТ-ПМ-80825-Р-1-АПТ Л. 9"
+    assert short["Спецификации"] == "ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14."
+    # `.СХ`, `.СП` и прочие шифры чертежей спецификацией не становятся
+    assert references.split_references("ЕСТ-ПМ-80825-Р-1-АПТ.СХ", prefix)["Спецификации"] is None
+    assert references.spec_position("ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.") == (
+        len("ЕСТ-ПМ-80825-Р-1-АПТ"), 2)
+    assert references.spec_position("ЕСТ-ПМ-80825-Р-1-АПТ.СО поз.14.")[1] == 3
+    assert references.spec_position("ЕСТ-ПМ-80825-Р-1-АПТ.СХ") == (-1, 0)
+
+
 def test_chertezhi_expand_ranges_and_keep_broken_ones():
     """`fnParseChertezhi`: листы после первого числа, `6-8` разворачивается, `2-8.` — нет."""
     assert references.parse_chertezhi("ЕСТ-ПМ-80825-Р-1-КСОБ Лист 6 - 8")["ЛистыРД"] == "6,7,8"
@@ -290,6 +335,11 @@ def test_spec_expands_ranges_and_marks_broken_levels():
     assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-КСОБ.СО Поз.20,21")["NППРДСО"] == "20,21"
     assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-СО.СО поз. 11.4-11.6")["NППРДСО"] == "11.4,11.5,11.6"
     assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-СО.СО поз. 2.1-3.4")["NППРДСО"] == "ОШИБКА_УРОВНЕЙ(2.1-3.4)"
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.")["NППРДСО"] == "14"
+    assert references.parse_spec("ЕСТ-ПМ-80825-Р-1-АПТ.С поз. 11.4-11.6")["NППРДСО"] == "11.4,11.5,11.6"
+    # `.С.` (точка после короткого шифра) — тот же шифр и та же позиция
+    short = references.parse_spec("ЕСТ-ПМ-80825-Р-1-АПТ.С. поз.14.")
+    assert short == {"ШифрРДСО": "ЕСТ-ПМ-80825-Р-1-АПТ", "NППРДСО": "14"}
     assert references.parse_spec(None)["NППРДСО"] == ""
 
 

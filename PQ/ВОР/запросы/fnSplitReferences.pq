@@ -22,12 +22,26 @@ let
             fullChunk = prefix & Text.Trim(chunk),
             upperChunk = Text.Upper(fullChunk),
             
-            // Если есть .СО — это спецификация
-            hasSpec = Text.Contains(upperChunk, ".СО"),
+            // Спецификация — кусок с «.СО» или с короткой записью «.С» (шифр спецификации
+            // заканчивается на «.С»: «ЕСТ-ПМ-80825-Р-1-АПТ.С поз.14.»). Короткая запись
+            // считается маркером, только если сразу за «.С» нет буквы, иначе шифры
+            // чертежей вида «.СХ» стали бы спецификациями.
+            posLong = Text.PositionOf(upperChunk, ".СО"),
+            posShortList = List.RemoveNulls(
+                List.Transform(
+                    {".С ", ".С.", ".С,", ".С;", ".С(", ".С)"},
+                    each let p = Text.PositionOf(upperChunk, _) in if p = -1 then null else p
+                )
+            ),
+            posLastShort = Text.PositionOf(upperChunk, ".С", Occurrence.Last),
+            posShort = if List.IsEmpty(posShortList) then
+                           (if posLastShort = Text.Length(upperChunk) - 2 then posLastShort else -1)
+                       else List.Min(posShortList),
+            hasSpec = posLong >= 0 or posShort >= 0,
+            posSpec = if posLong >= 0 then posLong else posShort,
             
             // Проверяем, есть ли в куске и чертеж, и спецификация (если писали в одну строку без префикса)
             hasDrawInSpec = hasSpec and (Text.Contains(upperChunk, ". Л.") or Text.Contains(upperChunk, ".Л.")),
-            posSpec = if hasSpec then Text.PositionOf(upperChunk, ".СО") else -1,
             
             // Если смешанный кусок, делим его по .СО
             drawPart = if hasDrawInSpec and posSpec > 0 then Text.Start(fullChunk, posSpec)

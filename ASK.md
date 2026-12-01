@@ -9,7 +9,8 @@
 - Эталоны docx — `РД/`; данные документа — только в БД (`document_tables`/`document_rows`), CSV убран; отложено `apply_mapping`, СВОР, этапы 5–6 ТЗ.
 
 ## Настройки
-- **Два слоя:** `settings.json` в корне (git: `root`, `kits`, типы, алиасы, флаги, `ui.sort`/`ui.expanded`); `%APPDATA%\workai\state.json` (`WORKAI_STATE_DIR`): `ai_api_key`, `viewer_geometry`.
+- **Два слоя:** `settings.json` в корне (git: `root`, `kits`, типы, алиасы, флаги, `ui.sort`/`ui.expanded`); `%APPDATA%\workai\state.json` (`WORKAI_STATE_DIR`): `ai_api_key`, `deepseek_api_key`, `viewer_geometry`.
+- **AI (01.12):** `core/ai_client.py` — провайдеры `ask` (Ask API, принимает файлы) и `deepseek` (OpenAI-совместимый: `ai_base_url`, `ai_model`, `ai_reasoning`); ключи `ASK_API_KEY`/`DEEPSEEK_API_KEY`; у DeepSeek API только `deepseek-flash`/`deepseek-v4-pro` (Cline CLI реально шлёт `deepseek-flash`, «V4.1 Flash 1017» — подпись каталога, `…-1017` даёт 400); помещения зовут `ask_api`.
 - **Словарь — `dictionary.json` (git, 30.11):** 29 имён / 89 синонимов вместо таблиц БД; `core/header_dictionary.py` (файл, кэш по mtime, `removed`, `WORKAI_DICTIONARY`); из `core/database.py` убраны `seed_dictionary`/`migrate_synonyms_v*`.
 - `root`/`directories` — относительно корня клона (`РД\…`), `load_config` отдаёт абсолютные. Риски: правки `settings.json`/`dictionary.json` на двух ПК конфликтуют; `ui.expanded` пишется в tracked-файл.
 
@@ -31,7 +32,7 @@
 - Шаблоны `PQ/…` (`.xlsx` в `.gitignore`), запросы `.pq` рядом; правка — zip и `pq_sync.py import/export`; источник данных — лист `ДанныеДокументов`, пустая строка 2 обязательна (`test_data_sheet`).
 - Excel 2016: нет `Text.Middle`/`BeforeDelimiter`/`BetweenDelimiters`/`Text.Start`/`Table.Schema`, `Csv.Document` с `QuoteStyle`, 5-арг. `Table.AddIndexColumn`; ВОР+СО читает `ФайлBinary` из книг ВОР и СО (сначала обновить их); ключи — `docs/vor_so.md`, `core/so_allocation.py`, `core/name_link.py`.
 - Стенд: `pq_eval.ps1`/`dump_stand.ps1` — только относительные `-Out`/`-Stand`; пересохранение шаблона стирает стиль даты строки 2.
-- **Решение 01.12: стенд заморожен, ремонт A сделан.** Продукт — Python (`core/kit_report.py`); догон Python (B) и полный паритет с КЖ/КЖ+СО/СВОР/сводной (C) не делаем. Сделано: в шаблоны ВОР/СО добавлены `fnReadTable`/`fnSpecFromName`/`ДанныеДокументы`, лист `ДанныеДокументов`, `refreshOnLoad`; `PQ/ВОР+СО/шаблон ВОР+СО.xlsx` собран `make_vor_so_template.py` (общие шапки, `xr3:uid`, `numFmtId=14`); `ФайлBinary` ВОР — 18 колонок. Ремонт: 770 passed, 3 failed.
+- **Решение 01.12: стенд заморожен, ремонт A сделан.** Продукт — Python (`core/kit_report.py`); догон (B) и полный паритет (C) не делаем. В шаблоны ВОР/СО добавлены `fnReadTable`/`fnSpecFromName`/`ДанныеДокументы`, лист `ДанныеДокументов`, `refreshOnLoad`; `шаблон ВОР+СО.xlsx` собран `make_vor_so_template.py`; `ФайлBinary` ВОР — 18 колонок. Было 770 passed, 3 failed.
 
 ## Штамп и разбор
 - Штамп: `core/parsers/stamp_parser.py` (full/short/unknown); номер и дата изменения — из графы «Изм.», расхождения с именем файла — в `discrepancies`; типы — `core/doc_types.py`; `.doc` → `.docx` через Word.
@@ -42,7 +43,7 @@
 - `use_viewer` (выключен): `ui/viewer.html` + `core/preview.py` (1000×60, 400 тыс. знаков).
 
 ## Состояние тестов
-- Полный прогон 01.12: **777 passed, 10 skipped, 0 failed за 93 с** (`pytest -q --ignore=tests/test_rooms_to_excel.py`); `ruff` нет.
+- Полный прогон 01.12 (после AI-провайдеров): **784 passed, 10 skipped, 0 failed за 112 с** (`pytest -q --ignore=tests/test_rooms_to_excel.py`); `ruff` нет.
 - **Проверки 01.12:** `ВОР+СО` АПТ Изм1 — 172 строки (88 с одной СО), Сводная 347; АПСЦ Изм1 — 157; `СО` СКД Изм1 — «Общий итог».
 
 ## Открытые задачи
@@ -60,5 +61,6 @@
 - 01.12 `0e7e9cd`: ссылки «.С» (`references.py` + оба `.pq`), ремонт стенда PQ (шаблоны ВОР/СО/ВОР+СО, `make_vor_so_template.py`), `docs/pq_parity.md`, +3 теста; `.pq` синхронизированы в шаблон ВОР (`pq_sync.py import`, `.xlsx` вне git); `TEMPLATE_VERSION` не поднимали — иначе разойдётся эталон `РД/_golden`.
 - 01.12 `a208f0b`: тесты стенда закрыты (`test_template_dates.py`, `test_pivot.py`), `docs/backlog.md` (СВОР С0–С5, АПТ Изм1), `docs/pq_parity.md`; прогон 773 passed, 10 skipped.
 - 01.12 `77970d0`: `Ошибки` объединённых книг по типу (`report_merge`, `cable_link`), +4 теста; 777 passed.
+- 01.12 (не закоммичено): AI-провайдеры — `core/ai_client.py` (`ask` + `deepseek` через OpenAI-совместимый `/chat/completions`, `reasoning_effort`), `core/config.py` (`ai_provider`, `ai_base_url`, `ai_reasoning`, `deepseek_api_key` в машинном слое), `settings.json` — `deepseek`/`deepseek-flash`/`medium` (то же, что реально исполняет Cline CLI); ключ DeepSeek из Cline CLI перенесён в `state.json`; помещения зовут `ask_api` (PDF); +7 тестов, 784 passed.
 
 

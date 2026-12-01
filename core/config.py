@@ -22,7 +22,7 @@ SHARED_FILE = "settings.json"
 LEGACY_FILE = os.path.join("data", "config.json")
 # Машинные настройки: секрет и координаты окна на конкретном мониторе.
 STATE_FILE = "state.json"
-STATE_KEYS = ("ai_api_key", "viewer_geometry")
+STATE_KEYS = ("ai_api_key", "deepseek_api_key", "viewer_geometry")
 
 DEFAULTS: dict[str, Any] = {
     "directories": [],
@@ -46,20 +46,46 @@ DEFAULTS: dict[str, Any] = {
     # Положение и размеры окна просмотра: {x, y, width, height}.
     "viewer_geometry": {},
     "ui": {},
-    # AI-модель (docs/Ask API docs.txt): по умолчанию выключено; ключ можно не хранить,
-    # а задать переменной окружения ASK_API_KEY (она главнее).
+    # AI-модель: провайдер `ask` — Ask API (по умолчанию), `deepseek` — OpenAI-совместимый
+    # `/chat/completions` (адрес `ai_base_url`, модель `ai_model`, уровень thinking
+    # `ai_reasoning`; конфиг взят из Cline CLI). Ключи — в машинном слое или env.
     "use_ai": False,
-    "ai_api_key": "",
+    "ai_provider": "ask",
+    "ai_base_url": "",
     "ai_model": "",
+    "ai_reasoning": "",
+    "ai_api_key": "",
+    "deepseek_api_key": "",
 }
+
+AI_PROVIDERS = ("ask", "deepseek")
+AI_PROVIDER_ALIASES = {"openai": "deepseek", "openai-compatible": "deepseek"}
+
+
+def ai_provider(raw: Any) -> str:
+    """Имя провайдера AI: `ask` (Ask API) или `deepseek` (OpenAI-совместимый)."""
+    name = raw.strip().lower() if isinstance(raw, str) else ""
+    name = AI_PROVIDER_ALIASES.get(name, name)
+    return name if name in AI_PROVIDERS else "ask"
+
+
+def _ai_key_source(data: dict[str, Any]) -> tuple[str, str, str]:
+    """(провайдер, переменная окружения с ключом, ключ машинного слоя)."""
+    name = ai_provider(data.get("ai_provider"))
+    if name == "deepseek":
+        return name, "DEEPSEEK_API_KEY", "deepseek_api_key"
+    return name, "ASK_API_KEY", "ai_api_key"
 
 
 def public_view(settings: dict[str, Any]) -> dict[str, Any]:
     """Настройки для окна: ключ AI наружу не отдаётся, только признаки «ключ есть»."""
     data = dict(settings)
-    data["ai_key_set"] = bool(os.environ.get("ASK_API_KEY") or data.get("ai_api_key"))
-    data["ai_key_from_env"] = bool(os.environ.get("ASK_API_KEY"))
+    provider_name, env_name, state_key = _ai_key_source(data)
+    data["ai_provider"] = provider_name
+    data["ai_key_set"] = bool(os.environ.get(env_name) or data.get(state_key))
+    data["ai_key_from_env"] = bool(os.environ.get(env_name))
     data.pop("ai_api_key", None)
+    data.pop("deepseek_api_key", None)
     # Окну нужны пути файлов настроек: подсказка, где лежит ключ AI.
     data["settings_path"] = settings_path()
     data["state_path"] = state_path()
@@ -189,8 +215,15 @@ def _normalize(raw: Any) -> dict[str, Any]:
         data["use_ai"] = raw["use_ai"]
     if isinstance(raw.get("ai_api_key"), str):
         data["ai_api_key"] = raw["ai_api_key"].strip()
+    if isinstance(raw.get("deepseek_api_key"), str):
+        data["deepseek_api_key"] = raw["deepseek_api_key"].strip()
     if isinstance(raw.get("ai_model"), str):
         data["ai_model"] = raw["ai_model"].strip()
+    data["ai_provider"] = ai_provider(raw.get("ai_provider"))
+    if isinstance(raw.get("ai_base_url"), str):
+        data["ai_base_url"] = raw["ai_base_url"].strip()
+    if isinstance(raw.get("ai_reasoning"), str):
+        data["ai_reasoning"] = raw["ai_reasoning"].strip()
     return data
 
 

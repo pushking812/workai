@@ -211,7 +211,7 @@ def ai_rows(pdf: Path, settings: dict, ask=None) -> list:
     cp = _cache_path(pdf).with_suffix(".ai.csv")
     if cp.exists() and cp.stat().st_mtime >= pdf.stat().st_mtime:
         return rooms_ai.parse_csv_text(cp.read_text(encoding="utf-8"))
-    text = (ask or ai_client.ask)(rooms_ai.PROMPT, settings=settings, system=rooms_ai.SYSTEM,
+    text = (ask or ai_client.ask_api)(rooms_ai.PROMPT, settings=settings, system=rooms_ai.SYSTEM,
                                   files=[ai_client.file_part(pdf)])
     rows = rooms_ai.parse_csv_text(text)       # ошибка модели -> AIError, в кэш не пишем
     CACHE.mkdir(parents=True, exist_ok=True)
@@ -233,7 +233,8 @@ def main() -> int:
     if a.ocr_with_ai:
         from core import ai_client, config
         settings = config.load_config()
-        if not ai_client.get_key(settings):
+        # PDF читает Ask API: OpenAI-совместимый провайдер (`deepseek`) файлы не принимает.
+        if not ai_client.get_key({**settings, "ai_provider": "ask"}):
             print("нет ключа: задайте ASK_API_KEY или ai_api_key в настройках")
             return 2
 

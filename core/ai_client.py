@@ -1,7 +1,13 @@
-"""Прямой запрос к AI-модели (Ask API, `POST /v1/ask`, ответ потоком SSE).
+"""Прямой запрос к AI-модели. Провайдер выбирается настройкой `ai_provider`:
 
-Используется только если включено «Использовать AI» в настройках и есть ключ:
-сначала переменная окружения ASK_API_KEY, затем `ai_api_key` из машинных настроек (`%APPDATA%/workai/state.json`, `core/config.py`).
+- `ask` — Ask API (`POST https://ask.oryxml.com/v1/ask`, ответ потоком SSE, файлы: PDF,
+  картинки и текст);
+- `deepseek` — OpenAI-совместимый `POST {ai_base_url}/chat/completions` (адрес, модель и
+  уровень thinking — `ai_base_url`/`ai_model`/`ai_reasoning`; конфиг взят из Cline CLI).
+
+Используется только если включено «Использовать AI» в настройках и есть ключ: сначала
+переменная окружения провайдера (`ASK_API_KEY` или `DEEPSEEK_API_KEY`), затем машинные
+настройки (`ai_api_key` / `deepseek_api_key` в `%APPDATA%/workai/state.json`, `core/config.py`).
 Только стандартная библиотека. Документы уходят на внешний сервер: включать осознанно.
 """
 from __future__ import annotations
@@ -20,6 +26,19 @@ BASE_URL = "https://ask.oryxml.com"
 DEFAULT_MODEL = "claude-sonnet-5-5"
 MAX_PDF_B64 = 10_000_000  # лимит API на PDF (символов base64)
 
+# Провайдеры: `ask` — Ask API, `deepseek` — OpenAI-совместимый `/chat/completions`.
+PROVIDER_ASK = "ask"
+PROVIDER_DEEPSEEK = "deepseek"
+PROVIDERS = (PROVIDER_ASK, PROVIDER_DEEPSEEK)
+PROVIDER_ALIASES = {"openai": PROVIDER_DEEPSEEK, "openai-compatible": PROVIDER_DEEPSEEK}
+DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+# Модель по умолчанию для DeepSeek: `api.deepseek.com` принимает `deepseek-flash` и
+# `deepseek-v4-pro` (проверено 01.12); `deepseek-v4.1-flash-1017` — имя из каталога
+# шлюза Cline, прямой API его не знает (`400 invalid_request_error`).
+DEEPSEEK_DEFAULT_MODEL = "deepseek-v4-pro"
+KEY_ENV = {PROVIDER_ASK: "ASK_API_KEY", PROVIDER_DEEPSEEK: "DEEPSEEK_API_KEY"}
+KEY_SETTING = {PROVIDER_ASK: "ai_api_key", PROVIDER_DEEPSEEK: "deepseek_api_key"}
+
 
 class AIError(RuntimeError):
     """Ошибка обращения к модели (сеть, лимит, неверный ключ, пустой ответ)."""
@@ -30,8 +49,32 @@ class AIError(RuntimeError):
         self.retry_after = retry_after
 
 
+def provider(settings: dict[str, Any] | None = None) -> str:
+    """Провайдер из настроек: `ask` (по умолчанию) или `deepseek` (`openai` — синоним)."""
+    name = str((settings or {}).get("ai_provider") or PROVIDER_ASK).strip().lower()
+    name = PROVIDER_ALIASES.get(name, name)
+    return name if name in PROVIDERS else PROVIDER_ASK
+
+
+def base_url(settings: dict[str, Any] | None = None) -> str:
+    """Базовый адрес провайдера: у DeepSeek — `ai_base_url` или `api.deepseek.com`."""
+    if provider(settings) == PROVIDER_DEEPSEEK:
+        return str((settings or {}).get("ai_base_url") or DEEPSEEK_BASE_URL).rstrip("/")
+    return BASE_URL
+
+
+def get_model(settings: dict[str, Any] | None = None) -> str:
+    """Модель из `ai_model` или умолчание провайдера."""
+    model = str((settings or {}).get("ai_model") or "").strip()
+    if model:
+        return model
+    return DEEPSEEK_DEFAULT_MODEL if provider(settings) == PROVIDER_DEEPSEEK else DEFAULT_MODEL
+
+
 def get_key(settings: dict[str, Any] | None = None) -> str:
-    return (os.environ.get("ASK_API_KEY") or (settings or {}).get("ai_api_key") or "").strip()
+    """Ключ провайдера: переменная окружения главнее машинного слоя настроек."""
+    name = provider(settings)
+    return (os.environ.get(KEY_ENV[name]) or (settings or {}).get(KEY_SETTING[name]) or "").strip()
 
 
 def is_enabled(settings: dict[str, Any] | None) -> bool:
@@ -79,29 +122,15 @@ def parse_sse(lines) -> tuple[str, dict[str, Any]]:
     return "".join(text), done
 
 
-def ask(prompt: str, *, settings: dict[str, Any] | None = None, system: str = "",
-        files: list[dict[str, Any]] | None = None, model: str = "", timeout: float = 240.0,
-        retries: int = 2, opener=urllib.request.urlopen) -> str:
-    """Один вопрос к модели, возвращает текст ответа целиком."""
-    key = get_key(settings)
-    if not key:
-        raise AIError("не задан ASK_API_KEY", "no_key")
-    body: dict[str, Any] = {"prompt": prompt, "model": model or (settings or {}).get("ai_model") or DEFAULT_MODEL}
-    if system:
-        body["system"] = system
-    if files:
-        body["files"] = files
-    payload = json.dumps(body).encode("utf-8")
+def _post(url: str, payload: bytes, headers: dict[str, str], *, timeout: float, retries: int,
+          opener, reader) -> Any:
+    """POST с повторами на 429/502/503/504; `reader` разбирает успешный ответ."""
     last: AIError | None = None
     for attempt in range(retries + 1):
-        req = urllib.request.Request(
-            BASE_URL + "/v1/ask", data=payload, method="POST",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                     "Idempotency-Key": f"workai-{time.time_ns()}-{attempt}"})
+        req = urllib.request.Request(url, data=payload, method="POST", headers=headers)
         try:
             with opener(req, timeout=timeout) as resp:
-                text, _ = parse_sse(resp)
-                return text
+                return reader(resp)
         except urllib.error.HTTPError as e:
             try:
                 err = json.loads(e.read().decode("utf-8")).get("error", {})
@@ -118,6 +147,94 @@ def ask(prompt: str, *, settings: dict[str, Any] | None = None, system: str = ""
                 raise last
         time.sleep(min(last.retry_after or 5.0, 30.0) if last else 5.0)
     raise last or AIError("неизвестная ошибка")
+
+
+def ask_api(prompt: str, *, settings: dict[str, Any] | None = None, system: str = "",
+            files: list[dict[str, Any]] | None = None, model: str = "", timeout: float = 240.0,
+            retries: int = 2, opener=urllib.request.urlopen) -> str:
+    """Ask API (`POST /v1/ask`, ответ потоком SSE), возвращает текст ответа целиком."""
+    key = get_key(settings)
+    if not key:
+        raise AIError("не задан ASK_API_KEY", "no_key")
+    body: dict[str, Any] = {"prompt": prompt, "model": model or get_model(settings)}
+    if system:
+        body["system"] = system
+    if files:
+        body["files"] = files
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+               "Idempotency-Key": f"workai-{time.time_ns()}"}
+    return _post(BASE_URL + "/v1/ask", json.dumps(body).encode("utf-8"), headers,
+                 timeout=timeout, retries=retries, opener=opener,
+                 reader=lambda resp: parse_sse(resp)[0])
+
+
+def chat_completion(prompt: str, *, settings: dict[str, Any] | None = None, system: str = "",
+                    files: list[dict[str, Any]] | None = None, model: str = "",
+                    timeout: float = 240.0, retries: int = 2,
+                    opener=urllib.request.urlopen) -> str:
+    """OpenAI-совместимый `/chat/completions` (DeepSeek): текст и картинки data-URL."""
+    key = get_key(settings)
+    if not key:
+        raise AIError("не задан ключ DeepSeek (DEEPSEEK_API_KEY или deepseek_api_key)", "no_key")
+    text, images = _openai_content(prompt, files)
+    messages: list[dict[str, Any]] = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    if images:
+        messages.append({"role": "user", "content": [{"type": "text", "text": text}, *images]})
+    else:
+        messages.append({"role": "user", "content": text})
+    body: dict[str, Any] = {"model": model or get_model(settings), "messages": messages,
+                            "stream": False}
+    effort = str((settings or {}).get("ai_reasoning") or "").strip()
+    if effort:
+        body["reasoning_effort"] = effort
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    return _post(base_url(settings) + "/chat/completions", json.dumps(body).encode("utf-8"),
+                 headers, timeout=timeout, retries=retries, opener=opener, reader=_read_chat)
+
+
+def _openai_content(prompt: str, files: list[dict[str, Any]] | None) -> tuple[str, list[dict[str, Any]]]:
+    """Текст запроса и картинки (data-URL); PDF и прочие файлы провайдер не принимает."""
+    text = prompt
+    images: list[dict[str, Any]] = []
+    for part in files or []:
+        kind = str(part.get("kind") or "")
+        if kind == "text":
+            text = (text + "\n\n" + str(part.get("text") or "")).strip()
+        elif kind == "image":
+            media = part.get("mediaType") or "image/png"
+            images.append({"type": "image_url",
+                           "image_url": {"url": f"data:{media};base64,{part.get('data')}"}})
+        else:
+            raise AIError(f"провайдер не принимает файлы: {part.get('name') or kind or 'файл'}",
+                          "file_not_supported")
+    return text, images
+
+
+def _read_chat(resp) -> str:
+    """Ответ `/chat/completions`: текст первого варианта."""
+    raw = resp.read()
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise AIError("ответ не JSON: " + text[:120], "bad_format")
+    choices = data.get("choices") or []
+    answer = ((choices[0] or {}).get("message") or {}).get("content") if choices else ""
+    if not answer:
+        raise AIError("пустой ответ модели", "empty")
+    return answer
+
+
+def ask(prompt: str, *, settings: dict[str, Any] | None = None, system: str = "",
+        files: list[dict[str, Any]] | None = None, model: str = "", timeout: float = 240.0,
+        retries: int = 2, opener=urllib.request.urlopen) -> str:
+    """Один вопрос к модели; провайдер выбирается настройкой `ai_provider`."""
+    target = chat_completion if provider(settings) == PROVIDER_DEEPSEEK else ask_api
+    return target(prompt, settings=settings, system=system, files=files, model=model,
+                  timeout=timeout, retries=retries, opener=opener)
+
 
 
 def strip_fences(text: str) -> str:

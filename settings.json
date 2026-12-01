@@ -264,5 +264,8 @@
     ]
   },
   "use_ai": false,
-  "ai_model": ""
+  "ai_provider": "deepseek",
+  "ai_base_url": "https://api.deepseek.com/v1",
+  "ai_model": "deepseek-flash",
+  "ai_reasoning": "medium"
 }

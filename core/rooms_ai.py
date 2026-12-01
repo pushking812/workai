@@ -47,7 +47,11 @@ def parse_csv_text(text: str) -> list[list[str]]:
 
 
 def ocr_with_ai(pdf: str | Path, settings: dict[str, Any],
-                ask: Callable[..., str] = ai_client.ask) -> list[list[str]]:
-    """PDF -> строки таблицы через модель. Бросает AIError, если модель отказалась."""
+                ask: Callable[..., str] = ai_client.ask_api) -> list[list[str]]:
+    """PDF -> строки таблицы через модель. Бросает AIError, если модель отказалась.
+
+    По умолчанию — Ask API: файлы (PDF) принимает только он, OpenAI-совместимый
+    провайдер (`deepseek`) работает с текстом и картинками.
+    """
     text = ask(PROMPT, settings=settings, system=SYSTEM, files=[ai_client.file_part(pdf)])
     return parse_csv_text(text)

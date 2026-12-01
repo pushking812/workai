@@ -48,6 +48,8 @@
 ## 5. AI (Ask API)
 
 - Клиент `core/ai_client.py`. Ключ: переменная `ASK_API_KEY`, иначе `ai_api_key` в машинном слое настроек `%APPDATA%/workai/state.json` (переносимые настройки — `settings.json` в git). Настройки `use_ai`, `ai_api_key`, `ai_model`; окно получает `config.public_view` (ключ скрыт). Чекбокс «Использовать AI» остаётся, потому что данные уходят на внешний сервер.
+- Провайдеры (`ai_provider` в `settings.json`, 01.12): `ask` — Ask API (`POST /v1/ask`, SSE, файлы: PDF, картинки, текст) и `deepseek` — OpenAI-совместимый `POST {ai_base_url}/chat/completions` (адрес по умолчанию `https://api.deepseek.com/v1`, модель `ai_model`, уровень thinking `ai_reasoning` → `reasoning_effort`; конфиг взят из Cline CLI). Ключи: `ASK_API_KEY`/`ai_api_key` для Ask API, `DEEPSEEK_API_KEY`/`deepseek_api_key` для DeepSeek — переменная окружения главнее машинного слоя. PDF принимает только Ask API, поэтому помещения (`rooms_ai.ocr_with_ai`, `rooms_to_excel`) вызывают `ask_api` напрямую.
+- Модель `deepseek-v4.1-flash-1017` из каталога Cline — имя шлюза (`@ai-sdk/gateway`), `api.deepseek.com` его не знает: там `deepseek-flash` и `deepseek-v4-pro` (проверено 01.12: `400 invalid_request_error`).
 - Для PDF: `kind: "pdf"`, `application/pdf`. Подробности в `docs/Ask API docs.txt`.
 - Правило: в модель идут только точечные случаи после сужения алгоритмом; исключение — файлы без текстового слоя целиком.
 

@@ -82,6 +82,41 @@ def test_machine_layer_keeps_secret_and_geometry_out_of_git(tmp_path, monkeypatc
     assert loaded["viewer_geometry"] == {"x": 1, "y": 2, "width": 600, "height": 700}
 
 
+def test_deepseek_settings_shared_and_key_in_machine_layer(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "PROJECT_ROOT", str(tmp_path))
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("ASK_API_KEY", raising=False)
+    saved = config.save_config({
+        "ai_provider": "openai",
+        "ai_base_url": " https://api.deepseek.com/v1 ",
+        "ai_model": "deepseek-v4-pro",
+        "ai_reasoning": "medium",
+        "deepseek_api_key": " sk-ds-1 ",
+    })
+    # `openai` — синоним `deepseek`; адрес, модель и thinking живут в переносимом слое.
+    assert saved["ai_provider"] == "deepseek"
+    assert saved["ai_base_url"] == "https://api.deepseek.com/v1"
+    shared = _shared()
+    assert shared["ai_provider"] == "deepseek"
+    assert shared["ai_base_url"] == "https://api.deepseek.com/v1"
+    assert shared["ai_model"] == "deepseek-v4-pro" and shared["ai_reasoning"] == "medium"
+    assert "deepseek_api_key" not in shared and "ai_api_key" not in shared
+    assert _state()["deepseek_api_key"] == "sk-ds-1"
+    pub = config.public_view(config.load_config())
+    assert pub["ai_provider"] == "deepseek" and pub["ai_key_set"] is True
+    assert pub["ai_key_from_env"] is False and "deepseek_api_key" not in pub
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "env-ds")
+    pub_env = config.public_view(config.load_config())
+    assert pub_env["ai_key_set"] is True and pub_env["ai_key_from_env"] is True
+
+
+def test_ai_provider_defaults_to_ask(tmp_path):
+    assert config.load_config(str(tmp_path / "empty.json"))["ai_provider"] == "ask"
+    assert config.ai_provider("DeepSeek") == "deepseek"
+    assert config.ai_provider("openai-compatible") == "deepseek"
+    assert config.ai_provider(None) == "ask"
+
+
 def test_legacy_data_config_migrated_once(tmp_path, monkeypatch):
     root = tmp_path / "repo"
     (root / "data").mkdir(parents=True)

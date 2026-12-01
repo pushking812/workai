@@ -9,16 +9,12 @@
 from __future__ import annotations
 
 import os
-import shutil
 import zipfile
 
 import openpyxl
-import pytest
 
 from core import pivot, workbook
 from core.pq_model import link_table
-
-TEMPLATE = os.path.join("PQ", "ВОР+СО", "шаблон ВОР+СО.xlsx")
 
 
 def _link(work, material, vor=0.0, so=0.0, npp="1.1", status="единственная",
@@ -263,16 +259,131 @@ def test_sections_kit_row_is_level_with_its_amount():
                    for label in labels)
 
 
+# --- синтетическая книга с моделью данных и сводной --------------------------
+# `PQ/ВОР+СО/шаблон ВОР+СО.xlsx` собирает Python (`make_vor_so_template.py`): модели
+# данных и сводной в нём нет, их добавляет в книгу Excel вручную. Поэтому
+# `drop_data_model` проверяется на книге openpyxl + догруженных частях модели.
+_PKG_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_DOC_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_SML_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+_XML_HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+
+
+def _relationship(rid: str, kind: str, target: str) -> str:
+    return f'<Relationship Id="{rid}" Type="{_DOC_NS}/{kind}" Target="{target}"/>'
+
+
+def _rels_xml(*relationships: str) -> str:
+    return f'{_XML_HEAD}<Relationships xmlns="{_PKG_NS}">{"".join(relationships)}</Relationships>'
+
+
+_MODEL_PARTS: dict[str, str | bytes] = {
+    "xl/model/item.data": b"PK\x03\x04data-model",
+    "xl/metadata.xml": (f'{_XML_HEAD}<metadata xmlns="{_SML_NS}"><metadataTypes count="0"/>'
+                        '<futureMetadata count="0"/><cellMetadata count="0"/></metadata>'),
+    "xl/pivotTables/pivotTable1.xml": (
+        f'{_XML_HEAD}<pivotTableDefinition xmlns="{_SML_NS}" name="Сводная1" cacheId="1"'
+        ' dataCaption="Значения"/>'),
+    "xl/pivotTables/_rels/pivotTable1.xml.rels": _rels_xml(
+        _relationship("rId1", "pivotCacheDefinition", "../pivotCache/pivotCacheDefinition1.xml")),
+    "xl/pivotCache/pivotCacheDefinition1.xml": (
+        f'{_XML_HEAD}<pivotCacheDefinition xmlns="{_SML_NS}" xmlns:r="{_DOC_NS}" r:id="rId2"'
+        ' refreshOnLoad="1" recordCount="2"><cacheSource type="worksheet">'
+        '<worksheetSource ref="A1:B2" sheet="ДанныеДокументов"/></cacheSource>'
+        '<cacheFields count="0"/></pivotCacheDefinition>'),
+    "xl/queryTables/queryTable1.xml": (
+        f'{_XML_HEAD}<queryTable xmlns="{_SML_NS}" name="Связь_ВОР_СО" connectionId="2"/>'),
+    "xl/connections.xml": (
+        f'{_XML_HEAD}<connections xmlns="{_SML_NS}">'
+        '<connection id="1" name="ThisWorkbookDataModel" type="5" refreshedVersion="15">'
+        '<dbPr command="Model"/></connection>'
+        '<connection id="2" name="Связь_ВОР_СО" type="5" refreshedVersion="15"><dbPr'
+        ' connection="Provider=Microsoft.Mashup.OleDb.1;Data Source=$Workbook$;Location=Связь_ВОР_СО"'
+        ' command="SELECT * FROM [Связь_ВОР_СО]"/></connection></connections>'),
+}
+
+
+def _sheet_rels_with_pivot(text: str) -> str:
+    """К отношениям листа добавляются сводная и таблица запроса."""
+    return _rels_xml(
+        _relationship("rId1", "pivotTable", "../pivotTables/pivotTable1.xml"),
+        _relationship("rId2", "queryTable", "../queryTables/queryTable1.xml"))
+
+
+def _workbook_with_cache(text: str) -> str:
+    return text.replace(
+        "</sheets>",
+        '</sheets><pivotCaches><pivotCache cacheId="1" r:id="rIdCache1"/></pivotCaches>', 1)
+
+
+def _workbook_rels_with_model(text: str) -> str:
+    extra = (_relationship("rIdCache1", "pivotCacheDefinition",
+                           "pivotCache/pivotCacheDefinition1.xml")
+             + _relationship("rIdConn1", "connections", "connections.xml")
+             + _relationship("rIdMeta1", "sheetMetadata", "metadata.xml"))
+    return text.replace("</Relationships>", extra + "</Relationships>", 1)
+
+
+def _content_types_with_model(text: str) -> str:
+    extra = (
+        '<Override PartName="/xl/pivotTables/pivotTable1.xml" ContentType="application/vnd.'
+        'openxmlformats-officedocument.spreadsheetml.pivotTable+xml"/>'
+        '<Override PartName="/xl/pivotCache/pivotCacheDefinition1.xml" ContentType="application/vnd.'
+        'openxmlformats-officedocument.spreadsheetml.pivotCacheDefinition+xml"/>'
+        '<Override PartName="/xl/metadata.xml" ContentType="application/vnd.openxmlformats-'
+        'officedocument.spreadsheetml.sheetMetadata+xml"/>'
+        '<Override PartName="/xl/connections.xml" ContentType="application/vnd.openxmlformats-'
+        'officedocument.spreadsheetml.connections+xml"/>'
+        '<Override PartName="/xl/queryTables/queryTable1.xml" ContentType="application/vnd.'
+        'openxmlformats-officedocument.spreadsheetml.queryTable+xml"/>'
+        '<Default Extension="data" ContentType="application/vnd.openxmlformats-officedocument'
+        '.model+data"/>')
+    return text.replace("</Types>", extra + "</Types>", 1)
+
+
+def _model_book(path: str) -> str:
+    """Книга как шаблон после Excel: листы, модель данных, сводная и запрос."""
+    book = openpyxl.Workbook()
+    book.active.title = pivot.SHEET
+    sheet = book.create_sheet("ДанныеДокументов")
+    sheet.append(["НаименованиеРабот", "КолВо"])
+    sheet.append(["Работа", 1])
+    book.save(path)
+    book.close()
+
+    edits = {
+        "xl/worksheets/_rels/sheet1.xml.rels": _sheet_rels_with_pivot,
+        "xl/workbook.xml": _workbook_with_cache,
+        "xl/_rels/workbook.xml.rels": _workbook_rels_with_model,
+        "[Content_Types].xml": _content_types_with_model,
+    }
+    tmp = path + ".tmp"
+    with zipfile.ZipFile(path) as src:
+        data = {name: src.read(name) for name in src.namelist()}
+        order = [info.filename for info in src.infolist()]
+    for name, payload in _MODEL_PARTS.items():
+        data[name] = payload.encode("utf-8") if isinstance(payload, str) else payload
+    for name, change in edits.items():
+        current = data.get(name, _rels_xml().encode("utf-8")).decode("utf-8")
+        data[name] = change(current).encode("utf-8")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+        for name in order:
+            dst.writestr(name, data.pop(name))
+        for name, payload in data.items():
+            dst.writestr(name, payload)
+    os.replace(tmp, path)
+    return path
+
+
 def test_drop_data_model_keeps_queries(tmp_path):
     """Снятие модели: части пивота и модели уходят, запросы и таблицы остаются."""
-    if not os.path.isfile(TEMPLATE):
-        pytest.skip("нет шаблона ВОР+СО (файлы .xlsx в .gitignore)")
-    target = str(tmp_path / "book.xlsx")
-    shutil.copyfile(TEMPLATE, target)
-
+    target = _model_book(str(tmp_path / "book.xlsx"))
     dropped = workbook.drop_data_model(target)
-    assert any(name.endswith("item.data") for name in dropped)
-    assert any("pivotTable" in name for name in dropped)
+    assert "xl/model/item.data" in dropped
+    assert "xl/pivotTables/pivotTable1.xml" in dropped
+    assert "xl/pivotCache/pivotCacheDefinition1.xml" in dropped  # по отношениям сводной
+    assert "xl/pivotTables/_rels/pivotTable1.xml.rels" in dropped
+    assert "xl/metadata.xml" in dropped
 
     with zipfile.ZipFile(target) as archive:
         names = archive.namelist()
@@ -283,7 +394,7 @@ def test_drop_data_model_keeps_queries(tmp_path):
     assert "xl/metadata.xml" not in names
     assert "pivotCacheDefinition" not in types and 'Extension="data"' not in types
     assert "<pivotCaches" not in book_xml
-    assert any(name.startswith("xl/queryTables/") for name in names)
+    assert "xl/queryTables/queryTable1.xml" in names
     assert "ThisWorkbookDataModel" not in connections
     assert "Microsoft.Mashup.OleDb.1" in connections  # соединения запросов на месте
 

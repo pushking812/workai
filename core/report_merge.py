@@ -5,6 +5,12 @@
 Листы: `Метаданные`, `Данные`, `Сводная`, `Ошибки`; в таблицах колонка `Источник`
 (ссылка на отчёт, из которого пришла строка).
 
+`Ошибки` повторяет лист книги комплекта того же типа: у ВОР и СО — замечания
+документов, у КЖ — они же плюс повторы обозначений кабеля, у `ВОР+СО` —
+диагностика связи модели (`core.pq_model.sheets.ERROR_COLUMNS`: дубли номеров,
+спорные пары, «ВОР без доли»), у `КЖ+СО` — пары, где объёмы или марка не совпали
+(`core.cable_link.error_rows`).
+
 `Данные` — вывод модели Python, то есть результат обработки, как лист `ФайлBinary`
 в шаблонах Power Query: у ВОР и СО строки `core.pq_model` с вычисляемыми полями
 (`Раздел`, `ДопКолВО`, `ЛистыРД`, `NППРДСО`, `Проверка`), у КЖ — канонический
@@ -32,7 +38,9 @@ from typing import Any
 
 from core import cable_link, database, documents_store, kit_rows, pivot, report_book
 from core.doc_types import CABLE_LOG, SPEC, VOR
+from core.pq_model import build as pq_build
 from core.pq_model import link_table
+from core.pq_model import sheets as model_sheets
 
 MERGED_ROOT = os.path.join("data", "reports", "_merged")
 # Листы и оформление — общие с книгами комплекта (`core.report_book`).
@@ -55,7 +63,13 @@ PIVOT_NUMBER = "NПП"
 PIVOT_SECTION = "Раздел"
 # Шапки листов `Метаданные` и `Ошибки`: дополняются строками отчётов.
 META_HEADER = ("Источник", "Тип отчёта", "Комплект", "Файл отчёта", "Документ", "Дата")
-ERRORS_HEADER = ("Источник", "Документ", "Замечание")
+# `Ошибки` объединённой книги — шапка книги комплекта того же типа плюс ведущая
+# колонка `Источник`: у ВОР/СО/КЖ и прочих типов — замечания документов, у `ВОР+СО` —
+# диагностика связи модели (`core.pq_model.sheets.ERROR_COLUMNS`), у `КЖ+СО` — пары,
+# где объёмы или марка не совпали (`core.cable_link.ERROR_HEADER`).
+DOCUMENT_ERRORS_HEADER = ("Источник", "Документ", "Замечание")
+MODEL_ERRORS_HEADER = ("Источник",) + tuple(model_sheets.ERROR_COLUMNS)
+CABLE_ERRORS_HEADER = ("Источник",) + tuple(cable_link.ERROR_HEADER)
 # Колонки листа `Данные` для типов без модели (`_document_rows`).
 DOCUMENT_COLUMNS = ("Документ", "Файл", "Пусто")
 
@@ -172,7 +186,35 @@ def _cable_link_sheet(connection: Any, report: dict[str, Any]) -> dict[str, Any]
         "pair_rows": [[source] + [record.get(name) for name in cable_link.LINK_COLUMNS]
                       for record in link_info["records"]],
         "records": link_info["records"],
+        "kzh_columns": link_info.get("kzh_columns") or [],
+        "kzh_rows": link_info.get("kzh_rows") or [],
     }
+
+
+def _model_error_rows(connection: Any, report: dict[str, Any]) -> list[list[Any]]:
+    """Строки листа `Ошибки` отчёта `ВОР+СО` — диагностика связи модели.
+
+    Колонки — `sheets.ERROR_COLUMNS` (`Ошибки.pq`): дубли номеров, спорные пары,
+    строки ВОР без пары, связь без даты и по наименованию. Считает
+    `core.pq_model` по документам отчёта, поэтому объединённая книга и книга
+    комплекта показывают одни и те же замечания.
+    """
+    ids = [int(i) for i in report.get("source_document_ids") or []]
+    columns, rows = pq_build("errors", connection, ids)
+    return [[report_book.model_value(name, value) for name, value in zip(columns, row)]
+            for row in rows]
+
+
+def _journal_repeats(columns: list[str], rows: list[list[Any]]) -> list[tuple[str, str, str]]:
+    """Повторы обозначений кабеля в журнале: `(документ, обозначение, текст)`.
+
+    Берётся из `core.kzh.duplicate_notes` — те же повторы, что на `Ошибки` книг
+    `КЖ` и `КЖ+СО` комплекта; порядок колонок каждая книга задаёт сама
+    (у `КЖ` первым идёт документ, у `КЖ+СО` — обозначение).
+    """
+    from core import kzh
+
+    return kzh.duplicate_notes(columns, rows)
 
 
 def merge_reports(
@@ -229,7 +271,9 @@ def _build_book(connection: Any, path: str, report_type: str,
     model_based = not linked and not cable_linked and (
         report_type in kit_rows.MODEL_BY_TYPE or report_type == CABLE_LOG)
     meta_rows: list[list[str]] = [list(META_HEADER)]
-    error_rows: list[list[str]] = [list(ERRORS_HEADER)]
+    errors_header = (MODEL_ERRORS_HEADER if linked else
+                     CABLE_ERRORS_HEADER if cable_linked else DOCUMENT_ERRORS_HEADER)
+    error_rows: list[list[Any]] = []
     columns: list[str] = ["Источник"]
     items: list[tuple[str, dict[str, Any]]] = []
     link_columns: list[str] = []
@@ -245,21 +289,36 @@ def _build_book(connection: Any, path: str, report_type: str,
     for report in reports:
         collected = _collect(connection, report, report_type)
         meta_rows.extend(collected["meta"])
-        error_rows.extend(collected["errors"])
         source = "Отчет %s" % report["id"]
         if linked:
+            # `Ошибки` ВОР+СО — диагностика модели, как в книге комплекта.
+            error_rows.extend([[source] + list(row)
+                               for row in _model_error_rows(connection, report)])
             link_columns, rows = _link_rows(connection, report)
             link_rows.extend(rows)
             continue
         if cable_linked:
             link_info = _cable_link_sheet(connection, report)
+            # `Ошибки` КЖ+СО — пары с расхождением и повторы обозначений журнала
+            # (обозначение первым: шапка `cable_link.ERROR_HEADER`).
+            repeats = [[code, "%s: %s" % (document, text)]
+                       for document, code, text in _journal_repeats(
+                           link_info["kzh_columns"], link_info["kzh_rows"])]
+            error_rows.extend([[source] + list(row) for row in cable_link.error_rows(
+                link_info["records"], repeats)])
             cable_columns = link_info["columns"]
             cable_rows.extend(link_info["rows"])
             cable_pair_columns = link_info["pair_columns"]
             cable_pair_rows.extend(link_info["pair_rows"])
             cable_records.extend(link_info["records"])
             continue
+        # Типы с замечаниями документов: ВОР, СО, КЖ и прочие.
+        error_rows.extend([[source] + list(row) for row in collected["errors"]])
         header, rows = _report_rows(connection, report, report_type)
+        if report_type == CABLE_LOG:
+            # Повторы обозначений кабеля — как на `Ошибки` книги КЖ: документ первым.
+            error_rows.extend([[source, document, "%s: %s" % (code, text)]
+                               for document, code, text in _journal_repeats(header, rows)])
         for name in header:
             if name not in columns:
                 columns.append(name)
@@ -375,8 +434,17 @@ def _build_book(connection: Any, path: str, report_type: str,
             sheet.freeze_panes = "A2"
             sheets.append(sheet)
     errors_sheet = book.create_sheet(SHEET_ERRORS)
-    for line in error_rows if len(error_rows) > 1 else [["", "", report_book.NO_ERRORS]]:
-        errors_sheet.append(line)
+    errors_sheet.append(list(errors_header))
+    for row in error_rows:
+        errors_sheet.append(row)
+    if not error_rows:
+        errors_sheet.append([""] * (len(errors_header) - 1) + [report_book.NO_ERRORS])
+    if linked:
+        # Даты и количества диагностики модели — значениями, как в книге комплекта.
+        report_book.apply_model_formats(errors_sheet, list(errors_header),
+                                        max(len(error_rows), 1))
+    if linked or cable_linked:
+        errors_sheet.freeze_panes = "A2"
     sheets.append(errors_sheet)
 
     for sheet in sheets:

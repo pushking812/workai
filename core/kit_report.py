@@ -27,7 +27,7 @@ import os
 import zipfile
 from typing import Any
 
-from core import database, kit_rows, pivot, report_book, versions
+from core import cable_link, database, kit_rows, pivot, report_book, versions
 from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import build as pq_build
 
@@ -43,7 +43,7 @@ LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
 # Связь кабельного журнала со спецификацией — отдельная книга `КЖ+СО` (core.cable_link):
 # её лист `Ошибки` перечисляет пары, где объёмы или марка не совпали. Листы книги
 # (`Данные`, `Итоговая`, отладочные) описаны в `core.cable_link.SHEETS`.
-CABLE_LINK_ERRORS_HEADER = ("Марка и сечение / обозначение кабеля", "Замечание")
+CABLE_LINK_ERRORS_HEADER = cable_link.ERROR_HEADER
 # Шапки книги комплекта: те же, что у объединённых, но без колонки `Источник`.
 META_HEADER = ("Комплект", "Тип отчёта", "Документ", "Файл отчёта", "Дата")
 ERRORS_HEADER = ("Документ", "Замечание")
@@ -378,7 +378,7 @@ def _build_cable_link_book(connection: Any, group: dict[str, Any], path: str,
     """
     import openpyxl
 
-    from core import cable_link, kzh
+    from core import kzh
 
     kzh_ids = sorted(int(i) for i in group["ids_by_type"].get(CABLE_LOG) or [])
     so_ids = sorted(int(i) for i in group["ids_by_type"].get(SPEC) or [])
@@ -429,35 +429,18 @@ def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]],
     """Лист `Ошибки` книги `КЖ+СО`: пары со статусом, отличным от `объёмы совпали`.
 
     `extra` — замечания по журналу (повторяющиеся обозначения кабеля),
-    строки `[обозначение, замечание]`.
+    строки `[обозначение, замечание]`. Строки собирает `core.cable_link.error_rows`:
+    те же строки пишет объединённая книга (`core.report_merge`), поэтому вид листа
+    в книге комплекта и в объединённой совпадает.
     """
-    from core import cable_link
-
+    rows = cable_link.error_rows(records, extra)
     sheet.append(list(CABLE_LINK_ERRORS_HEADER))
-    rows: list[list[str]] = []
-    for record in records:
-        status = str(record.get("Статус") or "")
-        if status == cable_link.LINK_OK:
-            continue
-        label = " ".join(str(record.get(name) or "").strip()
-                         for name in ("МаркаКЖ", "Сечение")).strip()
-        rows.append([label, "%s: %s м в КЖ, %s м в СО" % (
-            status, _meters(record.get("КЖ_м")), _meters(record.get("СО_м")))])
-    rows.extend([list(row) for row in extra or []])
     for row in rows:
         sheet.append(row)
     if not rows:
         sheet.append(["", report_book.NO_ERRORS])
     sheet.freeze_panes = "A2"
     return len(rows)
-
-
-def _meters(value: Any) -> str:
-    """Метры для текста замечания: целое без дробей, дробное — с запятой."""
-    number = pivot.as_number(value)
-    if number is None:
-        return "0"
-    return ("%d" % number) if float(number).is_integer() else ("%.3f" % number).rstrip("0").rstrip(".").replace(".", ",")
 
 
 def build_kit_reports(

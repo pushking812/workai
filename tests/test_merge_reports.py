@@ -406,6 +406,121 @@ def test_merged_cable_link_book_has_pairs_and_pivot(tmp_path):
         merged.close()
 
 
+def test_merged_vor_so_errors_are_model_diagnostics(tmp_path):
+    """`Ошибки` книги `ВОР+СО` — диагностика связи модели, как в книге комплекта."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        report_id = _vor_so_report(connection, "a")
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    book = next(b for b in result["books"] if b["report_type"] == "ВОР+СО")
+    merged = openpyxl.load_workbook(book["path"])
+    try:
+        sheet = merged["Ошибки"]
+        header = [cell.value for cell in sheet[1]]
+        assert header == list(report_merge.MODEL_ERRORS_HEADER)
+        rows = list(sheet.iter_rows(min_row=2, values_only=True))
+        assert rows and {row[0] for row in rows} == {f"Отчет {report_id}"}
+        # пара ВОР↔СО найдена по наименованию — это замечание модели, а не документа
+        kinds = {row[header.index("ТипПроблемы")] for row in rows}
+        assert kinds == {"связь по наименованию"}
+        assert all(row[header.index("Пояснение")] for row in rows)
+        # дата — значением с форматом, как на `Данные` и в книге комплекта
+        date_column = header.index("ДатаИзм") + 1
+        assert isinstance(sheet.cell(row=2, column=date_column).value, dt.date)
+        assert sheet.cell(row=2, column=date_column).number_format == core_workbook.DATE_FORMAT
+        assert sheet.freeze_panes == "A2"
+    finally:
+        merged.close()
+
+
+def test_merged_kzh_errors_add_journal_repeats(tmp_path):
+    """`Ошибки` книги `КЖ`: замечания документов плюс повторы обозначений кабеля."""
+    db = str(tmp_path / "t.db")
+    values = ["КЛ-1", "Щит", "Прибор", "1", "ВВГ", "3х2,5", "12,5"]
+    connection = database.init_db(db)
+    try:
+        file_id = _add_file_tables(connection, "kzh.docx", "КЖ", [
+            (values, dict(zip(kzh.KZH_ORDER, values))),
+            (values[:6] + ["7,5"], dict(zip(kzh.KZH_ORDER, values[:6] + ["7,5"]))),
+        ])
+        report_id = documents_store.add_report(connection, "КЖ", [file_id], file_path=None)
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    merged = openpyxl.load_workbook(result["books"][0]["path"])
+    try:
+        sheet = merged["Ошибки"]
+        assert [cell.value for cell in sheet[1]] == list(report_merge.DOCUMENT_ERRORS_HEADER)
+        rows = list(sheet.iter_rows(min_row=2, values_only=True))
+        assert len(rows) == 1  # одна позиция повторяется в двух строках журнала
+        source, document, note = rows[0]
+        assert (source, document) == (f"Отчет {report_id}", "kzh.docx")
+        assert note.startswith("КЛ-1: обозначение повторяется")
+    finally:
+        merged.close()
+
+
+def test_merged_cable_link_errors_list_mismatched_pairs(tmp_path):
+    """`Ошибки` книги `КЖ+СО`: пары, где объёмы не совпали, плюс повторы обозначений."""
+    db = str(tmp_path / "t.db")
+    kzh_values = ["КЛ-1", "Щит", "Прибор", "1", "ВВГнг(А)-LS", "3х2,5", "10"]
+    canonical_so = {"NПП": "1", "НаименованиеИТехХар": "Кабель ВВГнг(А)-LS",
+                    "ТипМаркаОбозначение": "ВВГнг(А)-LS 3х2,5", "ЕдИзм": "м", "КолВо": "5"}
+    connection = database.init_db(db)
+    try:
+        kzh_id = _add_file_tables(connection, "kzh.docx", "КЖ",
+                                  [(kzh_values, dict(zip(kzh.KZH_ORDER, kzh_values)))])
+        so_id = _add_file_tables(
+            connection, "so.docx", "СО",
+            [(["1", "Кабель ВВГнг(А)-LS", "ВВГнг(А)-LS 3х2,5", "м", "5"], canonical_so)])
+        report_id = documents_store.add_report(connection, "КЖ+СО", [kzh_id, so_id], file_path=None)
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    merged = openpyxl.load_workbook(result["books"][0]["path"])
+    try:
+        sheet = merged["Ошибки"]
+        assert [cell.value for cell in sheet[1]] == list(report_merge.CABLE_ERRORS_HEADER)
+        rows = list(sheet.iter_rows(min_row=2, values_only=True))
+        assert len(rows) == 1
+        source, label, note = rows[0]
+        assert source == f"Отчет {report_id}"
+        assert label.startswith("ВВГнг(А)-LS")
+        assert note == "в КЖ больше: 10 м в КЖ, 5 м в СО"
+        assert sheet.freeze_panes == "A2"
+    finally:
+        merged.close()
+
+
+def test_merged_errors_sheet_keeps_header_without_remarks(tmp_path):
+    """Замечаний нет — лист `Ошибки` держит шапку и строку-заглушку (как книги комплекта)."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        file_id = _add_file(connection, "vor.docx", "ВОР", ["1.8", "Работа", "шт.", "1", ""],
+                            {"NПП": "1.8", "НаименованиеРабот": "Работа", "ЕдИзм": "шт.",
+                             "КолВо": "1"})
+        report_id = documents_store.add_report(connection, "ВОР", [file_id], file_path=None)
+    finally:
+        connection.close()
+
+    result = _merge(db, [report_id], str(tmp_path / "merged"))
+    merged = openpyxl.load_workbook(result["books"][0]["path"])
+    try:
+        sheet = merged["Ошибки"]
+        assert [cell.value for cell in sheet[1]] == list(report_merge.DOCUMENT_ERRORS_HEADER)
+        assert sheet.max_row == 2
+        assert sheet.cell(row=2, column=3).value == "Замечаний нет"
+    finally:
+        merged.close()
+
+
 def _reports_for_controller(db):
     connection = database.init_db(db)
     try:

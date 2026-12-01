@@ -406,13 +406,11 @@ def test_mark_from_name_without_section_takes_first_mark_word():
 
 def test_meters_text_for_notes():
     """Метры в тексте замечаний `Ошибок`: целое без дробей, дробное — с запятой."""
-    from core import kit_report
-
-    assert kit_report._meters(10) == "10"
-    assert kit_report._meters(12.5) == "12,5"
-    assert kit_report._meters(0.125) == "0,125"
-    assert kit_report._meters("2 000") == "2000"
-    assert kit_report._meters(None) == "0"
+    assert cl.meters(10) == "10"
+    assert cl.meters(12.5) == "12,5"
+    assert cl.meters(0.125) == "0,125"
+    assert cl.meters("2 000") == "2000"
+    assert cl.meters(None) == "0"
 
 
 # Комплект книги `КЖ+СО`: шифр, номер изменения и дата у журнала и спецификации одни.

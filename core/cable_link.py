@@ -47,6 +47,8 @@ SHEETS: tuple[tuple[str, str, str], ...] = (
 )
 # Таблица-список листа `Итоговая` (пары с суммами по марке и сечению).
 SUMMARY_TABLE = "ИтоговаяСвязь"
+# Лист `Ошибки` книги `КЖ+СО`: пары, где объёмы или марка не совпали, и повторы обозначений.
+ERROR_HEADER = ("Марка и сечение / обозначение кабеля", "Замечание")
 # Лист `Сводная` книги `КЖ+СО`: марка -> сечение -> метры журнала и СО, число пар.
 PIVOT_HEADERS = (pivot.ROW_HEADER, "КЖ, м", "СО, м", "Разница, м", "Пар")
 PIVOT_WIDTHS = (62, 14, 14, 14, 10)
@@ -380,6 +382,36 @@ def summary(records):
         name = _t(record.get("Статус"))
         statuses[name] = statuses.get(name, 0) + 1
     return {"records": len(records or []), "statuses": dict(sorted(statuses.items()))}
+
+
+def meters(value):
+    """Метры для текста замечания: целое без дробей, дробное — с запятой."""
+    number = pivot.as_number(value)
+    if number is None:
+        return "0"
+    return ("%d" % number) if float(number).is_integer() else (
+        "%.3f" % number).rstrip("0").rstrip(".").replace(".", ",")
+
+
+def error_rows(records, extra=None):
+    """Строки листа `Ошибки`: пары со статусом, отличным от `LINK_OK`.
+
+    Текст пары — статус и метры обеих сторон («в КЖ больше: 10 м в КЖ, 5 м в СО»).
+    `extra` — замечания по журналу (повторяющиеся обозначения кабеля),
+    строки `[обозначение, замечание]`. Строки общие для книги комплекта
+    (`core.kit_report`) и объединённой книги (`core.report_merge`).
+    """
+    rows: list[list[str]] = []
+    for record in records or []:
+        status = _t(record.get("Статус"))
+        if status == LINK_OK:
+            continue
+        label = " ".join(_t(record.get(name)).strip()
+                         for name in ("МаркаКЖ", "Сечение")).strip()
+        rows.append([label, "%s: %s м в КЖ, %s м в СО" % (
+            status, meters(record.get("КЖ_м")), meters(record.get("СО_м")))])
+    rows.extend([list(row) for row in extra or []])
+    return rows
 
 
 def pivot_groups(records):

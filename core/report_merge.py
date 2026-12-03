@@ -68,7 +68,7 @@ META_HEADER = ("Источник", "Тип отчёта", "Комплект", "�
 # диагностика связи модели (`core.pq_model.sheets.ERROR_COLUMNS`), у `КЖ+СО` — пары,
 # где объёмы или марка не совпали (`core.cable_link.ERROR_HEADER`).
 DOCUMENT_ERRORS_HEADER = ("Источник", "Документ", "Замечание")
-MODEL_ERRORS_HEADER = ("Источник",) + tuple(model_sheets.ERROR_COLUMNS)
+MODEL_ERRORS_HEADER = ("Источник",) + tuple(model_sheets.ERROR_BOOK_COLUMNS)
 CABLE_ERRORS_HEADER = ("Источник",) + tuple(cable_link.ERROR_HEADER)
 # Колонки листа `Данные` для типов без модели (`_document_rows`).
 DOCUMENT_COLUMNS = ("Документ", "Файл", "Пусто")
@@ -200,7 +200,7 @@ def _model_error_rows(connection: Any, report: dict[str, Any]) -> list[list[Any]
     комплекта показывают одни и те же замечания.
     """
     ids = [int(i) for i in report.get("source_document_ids") or []]
-    columns, rows = pq_build("errors", connection, ids)
+    columns, rows = pq_build("errors_ranked", connection, ids)
     return [[report_book.model_value(name, value) for name, value in zip(columns, row)]
             for row in rows]
 

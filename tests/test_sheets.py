@@ -241,6 +241,108 @@ def test_errors_no_reference_hint_lists_few_candidates():
     assert "п. 1 «" in text and "п. 3 «" in text and "п. 4" not in text and "и ещё 2." in text
 
 
+def test_errors_collapse_when_most_rows_have_no_reference():
+    """Ссылок нет почти ни у кого: одна запись со счётчиком; строка с подсказкой по марке остаётся отдельно."""
+    v = [vor(f"a{i}", str(i), f"Разработка грунта {i}") for i in range(1, 9)]
+    v.append(vor("m", "9", "Монтаж кабеля ПвБПнг(А)-HF-3х70/35"))
+    s = [so("2", "Кабель силовой ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
+    header, rows = sheets.errors(v, s)
+    found = [row_of(header, row) for row in rows if row_of(header, row)["ТипПроблемы"] == "нет ссылки на СО"]
+    assert len(found) == 2
+    folded = next(row for row in found if row["Пояснение"].startswith("Свёрнуто:"))
+    assert "8 из 9 строк ВОР без ссылки на СО" in folded["Пояснение"]
+    assert folded["СтрокВОР"] == 8 and folded["НаименованиеВОР"] == "Свёрнуто замечаний: 8"
+    assert any("Возможная пара" in row["Пояснение"] for row in found if row is not folded)
+    # счётчики Сводки считают замечания построчно
+    got = _summary(v, s)
+    assert got[("Замечания", "Всего")] == 9
+    assert got[("Замечания", "Записей на листе «Ошибки» (однотипные свёрнуты)")] == 2
+
+
+def test_errors_collapse_needs_count_and_share():
+    """Не больше пяти замечаний или не больше 30% строк ВОР: построчно, как раньше."""
+    few = [vor(f"a{i}", str(i), f"Работа {i}") for i in range(1, 6)]
+    header, rows = sheets.errors(few, [])
+    assert problems(header, rows).count("нет ссылки на СО") == 5
+    key = link_table._key("Ш", "1", 100, "1")
+    linked = [vor(f"b{i}", f"b{i}", f"Связанная {i}", refs="1") for i in range(1, 21)]
+    many = [vor(f"c{i}", f"c{i}", f"Без ссылки {i}") for i in range(1, 8)]  # 7 из 27 ≈ 26%
+    header, rows = sheets.errors(linked + many, [so("1", "Связанная", key=key)])
+    texts = [row_of(header, row)["Пояснение"] for row in rows
+             if row_of(header, row)["ТипПроблемы"] == "нет ссылки на СО"]
+    assert len(texts) == 7 and not any(text.startswith("Свёрнуто") for text in texts)
+
+
+def test_errors_ranked_adds_importance_and_sorts_by_it():
+    """`Важность` — последняя колонка книг продукта; «исправить» идёт первым, «справочно» последним."""
+    v = [vor("a", "1", "Работа", refs="9"), vor("b", "2", "Без ссылки")]
+    s = [so("4", "Другая работа", key=link_table._key("Ш", "1", 100, "4"))]
+    header, rows = sheets.errors_ranked(v, s)
+    assert header == list(sheets.ERROR_COLUMNS) + ["Важность"]
+    by_type = {row_of(header, row)["ТипПроблемы"]: row_of(header, row)["Важность"] for row in rows}
+    assert by_type["пункт СО не найден"] == "исправить"
+    assert by_type["нет ссылки на СО"] == "проверить"
+    order = [sheets.IMPORTANCE_ORDER.index(row[-1]) for row in rows]
+    assert order == sorted(order)
+    # лист стенда PQ остаётся 12-колонным
+    assert len(sheets.errors(v, s)[0]) == 12
+
+
+def test_importance_of_known_types_and_unknown_type():
+    assert sheets.importance("много ВОР на одну строку СО") == "справочно"
+    assert sheets.importance("ссылка, вероятно, сдвинута") == "исправить"
+    assert sheets.importance("новый тип") == "проверить"
+    assert set(sheets.IMPORTANCE_BY_TYPE.values()) == set(sheets.IMPORTANCE_ORDER)
+
+
+def _summary(v, s):
+    header, rows = sheets.summary(v, s)
+    assert header == list(sheets.SUMMARY_COLUMNS)
+    return {(row[0], row[1]): row[2] for row in rows}
+
+
+def test_summary_without_references_gives_one_conclusion():
+    """В ВОР нет ни одной ссылки: паспорт говорит об этом один раз, счётчики сходятся с `Ошибки`."""
+    v = [vor("a", "1", "Разработка грунта"), vor("b", "2", "Монтаж кабеля ПвБПнг(А)-HF-3х70/35"),
+         vor("c", "3", "Измерение сопротивления")]
+    s = [so("2", "Кабель силовой ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
+    got = _summary(v, s)
+    assert "нет ни в одной из 3 строк" in got[("Вывод", "Ссылки на СО в ВОР")]
+    assert got[("ВОР", "Строк ВОР")] == 3
+    assert got[("ВОР", "Строк с заполненной ссылкой на СО")] == 0
+    assert got[("ВОР", "Связаны с пунктом СО")] == 0
+    assert got[("ВОР", "Не связаны: нет ссылки на СО")] == 3
+    assert got[("ВОР", "из них с подсказкой пары по марке")] == 1
+    assert got[("СО", "Пунктов СО (различных номеров)")] == 1
+    assert got[("СО", "Пунктов без ссылок из ВОР")] == 1
+    header, errors = sheets.errors(v, s)
+    assert got[("Замечания", "Всего")] == len(errors) == 3
+    assert got[("Замечания", "нет ссылки на СО")] == 3
+
+
+def test_summary_counts_linked_and_missing_points():
+    """Часть строк связана по номеру, одна ссылается на пункт, которого в СО нет."""
+    key = link_table._key("Ш", "1", 100, "4")
+    v = [vor("a", "1", "Работа", refs="4"), vor("b", "2", "Другая работа", refs="9"),
+         vor("c", "3", "Без ссылки")]
+    s = [so("4", "Работа", key=key)]
+    got = _summary(v, s)
+    assert got[("Вывод", "Ссылки на СО в ВОР")] == "указаны в 2 из 3 строк"
+    assert got[("ВОР", "Связаны с пунктом СО")] == 1
+    assert got[("ВОР", "Не связаны: пункт СО не найден")] == 1
+    assert got[("ВОР", "Не связаны: нет ссылки на СО")] == 1
+    assert got[("СО", "Пунктов, на которые есть ссылки из ВОР")] == 1
+    assert got[("СО", "Пунктов без ссылок из ВОР")] == 0
+
+
+def test_summary_of_empty_documents_has_zero_counters():
+    header, rows = sheets.summary([], [])
+    values = {(row[0], row[1]): row[2] for row in rows}
+    assert header == list(sheets.SUMMARY_COLUMNS)
+    assert ("Вывод", "Ссылки на СО в ВОР") not in values
+    assert values[("ВОР", "Строк ВОР")] == 0 and values[("Замечания", "Всего")] == 0
+
+
 def test_empty_documents_give_headers_only():
     """Пустой комплект: шапки листов есть, строк нет (как `Заготовка` в запросе)."""
     for builder, columns in ((sheets.crossing, sheets.CROSSING_COLUMNS),
@@ -250,5 +352,100 @@ def test_empty_documents_give_headers_only():
         header, rows = builder([], [])
         assert rows == []
         assert header == list(columns)
+
+
+def _pair(ident, kol, so_kol=153, so_row=1, unit="м"):
+    return {"ИдСтроки": ident, "КолВо": kol, "ЕдИзм": unit, "СО_ИмяФайла": "со.doc", "СО_Таблица": 1,
+            "СО_Строка": so_row, "СО_КолВо": so_kol, "СО_ЕдИзм": unit}
+
+
+def test_volume_text_shows_sum_and_difference():
+    """«проверить вручную»: числа ВОР и СО и разница, чтобы не открывать документ."""
+    text = sheets._volume_text([_pair("a", 113), _pair("b", 36)])
+    assert text == "Объёмы: ВОР 113+36=149 м, СО 153 м; ВОР меньше СО на 4."
+    assert "объёмы равны" in sheets._volume_text([_pair("a", 153)])
+    assert sheets._volume_text([_pair("a", "нет")]) == ""  # не число — подсказки нет
+
+
+def test_merge_by_point_keeps_most_important_reason_and_lists_others():
+    """Один пункт СО — одна запись; справочные пункты без других причин не трогаются."""
+    def rec(problem, key, note=""):
+        return {"ТипПроблемы": problem, "КлючСО": key, "NПП": "4", "Пояснение": note}
+    records = [rec("проверить вручную", "K", "A"), rec("проверить вручную", "K", "A"),
+               rec("ВОР без доли", "K"), rec("много ВОР на одну строку СО", "K"),
+               rec("ВОР без доли", "K2"), rec("ВОР без доли", "K2"), rec("нет ссылки на СО", "")]
+    got = sheets._merge_by_point(records)
+    assert [r["ТипПроблемы"] for r in got] == ["проверить вручную", "ВОР без доли", "ВОР без доли",
+                                              "нет ссылки на СО"]
+    assert got[0]["Пояснение"] == "A Также по этому пункту: ВОР без доли; много ВОР на одну строку СО."
+
+
+def test_duplicate_vor_numbers_with_references_are_reference_only():
+    """Повтор номера ВОР при заполненных ссылках на СО — не ошибка документа; без ссылок — «исправить»."""
+    key = link_table._key("Ш", "1", 100, "4")
+    s = [so("4", "Работа", key=key)]
+    with_refs = [vor("v1", "1.1", "Работа", refs="4"), vor("v2", "1.1", "Работа", refs="4")]
+    header, rows = sheets.errors_ranked(with_refs, s)
+    got = [row_of(header, row) for row in rows if row_of(header, row)["ТипПроблемы"] == "дубль номера в ВОР"]
+    assert [row["Важность"] for row in got] == ["справочно"]
+    without = [vor("v1", "1.1", "Работа", refs="4"), vor("v2", "1.1", "Работа")]
+    header, rows = sheets.errors_ranked(without, s)
+    got = [row_of(header, row) for row in rows if row_of(header, row)["ТипПроблемы"] == "дубль номера в ВОР"]
+    assert [row["Важность"] for row in got] == ["исправить"]
+
+
+def test_duplicate_vor_note_names_rows_and_reference():
+    """Пояснение называет строки, номер (или «без номера») и говорит, есть ли ссылка на СО."""
+    s = [so("4", "Работа", key=link_table._key("Ш", "1", 100, "4"))]
+
+    def note(v):
+        header, rows = sheets.errors(v, s)
+        return next(row_of(header, row)["Пояснение"] for row in rows
+                    if row_of(header, row)["ТипПроблемы"] == "дубль номера в ВОР")
+
+    text = note([vor("v1", "", "Грунт, из них: в отвал"), vor("v2", "", "Грунт, из них: в самосвал")])
+    assert text.startswith("В ВОР 2 строки без номера п/п: «Грунт, из них: в отвал»; «Грунт, из них: в самосвал».")
+    assert "Ссылок на пункты СО у этих строк нет" in text
+    text = note([vor("v1", "1.1", "Работа А", refs="4"), vor("v2", "1.1", "Работа Б", refs="4")])
+    assert "с одним номером 1.1" in text and "на связь не влияет" in text
+    text = note([vor("v1", "1.1", "Работа А", refs="4"), vor("v2", "1.1", "Работа Б")])
+    assert "указана только у 1 из 2" in text
+    assert [sheets._plural(n, "строка", "строки", "строк") for n in (1, 2, 5, 11, 21, 22)] == [
+        "строка", "строки", "строк", "строк", "строка", "строки"]
+
+
+def _many_vor_points(count):
+    v, s = [], []
+    for i in range(1, count + 1):
+        v += [vor(f"a{i}", f"{i}.1", "Работа", refs=str(i)), vor(f"b{i}", f"{i}.2", "Работа", refs=str(i))]
+        s.append(so(str(i), "Работа", key=link_table._key("Ш", "1", 100, str(i))))
+    return v, s
+
+
+def test_reference_types_are_always_one_record_per_type():
+    """Справочные замечания одного типа — одна запись даже ниже порога свёртки."""
+    v, s = _many_vor_points(3)
+    header, rows = sheets.errors_ranked(v, s)
+    many = [row_of(header, row) for row in rows if row_of(header, row)["ТипПроблемы"] == "много ВОР на одну строку СО"]
+    assert len(many) == 1 and many[0]["Пояснение"].startswith("Свёрнуто:")
+    assert many[0]["НаименованиеВОР"] == "Свёрнуто замечаний: 3" and many[0]["Важность"] == "справочно"
+    # лист стенда PQ остаётся построчным
+    assert problems(*sheets.errors(v, s)).count("много ВОР на одну строку СО") == 3
+
+
+def test_summary_conclusion_counts_raw_remarks_and_names_sheet_records():
+    v, s = _many_vor_points(3)
+    got = _summary(v, s)
+    assert got[("Заключение", "Справочно: много ВОР на одну строку СО")] == "3"
+    assert "сведены в" in got[("Заключение", "Итог")]
+    header, rows = sheets.summary([], [])
+    assert [row for row in rows if row[0] == "Заключение"] == [["Заключение", "Итог", "Замечаний нет"]]
+
+
+def test_summary_conclusion_gives_advice_for_fixes():
+    v = [vor("a", "1", "Работа", refs="9")]
+    got = _summary(v, [so("4", "Другая", key=link_table._key("Ш", "1", 100, "4"))])
+    text = got[("Заключение", "Исправить: пункт СО не найден")]
+    assert text.startswith("1 (п. 9)") and "исправить ссылки в ВОР" in text
 
 

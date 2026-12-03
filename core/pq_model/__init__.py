@@ -24,6 +24,8 @@ BUILDERS: dict[str, Callable[..., tuple[list[str], list[list[Any]]]]] = {
     "only_so": partial(sheets.build, "only_so"),
     "only_vor": partial(sheets.build, "only_vor"),
     "errors": partial(sheets.build, "errors"),
+    "summary": partial(sheets.build, "summary"),
+    "errors_ranked": partial(sheets.build, "errors_ranked"),
 }
 
 

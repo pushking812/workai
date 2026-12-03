@@ -139,7 +139,7 @@ def test_report_books_have_report_sheets_and_no_queries(kit, tmp_path, monkeypat
     assert _sheet_names(by_type["СО"]["path"]) == ["Метаданные", "Данные", "Сводная", "Ошибки"]
     assert _sheet_names(by_type["ВОР+СО"]["path"]) == [
         "Метаданные", "Данные", "Сводная", "Пересечение", "Только_в_СО",
-        "Только_в_ВОР", "Ошибки"]
+        "Только_в_ВОР", "Сводка", "Ошибки"]
     for book in books:
         with zipfile.ZipFile(book["path"]) as archive:
             names = archive.namelist()

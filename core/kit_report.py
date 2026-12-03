@@ -34,6 +34,8 @@ from core.pq_model import build as pq_build
 REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
 # Имя таблицы-списка листа `Данные`: Excel не даёт таблице имя, занятое листом.
 DATA_TABLE = "ДанныеОтчета"
+# Таблица-список листа `Сводка` книги `ВОР+СО`.
+SUMMARY_TABLE = "СводкаДанные"
 # Листы диагностики связи `ВОР+СО`: лист -> вид модели -> имя таблицы-списка.
 LINK_SHEETS: tuple[tuple[str, str, str], ...] = (
     ("Пересечение", "crossing", "ПересечениеДанные"),
@@ -168,8 +170,8 @@ def _write_errors(sheet: Any, connection: Any, file_ids: list[int],
 
 
 def _write_model_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
-    """Лист `Ошибки` книги `ВОР+СО`: диагностика связи модели (12 колонок)."""
-    columns, rows = _model(connection, "errors", file_ids)
+    """Лист `Ошибки` книги `ВОР+СО`: диагностика связи модели (12 колонок и `Важность`)."""
+    columns, rows = _model(connection, "errors_ranked", file_ids)
     sheet.append(columns)
     for row in rows:
         sheet.append([report_book.model_value(name, value)
@@ -345,6 +347,13 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
         sheet = book.create_sheet(title)
         _write_data(sheet, columns_of, rows_of, table)
         sheets.append(sheet)
+    summary_columns, summary_rows = _model(connection, "summary", ids)
+    summary_sheet = book.create_sheet(report_book.SHEET_SUMMARY)
+    _write_data(summary_sheet, summary_columns, summary_rows, SUMMARY_TABLE)
+    summary_sheet.column_dimensions["A"].width = 14
+    summary_sheet.column_dimensions["B"].width = 46
+    summary_sheet.column_dimensions["C"].width = 110
+    sheets.append(summary_sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
     errors = _write_model_errors(errors_sheet, connection, ids)
     sheets.append(errors_sheet)

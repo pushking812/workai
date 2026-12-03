@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from core import name_link
@@ -158,10 +159,73 @@ def errors(vor_rows: list[dict[str, Any]],
     «связь по наименованию», подсказка «ссылка, вероятно, сдвинута».
     """
     vor_rows, so_rows = link_table.filtered(vor_rows, so_rows)
+    records = _collapse(_error_records(vor_rows, so_rows), vor_rows, so_rows)
+    rows = [[record.get(name, "") for name in ERROR_COLUMNS] for record in records]
+    rows.sort(key=_errors_order)
+    return list(ERROR_COLUMNS), rows
+
+
+# Важность замечания (только Python, в `.pq` её нет): колонка `Важность` листа `Ошибки` книг
+# продукта. «исправить» — ошибка данных документа; «проверить» — пара или связь под вопросом;
+# «справочно» — следствие того, как составлен ВОР (суммы и связь от этого не страдают).
+IMPORTANCE_FIX, IMPORTANCE_CHECK, IMPORTANCE_INFO = "исправить", "проверить", "справочно"
+IMPORTANCE_ORDER = (IMPORTANCE_FIX, IMPORTANCE_CHECK, IMPORTANCE_INFO)
+IMPORTANCE_BY_TYPE = {
+    "пункт СО не найден": IMPORTANCE_FIX, "дубль номера в ВОР": IMPORTANCE_FIX,
+    "дубль номера в СО": IMPORTANCE_FIX, "ссылка, вероятно, сдвинута": IMPORTANCE_FIX,
+    "проверить вручную": IMPORTANCE_FIX, "числа не совпали": IMPORTANCE_FIX,
+    "связь по наименованию": IMPORTANCE_CHECK, "связь по наименованию неоднозначна": IMPORTANCE_CHECK,
+    "нечётко": IMPORTANCE_CHECK, "по остатку": IMPORTANCE_CHECK, "связь без даты": IMPORTANCE_CHECK,
+    "доля по КолВо": IMPORTANCE_CHECK, "нет ссылки на СО": IMPORTANCE_CHECK,
+    "много ВОР на одну строку СО": IMPORTANCE_INFO, "нет аналога (другая единица)": IMPORTANCE_INFO,
+    "ВОР без доли": IMPORTANCE_INFO, "единицы разные": IMPORTANCE_INFO, "дубль в СО": IMPORTANCE_INFO,
+}
+# Книги продукта: `ERROR_COLUMNS` стенда PQ плюс `Важность`.
+ERROR_BOOK_COLUMNS = ERROR_COLUMNS + ("Важность",)
+
+
+def importance(problem: Any) -> str:
+    """Важность замечания по типу; неизвестный тип — «проверить» (не прячем его в справочные)."""
+    return IMPORTANCE_BY_TYPE.get(_text(problem), IMPORTANCE_CHECK)
+
+
+def errors_ranked(vor_rows: list[dict[str, Any]],
+                  so_rows: list[dict[str, Any]]) -> tuple[list[str], list[list[Any]]]:
+    """Лист `Ошибки` книг продукта: `errors` плюс колонка `Важность`, порядок — по важности.
+
+    Внутри важности порядок прежний: тип, затем `NПП`. Стенд PQ колонку не знает и берёт `errors`.
+    Записи листа сведены сильнее, чем у `errors` (`_sheet_records`): одна запись на пункт СО
+    с самой важной причиной, справочные причины — одной записью на тип, объёмы у «проверить вручную».
+    """
+    vor_rows, so_rows = link_table.filtered(vor_rows, so_rows)
+    records, pairs = _prepared(vor_rows, so_rows)
+    shown = _sheet_records(records, pairs, vor_rows, so_rows)
+    ranked = [[record.get(name, "") for name in ERROR_COLUMNS] + [_record_importance(record)]
+              for record in shown]
+    ranked.sort(key=lambda row: (IMPORTANCE_ORDER.index(row[-1]),) + _errors_order(row))
+    return list(ERROR_BOOK_COLUMNS), ranked
+
+
+def _record_importance(record: dict[str, Any]) -> str:
+    """Важность записи: своя (`Важность` в записи) или по типу замечания."""
+    return _text(record.get("Важность")) or importance(record.get("ТипПроблемы"))
+
+
+def _prepared(vor_rows: list[dict[str, Any]],
+              so_rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Замечания построчно и строки связи, по которым они посчитаны (вход после `filtered`)."""
+    pairs = link_table.pair_rows(vor_rows, so_rows)
+    return _error_records(vor_rows, so_rows, pairs), pairs
+
+
+def _error_records(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]],
+                   pairs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Все замечания построчно (входные данные уже прошли `link_table.filtered`)."""
     numbered = link_table.by_number(vor_rows, so_rows)
     links = link_table.link_rows(vor_rows, so_rows, numbered)
     names = name_link.name_match(vor_rows, so_rows, numbered)
-    pairs = link_table.pair_rows(vor_rows, so_rows)
+    if pairs is None:
+        pairs = link_table.pair_rows(vor_rows, so_rows)
     disputed = _distinct_pairs(pairs)
 
     records: list[dict[str, Any]] = []
@@ -173,9 +237,265 @@ def errors(vor_rows: list[dict[str, Any]],
     records.extend(_without_date(numbered, vor_rows))
     records.extend(_by_name(names))
     records.extend(_shifted(pairs, so_rows))
-    rows = [[record.get(name, "") for name in ERROR_COLUMNS] for record in records]
-    rows.sort(key=_errors_order)
-    return list(ERROR_COLUMNS), rows
+    return records
+
+
+# Сворачивание однотипных замечаний (правило есть только в Python, в `.pq` его нет): тип
+# замечания, который в документе повторяется на большую часть строк, показывается одной
+# записью со счётчиком. Основа счёта — строки ВОР (`"vor"`) или пункты СО (`"so"`).
+COLLAPSE_BASIS = {
+    "нет ссылки на СО": "vor", "нет аналога (другая единица)": "vor", "ВОР без доли": "vor",
+    "единицы разные": "vor", "дубль в СО": "vor", "доля по КолВо": "vor",
+    "много ВОР на одну строку СО": "so", "дубль номера в СО": "so",
+}
+COLLAPSE_MIN = 5       # свёртка, если замечаний этого типа больше пяти…
+COLLAPSE_SHARE = 0.3   # …и их больше 30% строк ВОР (пунктов СО) документа
+COLLAPSE_NUMBERS = 10  # сколько номеров назвать в свёрнутой записи
+
+_COLLAPSE_TEXT = {
+    "нет ссылки на СО": ("{n} из {total} строк ВОР без ссылки на СО (NППРДСО пуст или ссылка не "
+                         "распознана); построчно не показаны, строки с подсказкой пары по марке "
+                         "вынесены отдельно."),
+    "много ВОР на одну строку СО": ("На {n} из {total} пунктов СО ссылается больше строк ВОР, чем в них "
+                                    "строк СО. Суммируйте СО по СО_УчтеноОдинРаз."),
+    "дубль номера в СО": ("В СО повторяются {n} из {total} номеров пунктов. Связь с ВОР идёт по "
+                          "номеру на уровне группы, суммы СО не затронуты."),
+    "дубль номера в ВОР": ("Повторяются {n} номеров ВОР (строк ВОР в документе: {total}), например "
+                           "«Наземная» и «Подземная часть»; ссылки на СО у этих строк указаны, связь идёт по ним."),
+}
+
+
+def _document_key(record: dict[str, Any]) -> tuple:
+    return _row_key(record, ("ШифрПроекта", "НомИзмПроекта", "ДатаИзм"))
+
+
+def _collapse(records: list[dict[str, Any]], vor_rows: list[dict[str, Any]],
+              so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Свернуть однотипные замечания документа в одну запись (порог `COLLAPSE_MIN`/`COLLAPSE_SHARE`).
+
+    Основа процента — различные строки ВОР или пункты СО того же документа (шифр, изменение,
+    дата). Строки «нет ссылки на СО» с подсказкой пары по марке остаются построчно.
+    """
+    vor_total, so_total = _document_totals(vor_rows, so_rows)
+
+    groups: dict[tuple, list[dict[str, Any]]] = {}
+    for record in records:
+        problem = _text(record.get("ТипПроблемы"))
+        if problem not in COLLAPSE_BASIS or "Возможная пара" in _text(record.get("Пояснение")):
+            continue
+        groups.setdefault((_document_key(record), problem), []).append(record)
+
+    folded: set[int] = set()
+    summary_records: list[dict[str, Any]] = []
+    for (document, problem), group in groups.items():
+        basis = COLLAPSE_BASIS[problem]
+        total = len((vor_total if basis == "vor" else so_total).get(document, ()))
+        if len(group) <= COLLAPSE_MIN or len(group) <= COLLAPSE_SHARE * total:
+            continue
+        folded.update(id(record) for record in group)
+        summary_records.append(_collapsed_record(problem, group, total, basis))
+    kept = [record for record in records if id(record) not in folded]
+    return kept + summary_records
+
+
+def _document_totals(vor_rows: list[dict[str, Any]],
+                     so_rows: list[dict[str, Any]]) -> tuple[dict[tuple, set[str]], dict[tuple, set[str]]]:
+    """Строки ВОР и пункты СО по документам (шифр, изменение, дата) — основа процентов свёртки."""
+    vor_total: dict[tuple, set[str]] = {}
+    for row in vor_rows:
+        vor_total.setdefault(_document_key(row), set()).add(_text(row.get("ИдСтроки")))
+    so_total: dict[tuple, set[str]] = {}
+    for row in so_rows:
+        so_total.setdefault(_document_key(row), set()).add(_text(row.get("КлючСО")))
+    return vor_total, so_total
+
+
+def _natural_key(number: str) -> list[tuple]:
+    """Порядок номеров пунктов: 2, 10, 10.1 (числа — по значению)."""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part.casefold())
+            for part in re.split(r"(\d+)", number) if part]
+
+
+def _collapsed_record(problem: str, group: list[dict[str, Any]], total: int, basis: str) -> dict[str, Any]:
+    first = group[0]
+    count = len(group)
+    numbers = [number for number in (_text_from(record.get("NПП")) for record in group) if number]
+    numbers.sort(key=_natural_key)
+    shown = ", ".join(numbers[:COLLAPSE_NUMBERS])
+    more = len(numbers) - COLLAPSE_NUMBERS
+    template = _COLLAPSE_TEXT.get(problem) or (
+        "{n} из {total} строк ВОР: " + _DISPUTED_TEXT.get(problem, ""))
+    text = "Свёрнуто: " + template.format(n=count, total=total)
+    if shown:
+        text += f" Номера: {shown}" + (f" и ещё {more}." if more > 0 else ".")
+    vor_count = sum(_int(record.get("СтрокВОР")) for record in group)
+    so_count = sum(_int(record.get("СтрокСО")) for record in group)
+    record = {
+        "ТипПроблемы": problem, "ШифрПроекта": first.get("ШифрПроекта"),
+        "НомИзмПроекта": first.get("НомИзмПроекта"), "ДатаИзм": first.get("ДатаИзм"),
+        "NПП": numbers[0] if numbers else "",
+        "СтрокВОР": vor_count or (count if basis == "vor" else ""),
+        "СтрокСО": so_count or "",
+        "НаименованиеВОР": f"Свёрнуто замечаний: {count}",
+        "Пояснение": text,
+    }
+    if first.get("Важность"):
+        record["Важность"] = first["Важность"]
+    return record
+
+
+_TYPE_ORDER = {problem: index for index, problem in enumerate(IMPORTANCE_BY_TYPE)}
+# Одинаковые записи одного типа по одному пункту СО (пояснение у них общее) сводятся в одну.
+_SAME_TYPE_MERGED = frozenset(DISPUTED_STATUSES)
+
+
+def _sheet_records(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
+                   vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Записи листа `Ошибки` книг продукта: замечания, сведённые так, чтобы лист можно было прочесть.
+
+    1. «проверить вручную» получает объёмы ВОР и СО и разницу (`_volume_notes`);
+    2. по пункту СО, где есть «исправить» или «проверить», остаётся одна запись с самой важной
+       причиной, остальные причины перечислены в её пояснении (`_merge_by_point`);
+    3. типы по порогу «больше 5 и больше 30%» сворачиваются (`_collapse`);
+    4. справочные записи одного типа — всегда одна запись на документ (`_collapse_info`).
+    Связи и суммы не меняются; счётчики `Сводки` и «Заключение» считаются по `records`.
+    """
+    merged = _merge_by_point(_volume_notes(records, pairs))
+    return _collapse_info(_collapse(merged, vor_rows, so_rows), vor_rows, so_rows)
+
+
+def _amount(value: Any) -> float | None:
+    """Число из ячейки количества; не число — `None`."""
+    try:
+        return float(_text(value).replace("\xa0", "").replace(" ", "").replace(",", "."))
+    except ValueError:
+        return None
+
+
+def _number_text(value: float) -> str:
+    value = round(value, 6)
+    if value == int(value):
+        return str(int(value))
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
+def _sum_text(values: list[float]) -> str:
+    """«113+36=149» (до шести слагаемых) или просто число."""
+    total = _number_text(sum(values))
+    if len(values) == 1:
+        return total
+    if len(values) > 6:
+        return f"{total} ({len(values)} строк)"
+    return "+".join(_number_text(value) for value in values) + "=" + total
+
+
+def _volume_text(group: list[dict[str, Any]]) -> str:
+    """«Объёмы: ВОР 113+36=149 м², СО 153 м²; ВОР меньше СО на 4.» по строкам связи одного пункта СО."""
+    vor: dict[str, tuple[float | None, str]] = {}
+    so: dict[tuple, tuple[float | None, str]] = {}
+    for pair in group:
+        vor.setdefault(_text(pair.get("ИдСтроки")), (_amount(pair.get("КолВо")), _text(pair.get("ЕдИзм"))))
+        so.setdefault((_text(pair.get("СО_ИмяФайла")), _int(pair.get("СО_Таблица")), _int(pair.get("СО_Строка"))),
+                      (_amount(pair.get("СО_КолВо")), _text(pair.get("СО_ЕдИзм"))))
+    if not vor or not so or any(value is None for value, _unit in list(vor.values()) + list(so.values())):
+        return ""
+    vor_values = [value for value, _unit in vor.values()]
+    so_values = [value for value, _unit in so.values()]
+    vor_unit = " / ".join(dict.fromkeys(unit for _value, unit in vor.values() if unit))
+    so_unit = " / ".join(dict.fromkeys(unit for _value, unit in so.values() if unit))
+    difference = round(sum(vor_values) - sum(so_values), 6)
+    if difference == 0:
+        result = "объёмы равны"
+    else:
+        result = f"ВОР {'больше' if difference > 0 else 'меньше'} СО на {_number_text(abs(difference))}"
+    return (f"Объёмы: ВОР {_sum_text(vor_values)} {vor_unit}".rstrip() +
+            f", СО {_sum_text(so_values)} {so_unit}".rstrip() + f"; {result}.")
+
+
+def _volume_notes(records: list[dict[str, Any]], pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """«проверить вручную»: к пояснению добавляются числа ВОР и СО пункта и их разница."""
+    by_key: dict[str, list[dict[str, Any]]] = {}
+    for pair in pairs:
+        by_key.setdefault(_text(pair.get("КлючСО")), []).append(pair)
+    out: list[dict[str, Any]] = []
+    for record in records:
+        if record.get("ТипПроблемы") == "проверить вручную":
+            note = _volume_text(by_key.get(_text(record.get("КлючСО")), []))
+            if note:
+                record = dict(record, Пояснение=f"{_text(record.get('Пояснение'))} {note}")
+        out.append(record)
+    return out
+
+
+def _merge_by_point(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Одна запись на пункт СО, если по нему есть «исправить» или «проверить» (`КлючСО` записи).
+
+    Остаётся самая важная причина (при равенстве — по порядку `IMPORTANCE_BY_TYPE`), другие
+    причины попадают в пояснение: «Также по этому пункту: ВОР без доли (3); …». Записи
+    одного типа сводятся в одну только для статусов пары (у них пояснение общее). Записи без
+    `КлючСО` и «дубль номера в ВОР» (номер ВОР, а не СО) не объединяются.
+    """
+    groups: dict[str, list[int]] = {}
+    for index, record in enumerate(records):
+        key = _text(record.get("КлючСО"))
+        if key and record.get("ТипПроблемы") != "дубль номера в ВОР":
+            groups.setdefault(key, []).append(index)
+    replaced: dict[int, dict[str, Any]] = {}
+    dropped: set[int] = set()
+    for indexes in groups.values():
+        if len(indexes) < 2:
+            continue
+        group = [records[index] for index in indexes]
+        if all(_record_importance(record) == IMPORTANCE_INFO for record in group):
+            continue  # только справочное: эти записи сворачиваются по типам ниже
+
+        def rank(index: int) -> tuple:
+            record = records[index]
+            return (IMPORTANCE_ORDER.index(_record_importance(record)),
+                    _TYPE_ORDER.get(_text(record.get("ТипПроблемы")), len(_TYPE_ORDER)), index)
+
+        primary_index = min(indexes, key=rank)
+        primary_type = _text(records[primary_index].get("ТипПроблемы"))
+        others: dict[str, int] = {}
+        for index in indexes:
+            if index == primary_index:
+                continue
+            problem = _text(records[index].get("ТипПроблемы"))
+            if problem == primary_type:
+                if problem in _SAME_TYPE_MERGED:
+                    dropped.add(index)
+                continue
+            dropped.add(index)
+            others[problem] = others.get(problem, 0) + 1
+        if others:
+            listed = "; ".join(f"{problem} ({count})" if count > 1 else problem
+                               for problem, count in others.items())
+            replaced[primary_index] = dict(
+                records[primary_index],
+                Пояснение=f"{_text(records[primary_index].get('Пояснение'))} Также по этому пункту: {listed}.")
+    return [replaced.get(index, record) for index, record in enumerate(records) if index not in dropped]
+
+
+def _collapse_info(records: list[dict[str, Any]], vor_rows: list[dict[str, Any]],
+                   so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Справочные записи одного типа в документе — одна запись, без порога (порог — у `_collapse`)."""
+    vor_total, so_total = _document_totals(vor_rows, so_rows)
+    groups: dict[tuple, list[dict[str, Any]]] = {}
+    for record in records:
+        if (_record_importance(record) != IMPORTANCE_INFO
+                or _text(record.get("НаименованиеВОР")).startswith("Свёрнуто замечаний")):
+            continue
+        groups.setdefault((_document_key(record), _text(record.get("ТипПроблемы"))), []).append(record)
+    folded: set[int] = set()
+    added: list[dict[str, Any]] = []
+    for (document, problem), group in groups.items():
+        if len(group) < 2:
+            continue
+        basis = COLLAPSE_BASIS.get(problem, "vor")
+        total = len((vor_total if basis == "vor" else so_total).get(document, ()))
+        folded.update(id(record) for record in group)
+        added.append(_collapsed_record(problem, group, total, basis))
+    return [record for record in records if id(record) not in folded] + added
 
 
 def _duplicate_so(so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -198,6 +518,42 @@ def _duplicate_so(so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return records
 
 
+def _plural(n: int, one: str, few: str, many: str) -> str:
+    """Склонение по числу: 1 строка, 2 строки, 5 строк."""
+    if n % 100 in (11, 12, 13, 14):
+        return many
+    return one if n % 10 == 1 else few if n % 10 in (2, 3, 4) else many
+
+
+def _cut(text: str, limit: int = 70) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit].rstrip() + "…"
+
+
+def _duplicate_vor_note(rows: list[dict[str, Any]]) -> str:
+    """Пояснение «дубль номера в ВОР»: какие строки, какой номер и что со ссылкой на СО."""
+    count = len(rows)
+    number = _text_from(rows[0].get("NПП")).strip()
+    names = [_cut(_text_from(row.get("НаименованиеРабот"))) for row in rows]
+    shown = "; ".join(f"«{name}»" for name in names[:3])
+    if count > 3:
+        shown += f" и ещё {count - 3}"
+    noun = _plural(count, "строка", "строки", "строк")
+    head = (f"В ВОР {count} {noun} без номера п/п: {shown}." if not number
+            else f"В ВОР {count} {noun} с одним номером {number}: {shown}.")
+    with_ref = sum(1 for row in rows if _text(row.get("NППРДСО")).strip())
+    if with_ref == count:
+        tail = (" У каждой строки указана ссылка на пункт СО, связь с СО идёт по ней, "
+                "поэтому повтор номера на связь не влияет.")
+    elif with_ref:
+        tail = (f" Ссылка на пункт СО указана только у {with_ref} из {count}; остальные с СО не связаны. "
+                "Проверьте нумерацию и ссылки в ВОР.")
+    else:
+        tail = (" Ссылок на пункты СО у этих строк нет, поэтому связать их с СО нельзя. "
+                "Проверьте нумерацию в ВОР и укажите ссылки.")
+    return head + tail
+
+
 def _duplicate_vor(vor_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Блок 2: у нескольких строк ВОР одинаковый номер (одна запись на номер).
 
@@ -210,14 +566,17 @@ def _duplicate_vor(vor_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if len(rows) < 2:
             continue
         first = rows[0]
-        records.append({
+        record = {
             "ТипПроблемы": "дубль номера в ВОР", "ШифрПроекта": first.get("ШифрПроекта"),
             "НомИзмПроекта": first.get("НомИзмПроекта"), "ДатаИзм": first.get("ДатаИзм"),
             "NПП": first.get("NПП"), "СтрокВОР": len(rows),
             "НаименованиеВОР": _text_from(first.get("НаименованиеРабот")),
-            "Пояснение": (f"В ВОР {len(rows)} строк с номером {_text_from(first.get('NПП'))}. "
-                          "Связь с СО идёт по ссылке NППРДСО, не по этому номеру."),
-        })
+            "Пояснение": _duplicate_vor_note(rows),
+        }
+        if all(_text(row.get("NППРДСО")).strip() for row in rows):
+            # ссылка на СО есть у каждой строки, связь идёт по ней, номер ВОР ни на что не влияет
+            record["Важность"] = IMPORTANCE_INFO
+        records.append(record)
     return records
 
 
@@ -475,7 +834,123 @@ _DISPUTED_TEXT = {
     "по остатку": "Пара поставлена на оставшуюся строку СО без отличительных слов, проверьте.",
 }
 
-BUILDERS = {"crossing": crossing, "only_so": only_in_so, "only_vor": only_in_vor, "errors": errors}
+def summary(vor_rows: list[dict[str, Any]],
+            so_rows: list[dict[str, Any]]) -> tuple[list[str], list[list[Any]]]:
+    """Паспорт связи `ВОР+СО` (лист `Сводка`): сколько строк ВОР связано, сколько нет и почему.
+
+    Только счётчики по тем же данным, что `Ошибки`: связи и суммы не меняются. Блок
+    «Вывод» появляется, если в ВОР нет ни одной ссылки на СО или она есть не у всех строк.
+    У `Сводки` нет аналога в стенде PQ.
+    """
+    vor_rows, so_rows = link_table.filtered(vor_rows, so_rows)
+    numbered = link_table.by_number(vor_rows, so_rows)
+    links = link_table.link_rows(vor_rows, so_rows, numbered)
+    names = name_link.name_match(vor_rows, so_rows, numbered)
+    records, pairs = _prepared(vor_rows, so_rows)
+    error_rows = [[record.get(name, "") for name in ERROR_COLUMNS] for record in records]
+    shown = _sheet_records(records, pairs, vor_rows, so_rows)
+    collapsed_rows = len(shown)
+
+    vor_ids = {_text(row.get("ИдСтроки")) for row in vor_rows}
+    with_reference = {_text(row.get("ИдСтроки")) for row in vor_rows if _text(row.get("NППРДСО")).strip()}
+    so_keys = {_text(row.get("КлючСО")) for row in so_rows}
+    # Связь с несуществующим пунктом СО (`пункт СО не найден`) связью не считается.
+    linked_ids = {_text(link.get("ИдСтроки")) for link in links if _text(link.get("КлючСО")) in so_keys}
+    linked_keys = {_text(link.get("КлючСО")) for link in links if _text(link.get("КлючСО")) in so_keys}
+    by_name = {_text(record.get("ИдСтроки")) for record in names if record.get("Статус") == "по наименованию"}
+
+    type_index = ERROR_COLUMNS.index("ТипПроблемы")
+    note_index = ERROR_COLUMNS.index("Пояснение")
+    counts: dict[str, int] = {}
+    hinted = 0
+    for row in error_rows:
+        problem = _text(row[type_index])
+        counts[problem] = counts.get(problem, 0) + 1
+        if problem == "нет ссылки на СО" and "Возможная пара" in _text(row[note_index]):
+            hinted += 1
+
+    rows: list[list[Any]] = []
+    total = len(vor_ids)
+    if total and not with_reference:
+        rows.append(["Вывод", "Ссылки на СО в ВОР",
+                     f"нет ни в одной из {total} строк (колонки нет или она пуста): "
+                     "сверка по ссылкам невозможна, замечание «нет ссылки на СО» относится ко всему документу"])
+    elif total and len(with_reference) < total:
+        rows.append(["Вывод", "Ссылки на СО в ВОР", f"указаны в {len(with_reference)} из {total} строк"])
+    rows.extend(_conclusion(records, shown))
+    rows.extend([
+        ["ВОР", "Строк ВОР", total],
+        ["ВОР", "Строк с заполненной ссылкой на СО", len(with_reference)],
+        ["ВОР", "Связаны с пунктом СО", len(linked_ids & vor_ids)],
+        ["ВОР", "из них по наименованию", len(by_name & linked_ids & vor_ids)],
+        ["ВОР", "Не связаны: нет ссылки на СО", counts.get("нет ссылки на СО", 0)],
+        ["ВОР", "из них с подсказкой пары по марке", hinted],
+        ["ВОР", "Не связаны: пункт СО не найден", counts.get("пункт СО не найден", 0)],
+        ["СО", "Строк СО", len(so_rows)],
+        ["СО", "Пунктов СО (различных номеров)", len(so_keys)],
+        ["СО", "Пунктов, на которые есть ссылки из ВОР", len(linked_keys)],
+        ["СО", "Пунктов без ссылок из ВОР", len(so_keys - linked_keys)],
+        ["Замечания", "Всего", len(error_rows)],
+    ])
+    if collapsed_rows != len(error_rows):
+        rows.append(["Замечания", "Записей на листе «Ошибки» (однотипные свёрнуты)", collapsed_rows])
+    for problem, count in sorted(counts.items(), key=lambda item: (-item[1], item[0].casefold())):
+        rows.append(["Замечания", problem, count])
+    return list(SUMMARY_COLUMNS), rows
+
+
+# «Заключение» `Сводки`: что делать по типам «исправить» (для «проверить» и «справочно» — только счёт).
+CONCLUSION_ADVICE = {
+    "пункт СО не найден": "исправить ссылки в ВОР или добавить пункты в СО",
+    "дубль номера в ВОР": "проверить нумерацию ВОР",
+    "дубль номера в СО": "проверить нумерацию СО",
+    "ссылка, вероятно, сдвинута": "сверить ссылки с подсказкой в пояснении",
+    "проверить вручную": "сверить объёмы ВОР и СО по пункту (числа в пояснении)",
+    "числа не совпали": "сверить числа в наименованиях пары",
+}
+CONCLUSION_LABEL = {IMPORTANCE_FIX: "Исправить", IMPORTANCE_CHECK: "Проверить", IMPORTANCE_INFO: "Справочно"}
+CONCLUSION_NUMBERS = 6  # сколько номеров назвать у типа
+
+
+def _conclusion(records: list[dict[str, Any]], shown: list[dict[str, Any]]) -> list[list[Any]]:
+    """Блок «Заключение» `Сводки`: сколько замечаний каждой важности и типа и что делать в первую очередь.
+
+    Счёт идёт по всем замечаниям построчно (`records`), а не по записям листа `Ошибки` (`shown`):
+    сведённые записи не теряются из счёта. Алгоритмический текст, без ИИ.
+    """
+    if not records:
+        return [["Заключение", "Итог", "Замечаний нет"]]
+    by_importance: dict[str, dict[str, list[dict[str, Any]]]] = {key: {} for key in IMPORTANCE_ORDER}
+    for record in records:
+        by_importance[_record_importance(record)].setdefault(_text(record.get("ТипПроблемы")), []).append(record)
+    on_sheet = {key: sum(1 for record in shown if _record_importance(record) == key) for key in IMPORTANCE_ORDER}
+    rows: list[list[Any]] = [["Заключение", "Итог", (
+        f"{len(records)} замечаний сведены в {len(shown)} записей листа «Ошибки»: "
+        f"исправить {on_sheet[IMPORTANCE_FIX]}, проверить {on_sheet[IMPORTANCE_CHECK]}, "
+        f"справочно {on_sheet[IMPORTANCE_INFO]}")]]
+    for importance_name in IMPORTANCE_ORDER:
+        groups = by_importance[importance_name]
+        for problem, group in sorted(groups.items(), key=lambda item: (-len(item[1]), item[0].casefold())):
+            text = str(len(group))
+            if importance_name != IMPORTANCE_INFO:
+                numbers = sorted({number for number in (_text_from(record.get("NПП")) for record in group)
+                                  if number}, key=_natural_key)
+                if numbers:
+                    more = len(numbers) - CONCLUSION_NUMBERS
+                    text += (f" (п. {', '.join(numbers[:CONCLUSION_NUMBERS])}"
+                             + (f" и ещё {more}" if more > 0 else "") + ")")
+            advice = CONCLUSION_ADVICE.get(problem) if importance_name == IMPORTANCE_FIX else None
+            if advice:
+                text += f" — {advice}"
+            rows.append(["Заключение", f"{CONCLUSION_LABEL[importance_name]}: {problem}", text])
+    return rows
+
+
+# `Сводка`: блок, показатель, значение (число или текст вывода).
+SUMMARY_COLUMNS = ("Блок", "Показатель", "Значение")
+
+BUILDERS = {"crossing": crossing, "only_so": only_in_so, "only_vor": only_in_vor, "errors": errors,
+            "summary": summary, "errors_ranked": errors_ranked}
 
 
 def _only_vor_record(vor_row: dict[str, Any], reason: str) -> dict[str, Any]:

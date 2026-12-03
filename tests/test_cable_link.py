@@ -90,6 +90,55 @@ def test_so_meters_units():
     assert cl.so_meters("шт.", "5") is None
 
 
+def test_so_meters_packs_use_length_from_name():
+    """Бухта/упаковка кабеля -> метры по длине упаковки из наименования; без длины — None."""
+    assert cl.so_meters("бухта", "108", "Кабель витая пара U/FTP LSZH серый (500 м)") == 54000
+    assert cl.so_meters("упак", "178", "ITK Витая пара F/UTP кат.6 LSZH оранжевый (305м)") == 178 * 305
+    assert cl.so_meters("упак.", "24", "Хомут для кабеля 290х3,6 (упак. 100 шт.)") is None
+    # «мм» — не метры
+    assert cl.so_meters("упак.", "29", "Бирка на кабель диам. 50 мм, упаковка 100 шт.") is None
+    assert cl.so_meters("бухта", None, "Кабель (500 м)") is None
+    assert cl.is_pack_unit("уп.") and cl.is_pack_unit("Упак.") and not cl.is_pack_unit("шт.")
+
+
+def test_packs_pair_with_kzh_by_mark_without_section():
+    """СО в бухтах без сечения («4 пары (23 AWG)») пары к КЖ по марке из «КодПродукции»."""
+    kzh = [{"Марка": "UFTP4-C6-S23-IN-LSZH-GY-500", "Сечение": "4х2х0,52", "Длина": "30000"},
+           {"Марка": "UFTP4-C6-S23-IN-LSZH-GY-500", "Сечение": "4х2х0,52", "Длина": "24000"}]
+    so = [{"Наименование": "Кабель витая пара, экранир. U/FTP, кат. 6, 4 пары (23 AWG), серый (500 м)",
+           "Тип": "", "КодПродукции": "UFTP4-C6-S23- IN-LSZH-GY-500", "Ед": "бухта", "Кол": 108},
+          {"Наименование": "Хомут для кабеля 290х3,6 (упак. 100 шт.)", "Тип": "", "КодПродукции": "25210",
+           "Ед": "упак.", "Кол": 182}]
+    groups = cl.so_groups(so)
+    assert [(key, g["Длина"]) for key, g in groups.items()] == [(("uftp4c6s23inlszhgy500", ""), 54000)]
+    records = cl.link(kzh, so)
+    assert len(records) == 1
+    assert (records[0]["Статус"], records[0]["Режим"]) == ("объёмы совпали", "марка")
+    assert records[0]["СО_м"] == 54000 and records[0]["КЖ_м"] == 54000
+
+
+def test_pack_mark_mode_skips_ambiguous_sections():
+    """Если у марки в КЖ два сечения, бухты без сечения никуда не привязываются."""
+    kzh = [{"Марка": "LC1-C604", "Сечение": "4х2х0,52", "Длина": "100"},
+           {"Марка": "LC1-C604", "Сечение": "2х2х0,52", "Длина": "100"}]
+    so = [{"Наименование": "Витая пара кабель (305м)", "Тип": "", "КодПродукции": "LC1-C604",
+           "Ед": "упак", "Кол": 1}]
+    statuses = sorted(x["Статус"] for x in cl.link(kzh, so))
+    assert statuses == ["только в КЖ", "только в КЖ", "только в СО"]
+
+
+def test_unpaired_patch_cord_has_own_status_and_no_error():
+    """Патч-корд КЖ без пары (в СО он в штуках) не «только в КЖ» и не замечание по метрам."""
+    kzh = [{"Марка": "Патч-корд FC-D2-9-2M", "Сечение": "", "Длина": "2"},
+           {"Марка": "ТППнг(А)-HF", "Сечение": "10х2х0,5", "Длина": "50"}]
+    records = {x["МаркаКЖ"]: x for x in cl.link(kzh, [])}
+    assert records["Патч-корд FC-D2-9-2M"]["Статус"] == cl.PATCH
+    assert records["ТППнг(А)-HF"]["Статус"] == cl.ONLY_KZH
+    assert [row[0] for row in cl.error_rows(list(records.values()))] == ["ТППнг(А)-HF 10x2x0.5"]
+    rows = [[x["Статус"]] for x in records.values()]
+    assert cl.only_kzh_rows(rows, ["Статус"]) == [["только в КЖ"]]
+
+
 def test_exact_key_sums_both_sides():
     kzh = [{"Марка": "ТППнг(А)-HF", "Сечение": "20х2х0,64", "Длина": "50"},
            {"Марка": "ТППнг(А)-HF", "Сечение": "20x2x0,64", "Длина": "55"}]

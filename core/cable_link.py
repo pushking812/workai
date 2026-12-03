@@ -5,7 +5,9 @@
    (А/A, х/x, с/c ...), `х`/`×`/`*` -> `x`, запятая -> точка, пробелы убраны.
 2. Количества суммируются по ключу в обеих сторонах (КЖ - метры, СО - м или км).
 3. Режим «ключ»: ключи равны. Режим «слова»: сечение равно, а значимые слова марки КЖ целиком
-   входят в наименование и тип СО, кандидат единственный.
+   входят в наименование и тип СО, кандидат единственный. Режим «марка»: строка СО в бухтах
+   или упаковках (без сечения), марка равна, у марки в КЖ одно сечение.
+   Бухты и упаковки переводятся в метры по длине упаковки из наименования («(500 м)»).
 4. Допуск объёмов 0,5% (как в ВОР+СО).
 Строки - словари:  КЖ {"Марка", "Сечение", "Длина"};  СО {"Наименование", "Тип", "Ед", "Кол"}.
 
@@ -30,6 +32,9 @@ LINK_OK = "объёмы совпали"
 # Статусы строки, у которой пары нет: только в журнале или только в спецификации.
 ONLY_KZH = "только в КЖ"
 ONLY_SO = "только в СО"
+# Патч-корд журнала без пары: в СО он идёт штуками («шт.», длина в наименовании), метры не сравнимы.
+PATCH = "патч-корд, шт."
+_PATCH_RE = re.compile(r"патч|patch", re.IGNORECASE)
 # Статус пары с разными марками при совпавших сечении и объёме.
 OTHER_MARK = "марка отличается"
 # Лист `Итоговая` книги `КЖ+СО`: пары с суммами по марке и сечению (бывший `Данные`).
@@ -117,8 +122,33 @@ def mark_words(text):
     return list(dict.fromkeys(out))
 
 
-def so_meters(unit, qty):
-    """Количество СО в метрах; None, если единица не длина."""
+# Упаковка кабеля в СО: «бухта», «упак.», «уп.», «катушка», «барабан».
+_PACK_UNIT = re.compile(r"^(?:бухт|уп(?:ак|\b)|катуш|барабан)", re.IGNORECASE)
+# Длина упаковки в наименовании: «(500 м)», «(305м)»; «мм» и «м2» не длина.
+_PACK_LEN = re.compile(r"(\d+(?:[.,]\d+)?)\s*м(?![\w])", re.IGNORECASE)
+
+
+def is_pack_unit(unit):
+    """Единица СО — упаковка (бухта, упаковка, катушка, барабан), а не длина."""
+    return bool(_PACK_UNIT.match(_t(unit).strip(" .").lower()))
+
+
+def pack_length(name):
+    """Длина одной упаковки из наименования («… (500 м)» -> 500.0); None, если её нет.
+
+    Берётся последнее «N м» наименования: длина бухты стоит в конце. Сумму метров из
+    «Примечания» не используем: там раскладка по способам прокладки, и часто неполная.
+    """
+    found = _PACK_LEN.findall(_t(name))
+    return to_number(found[-1]) if found else None
+
+
+def so_meters(unit, qty, name=""):
+    """Количество СО в метрах; None, если единица не длина.
+
+    Бухты и упаковки переводятся в метры, если в наименовании есть длина упаковки:
+    108 бухт «(500 м)» -> 54000 м. Без неё (хомуты «упак. 100 шт.») — None.
+    """
     u = _t(unit).strip(" .").lower()
     q = to_number(qty)
     if q is None:
@@ -127,6 +157,9 @@ def so_meters(unit, qty):
         return q
     if u == "км":
         return q * 1000
+    if is_pack_unit(u):
+        length = pack_length(name)
+        return None if length is None else q * length
     return None
 
 
@@ -184,19 +217,26 @@ def mark_from_name(text):
 def so_groups(rows):
     """СО -> {(марка, сечение): {"Длина", "Строк", "Слова", "Строки"}}; только строки с длиной и сечением.
     Сечение берётся из типа/марки, если там нет - из наименования; марка - тип без сечения,
-    а если «Тип, марка, обозначение» пустой - из наименования (`mark_from_name`)."""
+    а если «Тип, марка, обозначение» пустой - из наименования (`mark_from_name`).
+
+    Бухты и упаковки (`so_meters`) идут без сечения: в наименовании оно записано иначе, чем
+    в КЖ («4 пары (23 AWG)», «4x2х23AWG»). Марка у них — из «Тип», иначе из «КодПродукции»
+    (`UFTP4-C6-S23- IN-LSZH-GY-500`); с КЖ их связывает режим «марка» (`_pairs`)."""
     out = {}
     for r in rows:
-        m = so_meters(r.get("Ед"), r.get("Кол"))
+        name = _t(r.get("Наименование"))
+        m = so_meters(r.get("Ед"), r.get("Кол"), name)
         if m is None:
             continue
-        typ, name = _t(r.get("Тип")), _t(r.get("Наименование"))
+        typ = _t(r.get("Тип"))
         if not _CABLE_WORD.search(name + " " + typ) or _NOT_CABLE.search(name):  # трубы, каналы, штанги - не кабель
             continue
-        sec = normalize_section(typ) or normalize_section(name)
-        if not sec:
+        packed = is_pack_unit(r.get("Ед"))
+        sec = "" if packed else (normalize_section(typ) or normalize_section(name))
+        if not sec and not packed:
             continue
-        mark = normalize_mark(typ) or mark_from_name(name)
+        code = _t(r.get("КодПродукции"))
+        mark = normalize_mark(typ) or (normalize_mark(code) if packed else "") or mark_from_name(name)
         key = (mark, sec)
         g = out.setdefault(key, {"Длина": 0.0, "Строк": 0, "Слова": [], "Строки": []})
         g["Длина"] += m
@@ -230,7 +270,8 @@ def link_by_project(kzh_rows, so_rows):
 def link(kzh_rows, so_rows):
     """Пары КЖ-СО. Запись: {"Статус", "Режим", "МаркаКЖ", "Сечение", "КЖ_м", "СО_м", "Разница", "КлючСО"}.
     Статусы: объёмы совпали / в КЖ больше / в СО больше / марка отличается (сечение и объём
-    те же) / только в КЖ / только в СО."""
+    те же) / только в КЖ / только в СО; патч-корд без пары в СО — отдельный статус `PATCH`
+    (в СО он в штуках), в «только в КЖ» и на `Ошибки` не попадает."""
     kz, so = kzh_groups(kzh_rows), so_groups(so_rows)
     return [record for record, _kzh_key, _so_key in _pairs(kz, so)]
 
@@ -267,14 +308,26 @@ def _pairs(kz, so):
             pair(key, cands[0], "слова")
         else:
             rest2.append(key)
+    # Бухты и упаковки СО идут без сечения: марка равна, а в КЖ у марки одно сечение.
+    marks = {}
     for key in rest2:
+        marks.setdefault(key[0], []).append(key)
+    rest3 = []
+    for key in rest2:
+        cands = [s for s in so if s not in used and not s[1] and s[0] == key[0]]
+        if key[1] and len(marks[key[0]]) == 1 and len(cands) == 1:
+            pair(key, cands[0], "марка")
+        else:
+            rest3.append(key)
+    for key in rest3:
         # Сечение и объём совпали, марка другая (опечатка или замена): единственный кандидат - пара для проверки.
         cands = [s for s in so if s not in used and key[1] and s[1] == key[1]
                  and _status(kz[key]["Длина"], so[s]["Длина"]) == LINK_OK]
         if len(cands) == 1:
             pair(key, cands[0], "сечение+объём")["Статус"] = OTHER_MARK
         else:
-            out.append(({"Статус": ONLY_KZH, "Режим": "", "МаркаКЖ": kz[key]["Марка"],
+            status = PATCH if _PATCH_RE.search(_t(kz[key]["Марка"])) else ONLY_KZH
+            out.append(({"Статус": status, "Режим": "", "МаркаКЖ": kz[key]["Марка"],
                          "Сечение": key[1], "КЖ_м": round(kz[key]["Длина"], 3), "СО_м": 0.0,
                          "Разница": round(kz[key]["Длина"], 3), "КлючСО": ""}, key, None))
     for skey, g in so.items():
@@ -404,7 +457,7 @@ def error_rows(records, extra=None):
     rows: list[list[str]] = []
     for record in records or []:
         status = _t(record.get("Статус"))
-        if status == LINK_OK:
+        if status in (LINK_OK, PATCH):  # патч-корды без пары — не расхождение метров
             continue
         label = " ".join(_t(record.get(name)).strip()
                          for name in ("МаркаКЖ", "Сечение")).strip()

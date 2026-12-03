@@ -174,6 +174,7 @@ IMPORTANCE_BY_TYPE = {
     "пункт СО не найден": IMPORTANCE_FIX, "дубль номера в ВОР": IMPORTANCE_FIX,
     "дубль номера в СО": IMPORTANCE_FIX, "ссылка, вероятно, сдвинута": IMPORTANCE_FIX,
     "проверить вручную": IMPORTANCE_FIX, "числа не совпали": IMPORTANCE_FIX,
+    "групповой сдвиг ссылок": IMPORTANCE_FIX,
     "связь по наименованию": IMPORTANCE_CHECK, "связь по наименованию неоднозначна": IMPORTANCE_CHECK,
     "нечётко": IMPORTANCE_CHECK, "по остатку": IMPORTANCE_CHECK, "связь без даты": IMPORTANCE_CHECK,
     "доля по КолВо": IMPORTANCE_CHECK, "нет ссылки на СО": IMPORTANCE_CHECK,
@@ -253,8 +254,8 @@ COLLAPSE_SHARE = 0.3   # …и их больше 30% строк ВОР (пунк
 COLLAPSE_NUMBERS = 10  # сколько номеров назвать в свёрнутой записи
 
 _COLLAPSE_TEXT = {
-    "нет ссылки на СО": ("{n} из {total} строк ВОР без ссылки на СО (NППРДСО пуст или ссылка не "
-                         "распознана); построчно не показаны, строки с подсказкой пары по марке "
+    "нет ссылки на СО": ("{n} из {total} строк ВОР без ссылки на СО (в колонке со ссылкой на СО "
+                         "пусто или ссылка не распознана); построчно не показаны, строки с подсказкой пары по марке "
                          "вынесены отдельно."),
     "много ВОР на одну строку СО": ("На {n} из {total} пунктов СО ссылается больше строк ВОР, чем в них "
                                     "строк СО. Суммируйте СО по СО_УчтеноОдинРаз."),
@@ -360,7 +361,7 @@ def _sheet_records(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
     4. справочные записи одного типа — всегда одна запись на документ (`_collapse_info`).
     Связи и суммы не меняются; счётчики `Сводки` и «Заключение» считаются по `records`.
     """
-    merged = _merge_by_point(_volume_notes(records, pairs))
+    merged = _merge_by_point(_group_shifts(_volume_notes(records, pairs), pairs, so_rows))
     return _collapse_info(_collapse(merged, vor_rows, so_rows), vor_rows, so_rows)
 
 
@@ -424,6 +425,140 @@ def _volume_notes(records: list[dict[str, Any]], pairs: list[dict[str, Any]]) ->
             if note:
                 record = dict(record, Пояснение=f"{_text(record.get('Пояснение'))} {note}")
         out.append(record)
+    return out
+
+
+# Групповой сдвиг ссылок (только Python): если у многих пунктов сумма ВОР по пункту n равна сумме
+# СО по пункту n+d (при этом n и n+d различаются), замечания этих пунктов — один сдвиг нумерации.
+SHIFT_TYPE = "групповой сдвиг ссылок"
+SHIFT_MIN_POINTS = 5           # не меньше стольких совпавших пунктов
+SHIFT_MAX = 3                  # проверяем сдвиги от -3 до +3
+SHIFT_SHARE = 0.5              # и не меньше половины расхождений объёмов между первым и последним из них
+SHIFT_ABSORBED = ("проверить вручную", "ссылка, вероятно, сдвинута")
+
+
+def _shift_sums(pairs: list[dict[str, Any]],
+                so_rows: list[dict[str, Any]]) -> tuple[dict, dict]:
+    """Суммы ВОР и СО по целым номерам пунктов: {(шифр, изм): {n: (сумма, единица)}}."""
+    def collect(items: list[tuple[tuple, int, str, float | None]]) -> dict:
+        sums: dict[tuple, dict[int, list]] = {}
+        for doc, number, unit, value in items:
+            slot = sums.setdefault(doc, {}).setdefault(number, [0.0, set(), False])
+            if value is None:
+                slot[2] = True
+            else:
+                slot[0] += value
+            slot[1].add(unit)
+        return {doc: {n: (slot[0], next(iter(slot[1])))
+                      for n, slot in points.items() if not slot[2] and len(slot[1]) == 1}
+                for doc, points in sums.items()}
+
+    vor_items: list[tuple[tuple, int, str, float | None]] = []
+    seen: set[tuple] = set()
+    for pair in pairs:
+        number = _text_from(pair.get("NППСО"))
+        tag = (_text(pair.get("ИдСтроки")), number)
+        if not number.isdigit() or tag in seen:
+            continue
+        seen.add(tag)
+        vor_items.append((_row_key(pair, ("ШифрПроекта", "НомИзмПроекта")), int(number),
+                          _text(pair.get("ЕдИзм")).strip().casefold(), _amount(pair.get("КолВо"))))
+    so_items: list[tuple[tuple, int, str, float | None]] = []
+    seen_so: set[tuple] = set()
+    for row in so_rows:
+        number = _text_from(row.get("NПП"))
+        if not number.isdigit() or _so_id(row) in seen_so:
+            continue
+        seen_so.add(_so_id(row))
+        so_items.append((_row_key(row, ("ШифрПроекта", "НомИзмПроекта")), int(number),
+                         _text(row.get("ЕдИзм")).strip().casefold(), _amount(row.get("КолВо"))))
+    return collect(vor_items), collect(so_items)
+
+
+def _find_shifts(vor: dict[int, tuple[float, str]], so: dict[int, tuple[float, str]]) -> tuple[int, list[int]] | None:
+    """Сдвиг d и пункты n, у которых ВОР(n) = СО(n+d) (а ВОР(n) ≠ СО(n)); `None`, если сдвига нет."""
+    def same(a: tuple[float, str], b: tuple[float, str]) -> bool:
+        return a[1] == b[1] and abs(a[0] - b[0]) < 1e-6
+
+    mismatched = [n for n, value in vor.items() if n not in so or not same(value, so[n])]
+    best: tuple[int, list[int]] | None = None
+    for d in [step for size in range(1, SHIFT_MAX + 1) for step in (size, -size)]:
+        hits = sorted(n for n in mismatched if vor[n][0] > 0 and n + d in so and same(vor[n], so[n + d]))
+        if len(hits) < SHIFT_MIN_POINTS:
+            continue
+        inside = [n for n in mismatched if hits[0] <= n <= hits[-1]]  # расхождения в зоне сдвига
+        if len(hits) >= SHIFT_SHARE * len(inside) and (best is None or len(hits) > len(best[1])):
+            best = (d, hits)
+    if best is None:
+        return None
+    # Сдвиг мог начаться раньше: пункт, совпавший и без сдвига (например, 1 шт. = 1 шт.), тоже
+    # совпадает со сдвигом — продлеваем диапазон назад, пока ВОР(n) = СО(n+d).
+    step, hits = best
+    first = hits[0] - 1
+    while first in vor and vor[first][0] > 0 and first + step in so and same(vor[first], so[first + step]):
+        hits.insert(0, first)
+        first -= 1
+    return step, hits
+
+
+def _group_shifts(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
+                  so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Замечания «проверить вручную» и «ссылка сдвинута» одного группового сдвига — одна запись.
+
+    Условие: у не менее пяти пунктов (и не менее половины пунктов с расхождением объёмов) сумма
+    ВОР по пункту n равна сумме СО по пункту n+d (d от -3 до +3, единицы равны). Пояснение
+    называет сдвиг и пример. Связи и суммы не меняются, остальные записи не затрагиваются.
+    """
+    vor_sums, so_sums = _shift_sums(pairs, so_rows)
+    out = list(records)
+    for doc, vor in vor_sums.items():
+        found = _find_shifts(vor, so_sums.get(doc, {}))
+        if not found:
+            continue
+        step, hits = found
+        targets = {n + step for n in hits}
+        absorbed: list[int] = []
+        for index, record in enumerate(out):
+            if _row_key(record, ("ШифрПроекта", "НомИзмПроекта")) != doc:
+                continue
+            problem = record.get("ТипПроблемы")
+            if problem == "проверить вручную":
+                number = _text_from(record.get("NПП"))
+                if number.isdigit() and int(number) in hits:
+                    absorbed.append(index)
+            elif problem == "ссылка, вероятно, сдвинута":
+                tail = _text(record.get("КлючСО")).rsplit("|", 1)[-1]
+                if tail.isdigit() and int(tail) in targets:
+                    absorbed.append(index)
+        if not absorbed:
+            continue
+        counts: dict[str, int] = {}
+        for index in absorbed:
+            problem = _text(out[index].get("ТипПроблемы"))
+            counts[problem] = counts.get(problem, 0) + 1
+        so_doc = so_sums.get(doc, {})
+        example = next((n for n in hits if n not in so_doc or so_doc[n] != vor[n]), hits[0])
+        value, unit = vor[example]
+        first = out[absorbed[0]]
+        merged = {
+            "ТипПроблемы": SHIFT_TYPE, "ШифрПроекта": first.get("ШифрПроекта"),
+            "НомИзмПроекта": first.get("НомИзмПроекта"), "ДатаИзм": first.get("ДатаИзм"),
+            "NПП": f"{hits[0]}–{hits[-1]}", "СтрокВОР": len(hits), "СтрокСО": len(hits),
+            "НаименованиеВОР": f"Пункты СО {hits[0]}–{hits[-1]}",
+            "Пояснение": (
+                f"Ссылки ВОР на пункты СО {hits[0]}–{hits[-1]} сдвинуты на {-step:+d}: у {len(hits)} пунктов "
+                f"объём строк ВОР, ссылающихся на пункт n, равен объёму СО по пункту n{step:+d} (например, "
+                f"ссылки на п. {example} дают {_number_text(value)} {unit}".rstrip() + f", столько же в СО п. "
+                f"{example + step}). Верная ссылка — на {abs(step)} {'больше' if step > 0 else 'меньше'}. Возможная причина: в СО "
+                "вставлен или удалён пункт, а ссылки в ВОР остались прежними, или ВОР составлен по другой "
+                "редакции СО. Проверьте и исправьте ссылки в ВОР либо сверьте СО с актуальной редакцией. "
+                "Связи и суммы не менялись. Сведено замечаний: "
+                + ", ".join(f"{problem} — {count}" for problem, count in counts.items()) + "."),
+        }
+        keep = set(absorbed)
+        position = absorbed[0]
+        out = [merged if index == position else record
+               for index, record in enumerate(out) if index == position or index not in keep]
     return out
 
 
@@ -907,6 +1042,7 @@ CONCLUSION_ADVICE = {
     "ссылка, вероятно, сдвинута": "сверить ссылки с подсказкой в пояснении",
     "проверить вручную": "сверить объёмы ВОР и СО по пункту (числа в пояснении)",
     "числа не совпали": "сверить числа в наименованиях пары",
+    "групповой сдвиг ссылок": "исправить ссылки ВОР группой или сверить СО с актуальной редакцией",
 }
 CONCLUSION_LABEL = {IMPORTANCE_FIX: "Исправить", IMPORTANCE_CHECK: "Проверить", IMPORTANCE_INFO: "Справочно"}
 CONCLUSION_NUMBERS = 6  # сколько номеров назвать у типа

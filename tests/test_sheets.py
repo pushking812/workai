@@ -196,6 +196,51 @@ def test_errors_shifted_reference_hint():
     assert "ссылается на пункт СО 14.12" in row["Пояснение"]
 
 
+def _no_ref_explanation(v, s):
+    header, rows = sheets.errors(v, s)
+    found = [row_of(header, row) for row in rows
+             if row_of(header, row)["ТипПроблемы"] == "нет ссылки на СО"]
+    assert len(found) == 1
+    return found[0]["Пояснение"]
+
+
+def test_errors_no_reference_hint_by_mark_and_section():
+    """«Нет ссылки на СО»: в пояснении — пункт СО с той же маркой и сечением; связь не строится."""
+    v = [vor("a", "5.1", "Монтаж кабеля ПвБПнг(А)-HF-3х70/35")]
+    s = [so("2", "Кабель силовой экранированный ПвБПнг(А)-HF-3х70/35", key="K2", ed="м"),
+         so("3", "Кабель силовой экранированный ПвБПнг(А)-HF-3х120/35", key="K3", ed="м")]
+    text = _no_ref_explanation(v, s)
+    assert text.startswith("NППРДСО пуст или ссылка не распознана.")
+    assert "Возможная пара в СО по марке и сечению: п. 2 «Кабель силовой экранированный ПвБПнг(А)-HF-3х70/35»." in text
+    assert "п. 3" not in text
+    header, rows = sheets.crossing(v, s)
+    assert rows == []  # связи нет: подсказка суммы и связь не трогает
+
+
+def test_errors_no_reference_hint_needs_mark_and_ignores_other_projects():
+    """Без марки в ВОР подсказки нет; СО другого шифра не подходит; сечение, если есть с обеих сторон, обязано совпасть."""
+    s = [so("2", "Кабель силовой экранированный ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
+    assert _no_ref_explanation([vor("a", "5.1", "Разработка грунта")], s) == \
+        "NППРДСО пуст или ссылка не распознана."
+    other = dict(s[0], ШифрПроекта="Другой")
+    assert "Возможная пара" not in _no_ref_explanation(
+        [vor("a", "5.1", "Монтаж кабеля ПвБПнг(А)-HF-3х70/35")], [other])
+    assert "Возможная пара" not in _no_ref_explanation(
+        [vor("a", "5.1", "Монтаж кабеля ПвБПнг(А)-HF-3х120/35")], s)
+    # русское слово с дефисом — не марка
+    assert "Возможная пара" not in _no_ref_explanation(
+        [vor("a", "5.1", "Демонтаж устройств «пассажир-кассир»")],
+        [so("7", "Аппаратура «Пассажир-кассир» в составе", key="K7")])
+
+
+def test_errors_no_reference_hint_lists_few_candidates():
+    """Много пунктов СО с одной маркой: в подсказке первые три и «и ещё N»."""
+    v = [vor("a", "5.1", "Прокладка кабеля КПСнг(А)-FRLS")]
+    s = [so(str(i), "Кабель контрольный экранированный КПСнг(А)-FRLS", key=f"K{i}", row=i) for i in range(1, 6)]
+    text = _no_ref_explanation(v, s)
+    assert "п. 1 «" in text and "п. 3 «" in text and "п. 4" not in text and "и ещё 2." in text
+
+
 def test_empty_documents_give_headers_only():
     """Пустой комплект: шапки листов есть, строк нет (как `Заготовка` в запросе)."""
     for builder, columns in ((sheets.crossing, sheets.CROSSING_COLUMNS),

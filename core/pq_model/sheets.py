@@ -169,7 +169,7 @@ def errors(vor_rows: list[dict[str, Any]],
     records.extend(_duplicate_vor(vor_rows))
     records.extend(_disputed(disputed))
     records.extend(_many_vor(disputed))
-    records.extend(_no_so(only_in_vor_records(vor_rows, so_rows, links, names)))
+    records.extend(_no_so(only_in_vor_records(vor_rows, so_rows, links, names), so_rows, names))
     records.extend(_without_date(numbered, vor_rows))
     records.extend(_by_name(names))
     records.extend(_shifted(pairs, so_rows))
@@ -275,20 +275,47 @@ def _many_vor(pairs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return records
 
 
-def _no_so(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Блок 4: строки из `Только_в_ВОР` с пояснением по причине."""
+def _no_so(records: list[dict[str, Any]], so_rows: list[dict[str, Any]] | None = None,
+           name_records: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Блок 4: строки из `Только_в_ВОР` с пояснением по причине.
+
+    У строки «нет ссылки на СО» в пояснении — подсказка о возможной паре в СО по марке и
+    сечению (`name_link.mark_hints`); строки, которые уже связаны по наименованию, без неё.
+    Это только текст: связи и суммы не меняются (правило есть только в Python, в `.pq` его нет).
+    """
+    named = {_text(record.get("ИдСтроки")) for record in name_records or []}
+    hints = name_link.mark_hints(
+        [record for record in records
+         if record.get("Причина") == "нет ссылки на СО" and _text(record.get("ИдСтроки")) not in named],
+        so_rows or [])
     out: list[dict[str, Any]] = []
     for record in records:
         reason = record.get("Причина")
+        explanation = ("NППРДСО пуст или ссылка не распознана." if reason == "нет ссылки на СО"
+                       else "Пункта нет в СО (другая версия СО или опечатка).")
+        found = hints.get(record.get("ИдСтроки")) if reason == "нет ссылки на СО" else None
+        if found:
+            explanation += " " + _mark_hint_text(found)
         out.append({
             "ТипПроблемы": reason, "ШифрПроекта": record.get("ШифрПроекта"),
             "НомИзмПроекта": record.get("НомИзмПроекта"), "ДатаИзм": record.get("ДатаИзм"),
             "NПП": record.get("NППСО"), "НаименованиеВОР": _text_from(record.get("НаименованиеРабот")),
-            "КлючСО": record.get("КлючСО"),
-            "Пояснение": ("NППРДСО пуст или ссылка не распознана." if reason == "нет ссылки на СО"
-                          else "Пункта нет в СО (другая версия СО или опечатка)."),
+            "КлючСО": record.get("КлючСО"), "Пояснение": explanation,
         })
     return out
+
+
+# Сколько пунктов СО называть в подсказке «возможная пара в СО».
+MARK_HINT_LIMIT = 3
+
+
+def _mark_hint_text(found: list[tuple[str, str]]) -> str:
+    """Текст подсказки: пункты СО с общей маркой (и сечением), не больше `MARK_HINT_LIMIT`."""
+    shown = "; ".join(f"п. {number or '—'} «{name[:80]}»" for number, name in found[:MARK_HINT_LIMIT])
+    more = len(found) - MARK_HINT_LIMIT
+    tail = f" и ещё {more}" if more > 0 else ""
+    return (f"Возможная пара в СО по марке и сечению: {shown}{tail}. Это подсказка, проверьте: "
+            "связь и суммы не менялись, ссылку при необходимости укажите в ВОР.")
 
 
 def _without_date(numbered: list[dict[str, Any]],

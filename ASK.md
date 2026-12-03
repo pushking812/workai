@@ -24,7 +24,8 @@
 - **БД v12:** `kits` (`UNIQUE(code, revision, folder)`, `kit_date` — мода дат штампов), `document_tables`, `document_rows`, `reports`, `report_sources`, `links`, `resolutions`, `files.kit_id`; статусы `SAVED/PROCESSED/PROCESSING/ERROR/HIDDEN`; «Сохранить» → `documents_import.store_document`; `▦` — `core/document_report.py`; схему меняем пересборкой БД.
 - **Окно:** шифр → `Изм.N` → `Комплект от <дата>` → `Документы` + `Отчеты`; «Сформировать отчеты» — сохранение → книги → БД → `PROCESSED` (готовые пропускаются); force: `build_reports(force=True)` + автоочистка либо `process_selected(force=True)`.
 - **Комплект = папка:** ключ — шифр + номер изменения из пути + папка; дата комплекта — мода дат изменения документов папки (при равенстве — поздняя); `documents_store.refresh_kit_date(s)`.
-- **Готовность:** `template_version = "python"`, `algorithm_version` из `versions.ALGORITHM_VERSIONS` (ВОР/СО `3`, КЖ `8`, `ВОР+СО` `3`, `КЖ+СО` `8`); `drop_stale_reports` (`chk-drop-stale`); тесты пишут книги в tmp.
+- **Готовность:** `template_version = "python"`, `algorithm_version` из `versions.ALGORITHM_VERSIONS` (ВОР/СО `3`, КЖ `8`, `ВОР+СО` `4`, `КЖ+СО` `8`); `drop_stale_reports` (`chk-drop-stale`); тесты пишут книги в tmp.
+- **Подсказка пары по марке (03.12, `ВОР+СО` в. 4):** на `Ошибки` у «нет ссылки на СО» в `Пояснение` — «Возможная пара в СО по марке и сечению: п. N …» (`name_link.mark_hints`, `sheets._no_so`); связи и суммы не меняются; правило только в Python, в `.pq` его нет.
 - **Ссылки ВОР:** `core/pq_model/references.py` — спецификация по «.СО» и короткой «.С» (`spec_position`), зеркало `.pq`; меняются `NППРДСО`/`ЛистыРД`, данные не пересохраняются.
 - **Прочее:** `header_roles`/`column_rules`; «Типы документов…» → `core/type_probe.py`.
 

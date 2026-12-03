@@ -118,6 +118,65 @@ def _record(status, vor_row, so_row, count, numbers):
             "СтрокСО": count, "Номера": numbers}
 
 
+_X = "[xх×]"
+_SECTION = re.compile(r"\d+(?:[.,]\d+)?(?:\s*" + _X + r"\s*\d+(?:[.,]\d+)?)+(?:/\d+)?", re.I)
+_MARK_TOKEN = re.compile(r"[A-Za-zА-Яа-я][A-Za-zА-Яа-я0-9()\-]*")
+# Русское слово с дефисом («пассажир-кассир») — не марка: нужна цифра, латинская буква или «(».
+_MARK_SIGN = re.compile(r"[0-9A-Za-z(]")
+
+
+def marks(text):
+    """Марки в наименовании: слова от 5 знаков с «-» или «(» (ПвБПнг(А)-HF-3х70, МКШнг(А)-HF), нижний регистр, без ГОСТ."""
+    out = set()
+    for tok in _MARK_TOKEN.findall(_t(text)):
+        tok = tok.lower().strip("-")
+        if (len(tok) >= 5 and ("-" in tok or "(" in tok) and not tok.startswith("гост")
+                and _MARK_SIGN.search(tok)):
+            out.add(tok)
+    return out
+
+
+def sections(text):
+    """Сечения («3х70/35», «5x0,75», «2x2x0.52») в единой записи: нижний регистр, латинская x, точка."""
+    out = set()
+    for sec in _SECTION.findall(_t(text)):
+        sec = re.sub(r"\s", "", sec.lower()).replace(",", ".").replace("х", "x").replace("×", "x")
+        out.add(sec)
+    return out
+
+
+def mark_hints(vor_rows, so_rows):
+    """Подсказки «возможная пара в СО» для строк ВОР без ссылки: общая марка и, если сечение есть
+    с обеих сторон, общее сечение; шифр и номер изменения равны.
+
+    vor_rows - строки ВОР (ИдСтроки, ШифрПроекта, НомИзмПроекта, НаименованиеРабот), so_rows - СО_Строки.
+    Возвращает {ИдСтроки: [(NПП, наименование СО)]}: пункты без повторов, в порядке СО. Это только
+    подсказка: связи и суммы она не меняет (ложные пары возможны: марка может стоять в описании другой работы).
+    """
+    so = []
+    for s in so_rows:
+        text = " ".join(x for x in (_t(s.get("НаименованиеИТехХар")), _t(s.get("ТипМаркаОбозначение"))) if x)
+        so.append((s, marks(text), sections(text)))
+    res = {}
+    for v in vor_rows:
+        name = _t(v.get("НаименованиеРабот"))
+        vm, vs = marks(name), sections(name)
+        if not vm:
+            continue
+        found = []
+        for s, sm, ss in so:
+            if v.get("ШифрПроекта") != s.get("ШифрПроекта") or v.get("НомИзмПроекта") != s.get("НомИзмПроекта"):
+                continue
+            if not (vm & sm) or (vs and ss and not (vs & ss)):
+                continue
+            item = (_t(s.get("NПП")), _t(s.get("НаименованиеИТехХар")))
+            if item not in found:
+                found.append(item)
+        if found:
+            res[v.get("ИдСтроки")] = found
+    return res
+
+
 def shift_hints(link_rows, so_rows):
     """Подсказки «ссылка, вероятно, сдвинута» (блок 7 в Ошибки.pq).
 

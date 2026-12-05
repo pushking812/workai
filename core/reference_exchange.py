@@ -93,11 +93,14 @@ def records_from_rooms_xlsx(path: str | Path) -> list[dict[str, Any]]:
 def merge_into_db(connection: sqlite3.Connection, records: list[dict[str, Any]]) -> dict[str, int]:
     rs.ensure_tables(connection)
     stat = {"floors": 0, "rooms": 0, "named": 0, "areas": 0}
-    buildings = {rs._key(r["code"]): r["id"] for r in connection.execute("SELECT id, code FROM ref_buildings")}
+    buildings = {rs._key(r["code"]): r["id"]
+                 for r in connection.execute("SELECT id, code FROM main.ref_buildings")}
     floors = {(r["building_id"], rs._key(r["code"])): r["id"]
-              for r in connection.execute("SELECT id, building_id, code FROM ref_floors")}
+              for r in connection.execute(
+                  "SELECT id, building_id, code FROM main.ref_floors")}
     rooms = {(r["floor_id"], rs._key(r["code"])): r
-             for r in connection.execute("SELECT id, floor_id, code, name, area FROM ref_rooms")}
+             for r in connection.execute(
+                 "SELECT id, floor_id, code, name, area FROM main.ref_rooms")}
     for rec in records:
         bid = buildings.get(rs._key(rec["b"]))
         if bid is None and rec["b"] in BUILDING_ALIASES:
@@ -113,14 +116,17 @@ def merge_into_db(connection: sqlite3.Connection, records: list[dict[str, Any]])
         if old is None:
             new_id = rs.add_room(connection, fid, rec["r"], rec["r_name"], "", rec["area"])
             rooms[(fid, rs._key(rec["r"]))] = connection.execute(
-                "SELECT id, floor_id, code, name, area FROM ref_rooms WHERE id = ?", (new_id,)).fetchone()
+                "SELECT id, floor_id, code, name, area FROM main.ref_rooms WHERE id = ?",
+                (new_id,)).fetchone()
             stat["rooms"] += 1
             continue
         if _blank_name(old["name"]) and rec["r_name"]:
-            connection.execute("UPDATE ref_rooms SET name = ? WHERE id = ?", (rec["r_name"], old["id"]))
+            connection.execute(
+                "UPDATE main.ref_rooms SET name = ? WHERE id = ?", (rec["r_name"], old["id"]))
             stat["named"] += 1
         if old["area"] is None and rs._area(rec["area"]) is not None:
-            connection.execute("UPDATE ref_rooms SET area = ? WHERE id = ?", (rs._area(rec["area"]), old["id"]))
+            connection.execute("UPDATE main.ref_rooms SET area = ? WHERE id = ?",
+                               (rs._area(rec["area"]), old["id"]))
             stat["areas"] += 1
     connection.commit()
     return stat
@@ -226,7 +232,7 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
     skipped: list[str] = []
 
     def building(code: str) -> int:
-        row = connection.execute("SELECT id, code FROM ref_buildings").fetchall()
+        row = connection.execute("SELECT id, code FROM main.ref_buildings").fetchall()
         for r in row:
             if rs._key(r["code"]) == rs._key(code):
                 return r["id"]
@@ -238,16 +244,20 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
         if not code:
             continue
         bid = building(code)
-        cur = connection.execute("SELECT name, full_name FROM ref_buildings WHERE id = ?", (bid,)).fetchone()
+        cur = connection.execute(
+            "SELECT name, full_name FROM main.ref_buildings WHERE id = ?", (bid,)).fetchone()
         name = _s(it["building_name"]) if "building_name" in it else cur["name"]
         full = _s(it["Полное название"]) if "Полное название" in it else cur["full_name"]
         if (name, full) != (cur["name"], cur["full_name"]):
-            connection.execute("UPDATE ref_buildings SET name = ?, full_name = ? WHERE id = ?", (name, full, bid))
+            connection.execute(
+                "UPDATE main.ref_buildings SET name = ?, full_name = ? WHERE id = ?",
+                (name, full, bid))
             updated["buildings"] += 1
 
     def floor(bcode: str, fcode: str) -> int:
         bid = building(bcode)
-        for r in connection.execute("SELECT id, code FROM ref_floors WHERE building_id = ?", (bid,)):
+        for r in connection.execute(
+                "SELECT id, code FROM main.ref_floors WHERE building_id = ?", (bid,)):
             if rs._key(r["code"]) == rs._key(fcode):
                 return r["id"]
         added["floors"] += 1
@@ -258,7 +268,8 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
         if not b or not f:
             continue
         fid = floor(b, f)
-        cur = connection.execute("SELECT name, ground, note FROM ref_floors WHERE id = ?", (fid,)).fetchone()
+        cur = connection.execute(
+            "SELECT name, ground, note FROM main.ref_floors WHERE id = ?", (fid,)).fetchone()
         name = _s(it["floor_name"]) if "floor_name" in it else cur["name"]
         raw = _s(it.get("Наземный/подземный"))
         ground = _ground_in(raw) if "Наземный/подземный" in it else cur["ground"]
@@ -266,8 +277,9 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
         if ground is None:  # непонятный текст: признак не меняем, текст уходит в примечание
             ground, note = cur["ground"], note or raw
         if (name, ground, note) != (cur["name"], cur["ground"], cur["note"]):
-            connection.execute("UPDATE ref_floors SET name = ?, ground = ?, note = ? WHERE id = ?",
-                               (name, ground, note, fid))
+            connection.execute(
+                "UPDATE main.ref_floors SET name = ?, ground = ?, note = ? WHERE id = ?",
+                (name, ground, note, fid))
             updated["floors"] += 1
 
     for it in r_rows:
@@ -276,7 +288,8 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
             continue
         fid = floor(b, f)
         row = None
-        for x in connection.execute("SELECT * FROM ref_rooms WHERE floor_id = ?", (fid,)):
+        for x in connection.execute(
+                "SELECT * FROM main.ref_rooms WHERE floor_id = ?", (fid,)):
             if rs._key(x["code"]) == rs._key(r):
                 row = x
                 break
@@ -292,8 +305,9 @@ def import_xlsx(connection: sqlite3.Connection, path: str | Path) -> dict[str, A
             ground = row["ground"]
         new_area = area if "Площадь_м2" in it else row["area"]
         if (name, ground, new_area) != (row["name"], row["ground"], row["area"]):
-            connection.execute("UPDATE ref_rooms SET name = ?, ground = ?, area = ? WHERE id = ?",
-                               (name, ground, new_area, row["id"]))
+            connection.execute(
+                "UPDATE main.ref_rooms SET name = ?, ground = ?, area = ? WHERE id = ?",
+                (name, ground, new_area, row["id"]))
             updated["rooms"] += 1
     connection.commit()
     return {"added": added, "updated": updated, "skipped": skipped}

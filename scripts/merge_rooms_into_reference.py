@@ -35,7 +35,7 @@ def main() -> int:
             shutil.copy2(args.reference, backup)
         print("spravochniki.xlsx:", ex.merge_into_spravochniki(args.reference, records))
     if not args.no_db:
-        connection = database.init_db()
+        connection = database.init_ref()
         try:
             print("БД:", ex.merge_into_db(connection, records))
         finally:

@@ -716,6 +716,9 @@ class Controller:
                     "message": f"состав книги «{doc_type}» задаёт модель отчёта, правило недоступно"}
         removed = 0
         connection = database.init_db(self.db_path)
+        if database.is_reference_db(connection):
+            connection.close()
+            return {"status": "error", "message": "Это БД справочника: правила документов недоступны"}
         try:
             previous = column_rules.set_rule(connection, doc_type, role, action)
             if previous != action:
@@ -729,7 +732,7 @@ class Controller:
         return result
 
     def get_reference(self) -> dict[str, Any]:
-        connection = database.init_db(self.db_path)
+        connection = database.init_ref(self.db_path)
         try:
             return {"status": "ok", **reference_store.list_reference(connection)}
         finally:
@@ -752,7 +755,7 @@ class Controller:
         }
         if op not in operations:
             return {"status": "error", "message": f"Неизвестная операция: {op}"}
-        connection = database.init_db(self.db_path)
+        connection = database.init_ref(self.db_path)
         try:
             operations[op](connection)
         except reference_store.ReferenceError_ as exc:
@@ -767,7 +770,7 @@ class Controller:
             return {"status": "cancelled"}
         if not str(path).lower().endswith(".xlsx"):
             path = f"{path}.xlsx"
-        connection = database.init_db(self.db_path)
+        connection = database.init_ref(self.db_path)
         try:
             counts = reference_exchange.export_xlsx(connection, path)
         except OSError as exc:
@@ -780,7 +783,7 @@ class Controller:
         """Загрузка справочника из xlsx: добавляет и обновляет, ничего не удаляет."""
         if not path:
             return {"status": "cancelled"}
-        connection = database.init_db(self.db_path)
+        connection = database.init_ref(self.db_path)
         try:
             result = reference_exchange.import_xlsx(connection, path)
         except reference_store.ReferenceError_ as exc:
@@ -848,6 +851,10 @@ class Controller:
         if self.search.get_status().get("running") or self.tasks.is_running():
             return {"status": "busy", "message": "Дождитесь окончания поиска и обработки"}
         connection = database.init_db(self.db_path)
+        if database.is_reference_db(connection):
+            connection.close()
+            return {"status": "error",
+                    "message": "Это БД справочника: очистка документов недоступна"}
         try:
             # Схема v9: данные документа и отчёты лежат в отдельных таблицах.
             for table in ("document_rows", "document_tables", "report_sources", "reports",

@@ -14,6 +14,15 @@ from typing import Any, Iterable
 
 # Путь от корня проекта, а не от папки запуска: иначе из другой папки открывается чужая (пустая) БД.
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", "app.db")
+# Справочник и правила разбора живут отдельно от документов: пересборка app.db
+# (схему меняем пересборкой) их не стирает. Путь можно переопределить переменной
+# окружения, иначе файл лежит рядом с app.db.
+REFERENCE_DB_NAME = "reference.db"
+REFERENCE_DB_PATH = os.path.join(os.path.dirname(DB_PATH), REFERENCE_DB_NAME)
+# Метка типа файла (PRAGMA application_id): app.db — документы, reference.db — справочник.
+# По ней `reference_store.ensure_tables` отказывается создавать ref_* в документной БД.
+APP_APPLICATION_ID = 0x574B4149        # "WKAI"
+REFERENCE_APPLICATION_ID = 0x574B5246  # "WKRF"
 SCHEMA_VERSION = 12
 # Версия, где комплект — папка: ключ (шифр, изм., папка), дата комплекта — производное поле.
 SCHEMA_V11_VERSION = 11
@@ -358,6 +367,67 @@ def get_connection(db_path: str | None = None) -> sqlite3.Connection:
         os.makedirs(parent, exist_ok=True)
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
+    # Фоновые задачи пишут app.db, окно справочника читает её через ATTACH:
+    # без ожидания блокировка сразу превращалась бы в ошибку.
+    connection.execute("PRAGMA busy_timeout = 5000")
+    return connection
+
+
+def reference_db_path(db_path: str | None = None) -> str:
+    """Путь к файлу справочника: env `WORKAI_REFERENCE_DB` или рядом с app.db.
+
+    Рядом с переданной БД, а не рядом с корнем проекта: тесты и стенды с
+    временной БД получают свой временный справочник.
+    """
+    override = os.environ.get("WORKAI_REFERENCE_DB")
+    if override:
+        return os.path.abspath(override)
+    path = os.path.abspath(db_path or DB_PATH)
+    return os.path.join(os.path.dirname(path), REFERENCE_DB_NAME)
+
+
+def application_id(connection: sqlite3.Connection) -> int:
+    """Тип файла SQLite (`PRAGMA application_id`): 0 — метка ещё не поставлена."""
+    return int(connection.execute("PRAGMA application_id").fetchone()[0])
+
+
+def _mark_application(connection: sqlite3.Connection, value: int) -> None:
+    """Ставит метку типа файла, не перезаписывая уже выставленную."""
+    if application_id(connection) == 0:
+        connection.execute(f"PRAGMA application_id = {int(value)}")
+
+
+def is_reference_db(connection: sqlite3.Connection) -> bool:
+    return application_id(connection) == REFERENCE_APPLICATION_ID
+
+
+def init_ref(db_path: str | None = None, seed: bool = True,
+             ref_path: str | None = None) -> sqlite3.Connection:
+    """Соединение со справочником (`data/reference.db`), app.db — схема `app`.
+
+    main — файл справочника, поэтому DDL/DML `ref_*` идут в него; app.db
+    подключается через ATTACH только если файл существует. Ошибка ATTACH не
+    скрывается: иначе проверки использования молча вернули бы «не используется».
+    `ref_path` — явный путь к справочнику (миграция, тесты).
+    """
+    from core import reference_store
+
+    path = os.path.abspath(ref_path) if ref_path else reference_db_path(db_path)
+    connection = get_connection(path)
+    _mark_application(connection, REFERENCE_APPLICATION_ID)
+    app_path = os.path.abspath(db_path or DB_PATH)
+    if os.path.isfile(app_path):
+        connection.execute("ATTACH DATABASE ? AS app", (app_path,))
+        attached = {row[1] for row in connection.execute("PRAGMA database_list")}
+        if "app" not in attached:
+            connection.close()
+            raise RuntimeError(f"Не удалось подключить БД документов: {app_path}")
+        connection.execute("SELECT COUNT(*) FROM app.sqlite_master").fetchone()
+    try:
+        reference_store.ensure_tables(connection, seed=seed)
+    except Exception:
+        connection.close()
+        raise
     return connection
 
 
@@ -368,6 +438,7 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     (`core.header_dictionary`), базовый набор — константы этого модуля.
     """
     connection = get_connection(db_path)
+    _mark_application(connection, APP_APPLICATION_ID)
     connection.execute(CREATE_FILES_TABLE)
     connection.execute(CREATE_SCHEMAS_TABLE)
     for statement in CREATE_V9_TABLES:

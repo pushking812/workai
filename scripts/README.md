@@ -175,6 +175,14 @@
 
 Печатает строку на книгу и замечания под ней, в конце — «Проверено книг: N, с замечаниями: M». Код возврата 1 — есть замечания.
 
+### move_reference_db.py
+Перенос справочника помещений `ref_*` из `data/app.db` в `data/reference.db` (05.12), чтобы пересборка app.db его не стирала. Перед запуском закройте приложение.
+
+    python scripts/move_reference_db.py --dry-run   # что будет перенесено
+    python scripts/move_reference_db.py             # бэкап + перенос + DROP app.ref_*
+
+Делает бэкап app.db (`VACUUM INTO`, `data/backup/app_before_reference_split_<дата>.db`), копирует `ref_buildings`/`ref_floors`/`ref_rooms`/`ref_meta` с `id` и `uid`, сверяет содержимое дайджестом и удаляет `ref_*` из app.db одной транзакцией. Повторный запуск безопасен (если в app.db нет `ref_*` — ничего не делает).
+
 ## Диагностика (только чтение)
 
 Отчёты по умолчанию лежат в `data/exports/probes/` (`dump_table_head.py` — в `data/exports/dumps/`).

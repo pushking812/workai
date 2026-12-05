@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from core import database
 from core import reference as reference_file
 
 SEED_PATH = Path(__file__).resolve().parent.parent / "spravochniki.xlsx"
@@ -25,22 +26,22 @@ GROUND_VALUES = ("", "наземный", "подземный")
 UID_PREFIX = {"ref_buildings": "BLD", "ref_floors": "FLR", "ref_rooms": "ROM"}
 
 _TABLES = (
-    "CREATE TABLE IF NOT EXISTS ref_buildings ("
+    "CREATE TABLE IF NOT EXISTS main.ref_buildings ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE,"
     "name TEXT NOT NULL DEFAULT '', full_name TEXT NOT NULL DEFAULT '')",
-    "CREATE TABLE IF NOT EXISTS ref_floors ("
+    "CREATE TABLE IF NOT EXISTS main.ref_floors ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "building_id INTEGER NOT NULL REFERENCES ref_buildings(id),"
     "code TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',"
     "ground TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',"
     "UNIQUE (building_id, code))",
-    "CREATE TABLE IF NOT EXISTS ref_rooms ("
+    "CREATE TABLE IF NOT EXISTS main.ref_rooms ("
     "id INTEGER PRIMARY KEY AUTOINCREMENT,"
     "floor_id INTEGER NOT NULL REFERENCES ref_floors(id),"
     "code TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',"
     "ground TEXT NOT NULL DEFAULT '', area REAL,"
     "UNIQUE (floor_id, code))",
-    "CREATE TABLE IF NOT EXISTS ref_meta (key TEXT PRIMARY KEY, value TEXT)",
+    "CREATE TABLE IF NOT EXISTS main.ref_meta (key TEXT PRIMARY KEY, value TEXT)",
 )
 
 
@@ -79,24 +80,32 @@ def _key(code: str) -> str:
 
 
 def ensure_tables(connection: sqlite3.Connection, seed: bool = True) -> None:
+    if database.application_id(connection) == database.APP_APPLICATION_ID:
+        raise ReferenceError_(
+            "Это БД документов (app.db): справочник живёт в отдельном файле "
+            "data/reference.db. Откройте его через database.init_ref().")
     for statement in _TABLES:
         connection.execute(statement)
-    columns = {row[1] for row in connection.execute("PRAGMA table_info(ref_rooms)")}
+    columns = {row[1] for row in connection.execute("PRAGMA main.table_info(ref_rooms)")}
     if "area" not in columns:  # таблица создана до появления площади
-        connection.execute("ALTER TABLE ref_rooms ADD COLUMN area REAL")
+        connection.execute("ALTER TABLE main.ref_rooms ADD COLUMN area REAL")
     for table, prefix in UID_PREFIX.items():
-        cols = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        cols = {row[1] for row in connection.execute(f"PRAGMA main.table_info({table})")}
         if "uid" not in cols:  # таблица создана до появления идентификатора
-            connection.execute(f"ALTER TABLE {table} ADD COLUMN uid TEXT")
+            connection.execute(f"ALTER TABLE main.{table} ADD COLUMN uid TEXT")
         connection.execute(
-            f"UPDATE {table} SET uid = '{prefix}-' || printf('%06d', id) WHERE uid IS NULL OR uid = ''")
-        connection.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS ix_{table}_uid ON {table}(uid)")
+            f"UPDATE main.{table} SET uid = '{prefix}-' || printf('%06d', id)"
+            " WHERE uid IS NULL OR uid = ''")
         connection.execute(
-            f"CREATE TRIGGER IF NOT EXISTS tr_{table}_uid AFTER INSERT ON {table} "
+            f"CREATE UNIQUE INDEX IF NOT EXISTS main.ix_{table}_uid ON {table}(uid)")
+        # Тело триггера не может содержать имя таблицы со схемой: он живёт в той
+        # же схеме main, поэтому имена внутри неквалифицированные.
+        connection.execute(
+            f"CREATE TRIGGER IF NOT EXISTS main.tr_{table}_uid AFTER INSERT ON {table} "
             f"WHEN NEW.uid IS NULL OR NEW.uid = '' BEGIN "
             f"UPDATE {table} SET uid = '{prefix}-' || printf('%06d', NEW.id) WHERE id = NEW.id; END")
         connection.execute(  # uid неизменяем
-            f"CREATE TRIGGER IF NOT EXISTS tr_{table}_uid_lock BEFORE UPDATE OF uid ON {table} "
+            f"CREATE TRIGGER IF NOT EXISTS main.tr_{table}_uid_lock BEFORE UPDATE OF uid ON {table} "
             f"WHEN OLD.uid IS NOT NULL AND OLD.uid <> '' AND NEW.uid IS NOT OLD.uid "
             f"BEGIN SELECT RAISE(ABORT, 'uid не изменяется'); END")
     connection.commit()
@@ -104,11 +113,44 @@ def ensure_tables(connection: sqlite3.Connection, seed: bool = True) -> None:
         seed_from_file(connection)
 
 
+def _attached(connection: sqlite3.Connection) -> set[str]:
+    """Схемы соединения: app — подключённая БД документов (если файл есть)."""
+    return {row[1] for row in connection.execute("PRAGMA database_list")}
+
+
+def _usage_table(connection: sqlite3.Connection, table: str) -> str:
+    """Имя таблицы использований: `app.` при подключённой БД документов."""
+    prefix = "app." if "app" in _attached(connection) else ""
+    return prefix + _q(table)
+
+
+def _app_reference_rows(connection: sqlite3.Connection) -> int:
+    """Сколько зданий ещё лежит в app.db (незавершённая миграция)."""
+    if "app" not in _attached(connection):
+        return 0
+    try:
+        return connection.execute("SELECT COUNT(*) FROM app.ref_buildings").fetchone()[0]
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return 0
+        raise
+
+
+def _reference_empty(connection: sqlite3.Connection) -> bool:
+    return all(
+        connection.execute(f"SELECT COUNT(*) FROM main.{table}").fetchone()[0] == 0
+        for table in ("ref_buildings", "ref_floors", "ref_rooms"))
+
+
 def seed_from_file(connection: sqlite3.Connection, path: str | Path | None = None) -> bool:
     """Один раз переносит spravochniki.xlsx в БД. True — перенос выполнен."""
-    done = connection.execute("SELECT 1 FROM ref_meta WHERE key = 'seeded'").fetchone()
+    done = connection.execute("SELECT 1 FROM main.ref_meta WHERE key = 'seeded'").fetchone()
     if done:
         return False
+    if _reference_empty(connection) and _app_reference_rows(connection):
+        raise ReferenceError_(
+            "Справочник ещё лежит в app.db: сначала выполните "
+            "python scripts/move_reference_db.py (перенос в data/reference.db).")
     path = Path(path or SEED_PATH)
     if not path.exists():
         return False
@@ -132,22 +174,27 @@ def seed_from_file(connection: sqlite3.Connection, path: str | Path | None = Non
     ids: dict[str, int] = {}
     for code, item in ref.buildings.items():
         connection.execute(
-            "INSERT OR IGNORE INTO ref_buildings (code, name, full_name) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO main.ref_buildings (code, name, full_name) VALUES (?, ?, ?)",
             (code, item["name"], item["full"]))
-        ids[code] = connection.execute("SELECT id FROM ref_buildings WHERE code = ?", (code,)).fetchone()[0]
+        ids[code] = connection.execute(
+            "SELECT id FROM main.ref_buildings WHERE code = ?", (code,)).fetchone()[0]
     floor_ids: dict[tuple[str, str], int] = {}
     for (b, f), item in ref.floors.items():
         connection.execute(
-            "INSERT OR IGNORE INTO ref_floors (building_id, code, name, ground, note) VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO main.ref_floors (building_id, code, name, ground, note)"
+            " VALUES (?, ?, ?, ?, ?)",
             (ids[b], f, item["name"], reference_file.ground_state(ref, b, f), item["ground_raw"]))
         floor_ids[(b, f)] = connection.execute(
-            "SELECT id FROM ref_floors WHERE building_id = ? AND code = ?", (ids[b], f)).fetchone()[0]
+            "SELECT id FROM main.ref_floors WHERE building_id = ? AND code = ?",
+            (ids[b], f)).fetchone()[0]
     for b, f, r, area in room_rows:
         name = {"NONE": "Не задано"}.get(r)
         connection.execute(
-            "INSERT OR IGNORE INTO ref_rooms (floor_id, code, name, ground, area) VALUES (?, ?, ?, '', ?)",
+            "INSERT OR IGNORE INTO main.ref_rooms (floor_id, code, name, ground, area)"
+            " VALUES (?, ?, ?, '', ?)",
             (floor_ids[(b, f)], r, name or _room_name(path, b, f, r), area))
-    connection.execute("INSERT OR REPLACE INTO ref_meta (key, value) VALUES ('seeded', '1')")
+    connection.execute(
+        "INSERT OR REPLACE INTO main.ref_meta (key, value) VALUES ('seeded', '1')")
     connection.commit()
     return True
 
@@ -185,9 +232,12 @@ def _count_usage(connection: sqlite3.Connection, usage: Usage, b: str, f: str | 
         args.append(r)
     try:
         return connection.execute(
-            f"SELECT COUNT(*) FROM {_q(usage.table)} WHERE " + " AND ".join(where), args).fetchone()[0]
-    except sqlite3.OperationalError:
-        return 0  # таблицы ещё нет — значит, и использований нет
+            f"SELECT COUNT(*) FROM {_usage_table(connection, usage.table)} WHERE "
+            + " AND ".join(where), args).fetchone()[0]
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc):
+            return 0  # таблицы ещё нет — значит, и использований нет
+        raise  # блокировка/readonly не должны выглядеть как «не используется»
 
 
 def _external(connection: sqlite3.Connection, b: str, f: str | None = None, r: str | None = None) -> list[str]:
@@ -208,15 +258,18 @@ def list_reference(connection: sqlite3.Connection) -> dict[str, Any]:
     ensure_tables(connection)
     buildings, floors, rooms = [], [], []
     bcode = {}
-    for row in connection.execute("SELECT id, uid, code, name, full_name FROM ref_buildings ORDER BY id"):
+    for row in connection.execute(
+            "SELECT id, uid, code, name, full_name FROM main.ref_buildings ORDER BY id"):
         bcode[row["id"]] = row["code"]
         buildings.append({"id": row["id"], "uid": row["uid"], "code": row["code"], "name": row["name"],
                           "full": row["full_name"]})
     fcode = {}
     floor_rows = connection.execute(
-        "SELECT id, uid, building_id, code, name, ground, note FROM ref_floors ORDER BY id").fetchall()
+        "SELECT id, uid, building_id, code, name, ground, note FROM main.ref_floors"
+        " ORDER BY id").fetchall()
     room_rows = connection.execute(
-        "SELECT id, uid, floor_id, code, name, ground, area FROM ref_rooms ORDER BY id").fetchall()
+        "SELECT id, uid, floor_id, code, name, ground, area FROM main.ref_rooms"
+        " ORDER BY id").fetchall()
     per_floor: dict[int, int] = {}
     for row in room_rows:
         per_floor[row["floor_id"]] = per_floor.get(row["floor_id"], 0) + 1
@@ -257,7 +310,7 @@ def to_reference(connection: sqlite3.Connection) -> reference_file.Reference:
 # ---------- правка ----------
 
 def _row(connection: sqlite3.Connection, table: str, item_id: Any):
-    row = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (item_id,)).fetchone()
+    row = connection.execute(f"SELECT * FROM main.{table} WHERE id = ?", (item_id,)).fetchone()
     if row is None:
         raise ReferenceError_("Элемент не найден: обновите окно.")
     return row
@@ -308,9 +361,11 @@ def _rename_external(connection: sqlite3.Connection, field: str, old_b: str, old
             args.append(old_r)
         try:
             connection.execute(
-                f"UPDATE {_q(usage.table)} SET {_q(col)} = ? WHERE " + " AND ".join(where), [new, *args])
-        except sqlite3.OperationalError:
-            pass
+                f"UPDATE {_usage_table(connection, usage.table)} SET {_q(col)} = ? WHERE "
+                + " AND ".join(where), [new, *args])
+        except sqlite3.OperationalError as exc:
+            if "no such table" not in str(exc):
+                raise
 
 
 def _refuse_if_used(what: str, children: int, children_name: str, external: list[str]) -> None:
@@ -325,8 +380,9 @@ def _refuse_if_used(what: str, children: int, children_name: str, external: list
 def add_building(connection: sqlite3.Connection, code: Any, name: Any = "", full: Any = "") -> int:
     ensure_tables(connection)
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_buildings", (), code, "Здание")
-    cur = connection.execute("INSERT INTO ref_buildings (code, name, full_name) VALUES (?, ?, ?)",
+    _unique(connection, "SELECT code FROM main.ref_buildings", (), code, "Здание")
+    cur = connection.execute(
+        "INSERT INTO main.ref_buildings (code, name, full_name) VALUES (?, ?, ?)",
                              (code, _clean(name), _clean(full)))
     connection.commit()
     return cur.lastrowid
@@ -340,20 +396,23 @@ def update_building(connection: sqlite3.Connection, item_id: Any, code: Any, nam
     if name is None:
         name = row["name"]
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_buildings WHERE id <> ?", (item_id,), code, "Здание")
+    _unique(connection, "SELECT code FROM main.ref_buildings WHERE id <> ?", (item_id,), code,
+            "Здание")
     if code != row["code"]:
         _rename_external(connection, "building", row["code"], None, None, code)
-    connection.execute("UPDATE ref_buildings SET code = ?, name = ?, full_name = ? WHERE id = ?",
-                       (code, _clean(name), _clean(full), item_id))
+    connection.execute(
+        "UPDATE main.ref_buildings SET code = ?, name = ?, full_name = ? WHERE id = ?",
+        (code, _clean(name), _clean(full), item_id))
     connection.commit()
 
 
 def delete_building(connection: sqlite3.Connection, item_id: Any) -> None:
     ensure_tables(connection)
     row = _row(connection, "ref_buildings", item_id)
-    n = connection.execute("SELECT COUNT(*) FROM ref_floors WHERE building_id = ?", (item_id,)).fetchone()[0]
+    n = connection.execute(
+        "SELECT COUNT(*) FROM main.ref_floors WHERE building_id = ?", (item_id,)).fetchone()[0]
     _refuse_if_used(f"Здание «{row['code']}»", n, "этажей", _external(connection, row["code"]))
-    connection.execute("DELETE FROM ref_buildings WHERE id = ?", (item_id,))
+    connection.execute("DELETE FROM main.ref_buildings WHERE id = ?", (item_id,))
     connection.commit()
 
 
@@ -362,9 +421,10 @@ def add_floor(connection: sqlite3.Connection, building_id: Any, code: Any, name:
     ensure_tables(connection)
     _row(connection, "ref_buildings", building_id)
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_floors WHERE building_id = ?", (building_id,), code, "Этаж")
+    _unique(connection, "SELECT code FROM main.ref_floors WHERE building_id = ?", (building_id,),
+            code, "Этаж")
     cur = connection.execute(
-        "INSERT INTO ref_floors (building_id, code, name, ground) VALUES (?, ?, ?, ?)",
+        "INSERT INTO main.ref_floors (building_id, code, name, ground) VALUES (?, ?, ?, ?)",
         (building_id, code, _clean(name), _check_ground(ground)))
     connection.commit()
     return cur.lastrowid
@@ -375,12 +435,13 @@ def update_floor(connection: sqlite3.Connection, item_id: Any, code: Any, name: 
     ensure_tables(connection)
     row = _row(connection, "ref_floors", item_id)
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_floors WHERE building_id = ? AND id <> ?",
+    _unique(connection, "SELECT code FROM main.ref_floors WHERE building_id = ? AND id <> ?",
             (row["building_id"], item_id), code, "Этаж")
     if code != row["code"]:
-        b = connection.execute("SELECT code FROM ref_buildings WHERE id = ?", (row["building_id"],)).fetchone()[0]
+        b = connection.execute(
+            "SELECT code FROM main.ref_buildings WHERE id = ?", (row["building_id"],)).fetchone()[0]
         _rename_external(connection, "floor", b, row["code"], None, code)
-    connection.execute("UPDATE ref_floors SET code = ?, name = ?, ground = ? WHERE id = ?",
+    connection.execute("UPDATE main.ref_floors SET code = ?, name = ?, ground = ? WHERE id = ?",
                        (code, _clean(name), _check_ground(ground), item_id))
     connection.commit()
 
@@ -388,10 +449,12 @@ def update_floor(connection: sqlite3.Connection, item_id: Any, code: Any, name: 
 def delete_floor(connection: sqlite3.Connection, item_id: Any) -> None:
     ensure_tables(connection)
     row = _row(connection, "ref_floors", item_id)
-    b = connection.execute("SELECT code FROM ref_buildings WHERE id = ?", (row["building_id"],)).fetchone()[0]
-    n = connection.execute("SELECT COUNT(*) FROM ref_rooms WHERE floor_id = ?", (item_id,)).fetchone()[0]
+    b = connection.execute(
+        "SELECT code FROM main.ref_buildings WHERE id = ?", (row["building_id"],)).fetchone()[0]
+    n = connection.execute(
+        "SELECT COUNT(*) FROM main.ref_rooms WHERE floor_id = ?", (item_id,)).fetchone()[0]
     _refuse_if_used(f"Этаж «{row['code']}»", n, "помещений", _external(connection, b, row["code"]))
-    connection.execute("DELETE FROM ref_floors WHERE id = ?", (item_id,))
+    connection.execute("DELETE FROM main.ref_floors WHERE id = ?", (item_id,))
     connection.commit()
 
 
@@ -400,17 +463,20 @@ def add_room(connection: sqlite3.Connection, floor_id: Any, code: Any, name: Any
     ensure_tables(connection)
     _row(connection, "ref_floors", floor_id)
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_rooms WHERE floor_id = ?", (floor_id,), code, "Помещение")
+    _unique(connection, "SELECT code FROM main.ref_rooms WHERE floor_id = ?", (floor_id,), code,
+            "Помещение")
     cur = connection.execute(
-        "INSERT INTO ref_rooms (floor_id, code, name, ground, area) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO main.ref_rooms (floor_id, code, name, ground, area) VALUES (?, ?, ?, ?, ?)",
         (floor_id, code, _clean(name), _check_ground(ground), _area(area)))
     connection.commit()
     return cur.lastrowid
 
 
 def _room_path(connection: sqlite3.Connection, row) -> tuple[str, str]:
-    f = connection.execute("SELECT building_id, code FROM ref_floors WHERE id = ?", (row["floor_id"],)).fetchone()
-    b = connection.execute("SELECT code FROM ref_buildings WHERE id = ?", (f["building_id"],)).fetchone()[0]
+    f = connection.execute(
+        "SELECT building_id, code FROM main.ref_floors WHERE id = ?", (row["floor_id"],)).fetchone()
+    b = connection.execute(
+        "SELECT code FROM main.ref_buildings WHERE id = ?", (f["building_id"],)).fetchone()[0]
     return b, f["code"]
 
 
@@ -419,12 +485,12 @@ def update_room(connection: sqlite3.Connection, item_id: Any, code: Any, name: A
     ensure_tables(connection)
     row = _row(connection, "ref_rooms", item_id)
     code = _need_code(code)
-    _unique(connection, "SELECT code FROM ref_rooms WHERE floor_id = ? AND id <> ?",
+    _unique(connection, "SELECT code FROM main.ref_rooms WHERE floor_id = ? AND id <> ?",
             (row["floor_id"], item_id), code, "Помещение")
     if code != row["code"]:
         b, f = _room_path(connection, row)
         _rename_external(connection, "room", b, f, row["code"], code)
-    connection.execute("UPDATE ref_rooms SET code = ?, name = ?, ground = ? WHERE id = ?",
+    connection.execute("UPDATE main.ref_rooms SET code = ?, name = ?, ground = ? WHERE id = ?",
                        (code, _clean(name), _check_ground(ground), item_id))
     connection.commit()
 
@@ -434,5 +500,5 @@ def delete_room(connection: sqlite3.Connection, item_id: Any) -> None:
     row = _row(connection, "ref_rooms", item_id)
     b, f = _room_path(connection, row)
     _refuse_if_used(f"Помещение «{row['code']}»", 0, "", _external(connection, b, f, row["code"]))
-    connection.execute("DELETE FROM ref_rooms WHERE id = ?", (item_id,))
+    connection.execute("DELETE FROM main.ref_rooms WHERE id = ?", (item_id,))
     connection.commit()

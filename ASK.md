@@ -67,5 +67,6 @@
 - Коммиты: `b9c0942` (память), `1321264` (словарь), `da8cb9f` (статусы `КЖ+СО`); остальное 29.11 — в `git log`. `data/` вне git; `settings.json` перезаписывает окно (`ui.expanded`).
 - 01.12: `0e7e9cd` (ссылки «.С», ремонт стенда PQ, `docs/pq_parity.md`; `.pq` синхронизированы в шаблон ВОР, `TEMPLATE_VERSION` не поднимали — иначе разойдётся эталон `РД/_golden`), `a208f0b` (тесты стенда, `docs/backlog.md`), `77970d0` (`Ошибки` объединённых книг по типу), AI-провайдеры — `core/ai_client.py` (`ask` + `deepseek`, `/chat/completions`, `reasoning_effort`), `core/config.py` (`ai_provider`, `ai_base_url`, `ai_reasoning`, `deepseek_api_key` в машинном слое); помещения зовут `ask_api` (PDF).
 - 03.12: `2f89ddf` (`КЖ+СО` в. 7–8, бэклог), `e18c782` (подсказка пары, `ВОР+СО` в. 4), `d692b1b` (`Сводка`/`Ошибки`, в. 5–9); затем коммит документации (`docs/error_reasons.md`, `docs/backlog.md`, эти заметки).
+- 05.12: `f5a338f` — разделение БД (`data/reference.db`, `database.init_ref`, `scripts/move_reference_db.py`, `tests/test_reference_db.py`), миграция выполнена 12/36/617.
 
 

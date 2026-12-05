@@ -149,3 +149,108 @@ def test_duplicate_suffix_maps_to_plain_code(conn):
     mention, = index.resolve("пом. 350а")
     assert mention.status == route_rooms.FOUND
     assert mention.room.code == "350а"
+
+
+def _add(connection, building, floor, *codes):
+    """Добавляет помещения в существующее здание и этаж дерева `_tree`."""
+    zdc = connection.execute("SELECT id FROM ref_buildings WHERE code = ?",
+                             (building,)).fetchone()[0]
+    floor_id = connection.execute(
+        "SELECT id FROM ref_floors WHERE building_id = ? AND code = ?",
+        (zdc, floor)).fetchone()[0]
+    for code in codes:
+        rs.add_room(connection, floor_id, code, "")
+
+
+def test_word_after_pom_is_not_code(conn):
+    """«пом. коридор» — слово, а не код: упоминаний нет, текст «кода нет»."""
+    _tree(conn)
+    index = route_rooms.RoomIndex.from_connection(conn)
+    endpoint = index.endpoint("пом. коридор по кабельным металлоконструкциям")
+    assert endpoint.mentions == ()
+    assert endpoint.status == route_rooms.NO_CODE
+
+
+def test_word_glue_is_not_code(conn):
+    """«по помещению» цепляет «ещению» — цифр нет, значит кода нет."""
+    _tree(conn)
+    index = route_rooms.RoomIndex.from_connection(conn)
+    endpoint = index.endpoint("по помещению кабельного коллектора")
+    assert endpoint.mentions == ()
+    assert endpoint.status == route_rooms.NO_CODE
+
+
+def test_number_sign_in_code(conn):
+    """«№458в» и «№ 458в» — знак номера снимается, код ищется в справочнике."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "458в")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    for text in ("помещение №458в", "помещение № 458в", "Пом.№ 458в"):
+        mention, = index.resolve(text)
+        assert mention.code == "458в"
+        assert mention.status == route_rooms.FOUND
+
+
+def test_composite_sheet_mark_takes_code(conn):
+    """«1/1-1.16.8» — пометка листа и код: берётся часть, которая есть."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "1.16.8")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    mention, = index.resolve("пом. 1/1-1.16.8 ПКД № 1.2.6")
+    assert mention.code == "1.16.8"
+    assert mention.status == route_rooms.FOUND
+
+
+def test_composite_range_is_two_rooms(conn):
+    """«1.16.4-1.2.1» — диапазон: два помещения, оба найдены."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "1.16.4", "1.2.1")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    endpoint = index.endpoint("пом. 1.16.4-1.2.1 (ось Г) Геркон")
+    assert [(mention.code, mention.status) for mention in endpoint.mentions] == [
+        ("1.16.4", route_rooms.FOUND), ("1.2.1", route_rooms.FOUND)]
+    assert endpoint.status == route_rooms.FOUND
+
+
+def test_composite_without_match_is_missing(conn):
+    """«СТП-24» не превращается в помещение «24»: части с точкой нет — «не найдено»."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "24")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    mention, = index.resolve("пом. СТП-24 по кабельным конструкциям")
+    assert mention.code == "СТП-24"
+    assert mention.status == route_rooms.MISSING
+
+
+def test_letter_suffix_is_ambiguous(conn):
+    """«1.4.2» при «1.4.2а»/«1.4.2б» — «неоднозначно» с кандидатами."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "1.4.2а", "1.4.2б")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    mention, = index.resolve("Пункт досмотра (пом. 1.4.2)")
+    assert mention.code == "1.4.2"
+    assert mention.status == route_rooms.AMBIGUOUS
+    assert mention.room is None
+    assert {room.code for room in mention.candidates} == {"1.4.2а", "1.4.2б"}
+
+
+def test_numeric_suffix_stays_missing(conn):
+    """«5.16.4» не «находит» «5.16.40»/«5.16.41»: остаток из цифр не годится."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "5.16.40", "5.16.41")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    mention, = index.resolve("Пом. 5.16.4, ХМ1")
+    assert mention.status == route_rooms.MISSING
+    assert mention.candidates == ()
+
+
+def test_longer_letter_code_is_ambiguous(conn):
+    """«3.13.10в» при «3.13.10» — кандидат один, но статус «неоднозначно»."""
+    _tree(conn)
+    _add(conn, "ЗДЦ", "Э1", "3.13.10")
+    index = route_rooms.RoomIndex.from_connection(conn)
+    mention, = index.resolve("пом. 3.13.10в")
+    assert mention.code == "3.13.10в"
+    assert mention.status == route_rooms.AMBIGUOUS
+    assert [room.code for room in mention.candidates] == ["3.13.10"]
+

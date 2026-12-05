@@ -12,6 +12,18 @@
 Здание/Этаж/Помещение: исходный текст, код и `uid` уже есть, способ
 (`алгоритм`/`ИИ`/`вручную`) добавит тот, кто будет писать таблицу.
 
+Разбор текста (05.12):
+
+1. знак номера в коде снимается, в том числе через пробел: «помещение № 454а»;
+2. слово после «пом.» кодом не считается — упоминания нет, текст остаётся
+   «кода нет» («пом. коридор», «по помещению» — регулярка цепляет «ещению»);
+3. составной код режется по `- – — /`, берутся только части с точкой, которые
+   есть в справочнике: «1.16.4-1.2.1» — два помещения, «1/1-1.16.8» — код
+   `1.16.8`; «СТП-24» помещением «24» не становится;
+4. код, отличающийся от кода справочника только буквенным остатком, —
+   «неоднозначно» с кандидатами: «1.4.2» при `1.4.2а`/`1.4.2б`, «3.13.10в» при
+   `3.13.10`; остаток из цифр не берётся, иначе «5.16.4» «нашёл» бы `5.16.40`.
+
 Чего модуль намеренно не делает: не снимает у кодов справочника суффикс повтора
 `(#2)`, не отбрасывает ведущие нули и не угадывает здание по словам («ЕДЦМ»).
 Такие случаи попадают в «не найдено»/«неоднозначно» и видны в замере
@@ -34,10 +46,16 @@ NO_CODE = "кода нет"
 STATUSES = (FOUND, AMBIGUOUS, MISSING, NO_CODE)
 
 # «пом.», «пом», «помещ.», «помещение» + код до пробела, запятой, точки с запятой
-# или скобки. Код может начинаться с минуса («пом. -1.16.1»). Граница слова не
-# даёт поймать «помощь» и подобное.
+# или скобки. Код может начинаться с минуса («пом. -1.16.1») и со знака номера
+# («помещение № 454а», «Пом.№ 458в»). Граница слова не даёт поймать «помощь»
+# и подобное.
 _PREFIX = re.compile(
-    r"\bпом(?:ещ(?:ение|ения|ении)?)?\s*\.?\s*(?P<code>[^\s,;()]+)", re.IGNORECASE)
+    r"\bпом(?:ещ(?:ение|ения|ении)?)?\s*\.?\s*(?P<code>№?\s*[^\s,;()]+)",
+    re.IGNORECASE)
+# Знак номера в коде: «№458в» и «№ 458в» — в справочнике номера без него.
+_NUMBER_SIGN = re.compile(r"^№\s*")
+# Разделители составного кода: «1.16.4-1.2.1», «1/1-1.16.8», «1.2.1/1.2.2».
+_COMPOSITE = re.compile(r"[-–—/]")
 # Префикс «пом.» бывает в самих кодах справочника (так записаны помещения ФСТ).
 _CODE_PREFIX = re.compile(
     r"^пом(?:ещ(?:ение|ения|ении)?)?\.?\s*", re.IGNORECASE)
@@ -111,9 +129,14 @@ def key(code: Any) -> str:
 
 
 def _clean_code(value: str) -> str:
-    """Код из текста без хвостовой пунктуации; пусто — код не распознан."""
-    code = value.strip().strip(_CODE_TAIL).strip()
-    return code if any(char.isalnum() for char in code) else ""
+    """Код из текста без знака номера и хвостовой пунктуации.
+
+    Пусто — это не код: после «пом.» бывают обычные слова («пом. коридор»,
+    «по помещению» — кодом цепляется «ещению»), у них нет цифр.
+    """
+    code = _NUMBER_SIGN.sub("", value.strip())
+    code = code.strip().strip(_CODE_TAIL).strip()
+    return code if any(char.isdigit() for char in code) else ""
 
 
 def _status(candidates: tuple[Room, ...]) -> str:
@@ -162,17 +185,76 @@ class RoomIndex:
         """Все помещения справочника с таким кодом (по всем зданиям)."""
         return tuple(self._by_key.get(key(code), ()))
 
+    def parts(self, code: Any) -> tuple[str, ...]:
+        """Части составного кода, которые есть в справочнике.
+
+        «1.16.4-1.2.1» — диапазон помещений, «1/1-1.16.8» — пометка листа и код.
+        Берутся только части с точкой, совпавшие со справочником, поэтому
+        «СТП-24» не превращается в помещение «24». Код с минусом этажа
+        («-1.16.4») не режется: минус там часть самого кода.
+        """
+        text = _clean_code(str(code or ""))
+        if not text or text.startswith("-"):
+            return ()
+        found: list[str] = []
+        for part in _COMPOSITE.split(text):
+            part = _clean_code(part)
+            if part and "." in part and part not in found and self.candidates(part):
+                found.append(part)
+        return tuple(found)
+
+    def _suffix_candidates(self, code: Any) -> tuple[Room, ...]:
+        """Помещения, отличающиеся от кода только буквенным остатком.
+
+        «пом. 1.4.2», когда в справочнике `1.4.2а` и `1.4.2б`, и обратный случай
+        «3.13.10в» при `3.13.10`. Остаток из цифр не берётся: иначе «5.16.4»
+        «нашёл» бы `5.16.40`.
+        """
+        folded = key(code)
+        if not folded or "." not in folded:
+            return ()
+        rooms: list[Room] = []
+        for candidate, items in self._by_key.items():
+            if candidate == folded:
+                continue
+            if candidate.startswith(folded):
+                tail = candidate[len(folded):]
+            elif folded.startswith(candidate):
+                tail = folded[len(candidate):]
+            else:
+                continue
+            if tail and not any(char.isdigit() for char in tail):
+                rooms.extend(items)
+        return tuple(rooms)
+
     def resolve(self, text: Any) -> tuple[Mention, ...]:
-        """Все упоминания «пом. <код>» в тексте с их статусами."""
+        """Все упоминания «пом. <код>» в тексте с их статусами.
+
+        Порядок: точный код → части составного кода → соседи по буквенному
+        остатку («неоднозначно») → «не найдено».
+        """
         raw = "" if text is None else str(text)
         mentions: list[Mention] = []
         for match in _PREFIX.finditer(raw):
             code = _clean_code(match.group("code"))
             if not code:
                 continue
+            span = raw[match.start():match.end()].strip()
             candidates = self.candidates(code)
-            mentions.append(Mention(raw[match.start():match.end()].strip(), code,
-                                    _status(candidates), candidates))
+            if candidates:
+                mentions.append(Mention(span, code, _status(candidates), candidates))
+                continue
+            parts = self.parts(code)
+            if parts:
+                for part in parts:
+                    hit = self.candidates(part)
+                    mentions.append(Mention(span, part, _status(hit), hit))
+                continue
+            near = self._suffix_candidates(code)
+            if near:
+                mentions.append(Mention(span, code, AMBIGUOUS, near))
+                continue
+            mentions.append(Mention(span, code, MISSING, ()))
         return tuple(mentions)
 
     def endpoint(self, text: Any) -> Endpoint:

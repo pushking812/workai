@@ -114,11 +114,11 @@ def test_errors_empty_when_all_resolved(rooms):
     ], index) == []
 
 
-def _kzh_document(connection):
+def _kzh_document(connection, code="КОМПЛЕКТ.КЖ", start="пом. 1.4.5", end="пом. 1.4.6"):
     """Документ КЖ в app.db: строка «пом. 1.4.5 → пом. 1.4.6», длина 10."""
     file_id = database.add_file(
         connection, "h_kzh", "/x/КОМПЛЕКТ/ИЗМ0/kzh.docx", "kzh.docx",
-        {"doc_code": "КОМПЛЕКТ.КЖ", "doc_type": "КЖ", "revision": "0",
+        {"doc_code": code, "doc_type": "КЖ", "revision": "0",
          "revision_date": "2026-05-20", "stamp_status": "OK"})
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
@@ -126,26 +126,26 @@ def _kzh_document(connection):
         "canonical_headers": list(COLUMNS),
         "rows": [{"row_index": 1, "cells": ["1"], "is_empty": False, "canonical": {
             "ОбозначениеКабеляПро": "КЛ-1",
-            "Трасса|Начало": "пом. 1.4.5",
-            "Трасса|Конец": "пом. 1.4.6",
+            "Трасса|Начало": start,
+            "Трасса|Конец": end,
             "КабельПровод|ПоПроекту|Марка": "ВВГнг(А)-LS",
             "КабельПровод|ПоПроекту|ДлинаМ": "10"}}],
     }])
     return file_id
 
 
-def _document(tmp_path):
+def _document(tmp_path, **options):
     """КЖ в временной app.db рядом со справочником (`reference.db`)."""
     connection = database.init_db(str(tmp_path / "t.db"))
     try:
-        return _kzh_document(connection)
+        return _kzh_document(connection, **options)
     finally:
         connection.close()
 
 
-def _build(tmp_path, file_id):
+def _build(tmp_path, file_id, code="КОМПЛЕКТ"):
     """Сборка книг комплекта из одного КЖ: папка `kits`, дата фиксирована."""
-    group = {"kit_id": None, "code": "КОМПЛЕКТ", "revision": 0, "date": "2026-05-20",
+    group = {"kit_id": None, "code": code, "revision": 0, "date": "2026-05-20",
              "by_type": {"КЖ": []}, "ids_by_type": {"КЖ": [file_id]},
              "file_ids": [file_id]}
     return kit_report.build_kit_reports(
@@ -161,7 +161,7 @@ def test_kit_book_kzh_pom(tmp_path, rooms):
     book = books[-1]
     assert book["path"].endswith("КЖ-ПОМ_20260520_120000.xlsx")
     assert (book["rows"], book["summary_rows"], book["errors"]) == (1, 1, 1)
-    assert book["algorithm_version"] == versions.algorithm_version(kit_rows.ROOM_TYPE) == "3"
+    assert book["algorithm_version"] == versions.algorithm_version(kit_rows.ROOM_TYPE) == "4"
     assert book["template_version"] == versions.PYTHON_BOOK
 
     workbook = openpyxl.load_workbook(book["path"])
@@ -184,6 +184,30 @@ def test_kit_book_kzh_pom(tmp_path, rooms):
         assert [cell.value for cell in errors[1]] == list(rooms_book.ERROR_HEADER)
         assert [cell.value for cell in errors[2]][3:6] == [
             "конец", "пом. 1.4.6", "неоднозначно"]
+    finally:
+        workbook.close()
+
+
+def test_kit_book_uses_stage_from_code(tmp_path, rooms):
+    """Шифр комплекта задаёт этап: помещение другого этапа на Э3 — «не найдено»."""
+    zdc = rooms.execute("SELECT id FROM ref_buildings WHERE code = 'ЗДЦ'").fetchone()[0]
+    floor = rs.add_floor(rooms, zdc, "Э3", "3 этаж", "наземный")
+    rs.add_room(rooms, floor, "3.13.9", "Кабинет 1-го этапа", stage="1")
+    rs.add_room(rooms, floor, "3.13.10", "Серверная 2-го этапа", stage="2")
+    file_id = _document(tmp_path, code="ЕСТ-ПМ-80825-Р-1-СКС.КЖ",
+                        start="пом. 3.13.10", end="пом. 3.13.9")
+    book = _build(tmp_path, file_id, code="ЕСТ-ПМ-80825-Р-1-СКС")[-1]
+    assert (book["summary_rows"], book["errors"]) == (1, 1)
+
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        data = workbook["Данные"]
+        header = [cell.value for cell in data[1]]
+        row = dict(zip(header, [cell.value for cell in data[2]]))
+        assert (row["ПомещениеНачала"], row["СтатусНачала"]) == (None, "не найдено")
+        assert (row["ПомещениеКонца"], row["СтатусКонца"]) == ("3.13.9", "найдено")
+        errors = workbook["Ошибки"]
+        assert [cell.value for cell in errors[2]][4:6] == ["пом. 3.13.10", "не найдено"]
     finally:
         workbook.close()
 

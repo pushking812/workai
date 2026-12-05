@@ -370,3 +370,61 @@ def test_alias_function_keeps_unknown_codes():
     assert route_rooms.alias("ЛК2/3") == "2/3"
     assert route_rooms.alias("1.4.5") == "1.4.5"
     assert route_rooms.alias(None) == ""
+
+
+def _stage_tree(connection):
+    """Э3 Здания ЕДЦМ: помещение 1-го этапа, 2-го этапа и общее (без метки)."""
+    _tree(connection)
+    floor = _floor(connection, "ЗДЦ", "Э3")
+    rs.add_room(connection, floor, "3.13.4", "Кабинет главного инженера", stage="1")
+    rs.add_room(connection, floor, "3.13.10", "Серверная", stage="2")
+    rs.add_room(connection, floor, "3.9.1", "Коридор", stage="")
+    return connection
+
+
+def test_stage_skips_rooms_of_other_stage(conn):
+    """Помещение чужого этапа не кандидат: для 1-го этапа «3.13.10» — «не найдено»."""
+    _stage_tree(conn)
+    text = "пом. 3.13.4, пом. 3.13.10, пом. 3.9.1"
+    first = route_rooms.RoomIndex.from_connection(conn, stage="1")
+    assert [(m.status, m.room and m.room.code) for m in first.resolve(text)] == [
+        (route_rooms.FOUND, "3.13.4"), (route_rooms.MISSING, None),
+        (route_rooms.FOUND, "3.9.1")]
+    second = route_rooms.RoomIndex.from_connection(conn, stage="2")
+    assert [(m.status, m.room and m.room.code) for m in second.resolve(text)] == [
+        (route_rooms.MISSING, None), (route_rooms.FOUND, "3.13.10"),
+        (route_rooms.FOUND, "3.9.1")]
+
+
+def test_no_stage_searches_every_room(conn):
+    """Без этапа (шифр без номера) ищутся все помещения, как раньше."""
+    _stage_tree(conn)
+    index = route_rooms.RoomIndex.from_connection(conn)
+    assert [m.status for m in index.resolve("пом. 3.13.4, пом. 3.13.10")] == [
+        route_rooms.FOUND, route_rooms.FOUND]
+
+
+def test_stage_filters_suffix_candidates(conn):
+    """Буквенный остаток по чужому этапу не показывается в кандидатах.
+
+    Статус такой находки остаётся «неоднозначно» (код в журнале отличается от
+    кода справочника), но кандидат — только помещение своего этапа.
+    """
+    _tree(conn)
+    floor = _floor(conn, "ЗДЦ", "Э3")
+    rs.add_room(conn, floor, "3.13.1а", "Приёмная", stage="1")
+    rs.add_room(conn, floor, "3.13.1б", "Приёмная", stage="2")
+    plain, = route_rooms.RoomIndex.from_connection(conn).resolve("пом. 3.13.1")
+    assert {room.code for room in plain.candidates} == {"3.13.1а", "3.13.1б"}
+    mention, = route_rooms.RoomIndex.from_connection(conn, stage="2").resolve("пом. 3.13.1")
+    assert [room.code for room in mention.candidates] == ["3.13.1б"]
+
+
+def test_read_rooms_carries_stage(conn):
+    """`read_rooms` отдаёт метку этапа; у помещения без метки она пустая."""
+    _stage_tree(conn)
+    rooms = {room["code"]: room["stage"] for room in rs.read_rooms(conn)}
+    assert rooms["3.13.10"] == "2"
+    assert rooms["3.13.4"] == "1"
+    assert rooms["3.9.1"] == ""
+

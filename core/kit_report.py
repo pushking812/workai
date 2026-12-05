@@ -27,7 +27,7 @@ import os
 import zipfile
 from typing import Any
 
-from core import (cable_link, database, kit_rows, pivot, report_book, rooms_book,
+from core import (cable_link, database, etap, kit_rows, pivot, report_book, rooms_book,
                   route_rooms, versions)
 from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import build as pq_build
@@ -471,7 +471,9 @@ def _build_room_book(connection: Any, group: dict[str, Any], path: str,
     (`core.route_rooms`), кандидаты «неоднозначно» видны на листе `Ошибки`.
     `Сведение` и `Ошибки` собирает `core.rooms_book`; объединённой книги у типа
     нет (решения 05.12, `docs/backlog.md`). Лист `Сводная` не пишется — его роль
-    у `Сведения`.
+    у `Сведения`. Этап строительства берётся из шифра комплекта (`core.etap`):
+    на этажах Э3/Э4/Э5 Здания ЕДЦМ планировка этапов разная, поэтому документ
+    ищет помещение своего этапа (помещения без метки — общие).
     """
     import openpyxl
 
@@ -479,7 +481,8 @@ def _build_room_book(connection: Any, group: dict[str, Any], path: str,
     columns, rows = _type_rows(connection, CABLE_LOG, kzh_ids)
     reference = database.init_ref(db_path, seed=False)
     try:
-        index = route_rooms.RoomIndex.from_connection(reference)
+        index = route_rooms.RoomIndex.from_connection(
+            reference, stage=etap.from_code(group.get("code")))
     finally:
         reference.close()
     columns, data = rooms_book.data_rows(columns, rows, index)

@@ -7,7 +7,8 @@
 
 Берутся документы типа КЖ со статусом `PROCESSED` и их сохранённые строки
 (`document_tables`/`document_rows`): колонки «Трасса|Начало», «Трасса|Конец» и
-«УчастокТрассыКаб». Коды помещений ищет `core.route_rooms`, справочник читается
+«УчастокТрассыКаб». Коды помещений ищет `core.route_rooms` с этапом документа
+(`core.etap`): помещения чужого этапа не берутся; справочник читается
 из `data/reference.db` (только чтение, без seed).
 
 Результат — `Трассы_Помещения.xlsx` в папке `--out`: «Итоги» (по колонке и
@@ -28,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core import database, documents_store, kzh, route_rooms  # noqa: E402
+from core import database, documents_store, etap, kzh, route_rooms  # noqa: E402
 from core.doc_types import CABLE_LOG  # noqa: E402
 from core.statuses import FileStatus  # noqa: E402
 from scripts.report_utils import (  # noqa: E402
@@ -112,7 +113,7 @@ class Scan:
 def _documents(connection: sqlite3.Connection) -> list[sqlite3.Row]:
     """Документы КЖ, по которым уже сохранены данные (`PROCESSED`)."""
     return list(connection.execute(
-        "SELECT id, filename, path FROM files WHERE doc_type = ? AND status = ?"
+        "SELECT id, doc_code, filename, path FROM files WHERE doc_type = ? AND status = ?"
         " ORDER BY id", (CABLE_LOG, FileStatus.PROCESSED.value)))
 
 
@@ -264,6 +265,15 @@ def main(argv: list[str] | None = None) -> int:
         if not index.rooms:
             print("справочник пуст:", ref_path)
             return 1
+        # Помещения ищутся по этапу документа (Э3/Э4/Э5 Здания ЕДЦМ): индекс
+        # на каждый этап строится один раз.
+        indexes: dict[str, route_rooms.RoomIndex] = {"": index}
+
+        def index_for(stage: str) -> route_rooms.RoomIndex:
+            if stage not in indexes:
+                indexes[stage] = route_rooms.RoomIndex.from_connection(ref, stage=stage)
+            return indexes[stage]
+
         documents = _documents(app)
         if not documents:
             print("в БД нет документов %s со статусом %s" % (
@@ -278,8 +288,10 @@ def main(argv: list[str] | None = None) -> int:
             name = document["filename"] or document["path"]
             progress.step(CABLE_LOG, number, len(documents), name)
             try:
-                scan.merge(_measure_document(app, index, int(document["id"])),
-                           str(document["path"] or name))
+                scan.merge(_measure_document(
+                    app, index_for(etap.from_code(document["doc_code"])),
+                    int(document["id"])),
+                    str(document["path"] or name))
             except Exception as error:  # noqa: BLE001 — документ пользователя
                 problems.append((CABLE_LOG, MARK_ERROR, str(document["path"] or name),
                                  reason_of(error)))

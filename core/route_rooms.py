@@ -28,6 +28,11 @@
    `3.13.4`, `0 16 22` → `0.16.22`), `ЛК2/3` → `2/3`. Точное совпадение всегда
    в приоритете: алиас проверяется только после него.
 
+Этап строительства (`core.etap`): документ ищет помещение своего этапа. Метка
+этапа есть только у помещений, где планировка зависит от этапа (Э3/Э4/Э5
+Здания ЕДЦМ, решение владельца 05.12); помещения без метки общие. Помещение
+чужого этапа кандидатом не считается — «не найдено», а не «найдено не то».
+
 Чего модуль намеренно не делает: не снимает у кодов справочника суффикс повтора
 `(#2)`, не отбрасывает ведущие нули и не угадывает здание по словам («ЕДЦМ»).
 Такие случаи попадают в «не найдено»/«неоднозначно» и видны в замере
@@ -99,6 +104,7 @@ class Room:
     code: str
     name: str = ""
     uid: str = ""
+    stage: str = ""
 
     @property
     def label(self) -> str:
@@ -201,26 +207,39 @@ def status_of(mentions: Iterable[Mention]) -> str:
 
 
 class RoomIndex:
-    """Справочник, разложенный по ключам кодов помещений (только чтение)."""
+    """Справочник, разложенный по ключам кодов помещений (только чтение).
 
-    def __init__(self, rooms: Iterable[Room] = ()) -> None:
+    `stage` — этап строительства документа (`core.etap`): помещения с другой
+    меткой в поиск не попадают, помещения без метки — общие и подходят любому
+    этапу. Без этапа (`stage=""`) ищутся все помещения, как раньше.
+    """
+
+    def __init__(self, rooms: Iterable[Room] = (), stage: str = "") -> None:
         self.rooms: tuple[Room, ...] = tuple(rooms)
+        self.stage = str(stage or "")
         self._by_key: dict[str, list[Room]] = {}
         for room in self.rooms:
             self._by_key.setdefault(key(room.code), []).append(room)
 
     @classmethod
-    def from_connection(cls, connection: Any) -> "RoomIndex":
+    def from_connection(cls, connection: Any, stage: str = "") -> "RoomIndex":
         """Индекс по справочнику `data/reference.db`; seed и запись не запускаются."""
         return cls(
-            Room(item["building"], item["floor"], item["code"],
-                 item.get("name") or "", item.get("uid") or "")
-            for item in reference_store.read_rooms(connection)
+            (Room(item["building"], item["floor"], item["code"],
+                  item.get("name") or "", item.get("uid") or "",
+                  item.get("stage") or "")
+             for item in reference_store.read_rooms(connection)),
+            stage=stage,
         )
 
+    def allowed(self, room: Room) -> bool:
+        """Помещение подходит документу: своя метка этапа или помещение общее."""
+        return not self.stage or not room.stage or room.stage == self.stage
+
     def candidates(self, code: Any) -> tuple[Room, ...]:
-        """Все помещения справочника с таким кодом (по всем зданиям)."""
-        return tuple(self._by_key.get(key(code), ()))
+        """Все помещения справочника с таким кодом (по всем зданиям своего этапа)."""
+        return tuple(room for room in self._by_key.get(key(code), ())
+                     if self.allowed(room))
 
     def parts(self, code: Any) -> tuple[str, ...]:
         """Части составного кода, которые есть в справочнике.
@@ -262,7 +281,7 @@ class RoomIndex:
             else:
                 continue
             if tail and not any(char.isdigit() for char in tail):
-                rooms.extend(items)
+                rooms.extend(room for room in items if self.allowed(room))
         return tuple(rooms)
 
     def resolve(self, text: Any) -> tuple[Mention, ...]:

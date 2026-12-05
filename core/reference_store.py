@@ -40,6 +40,7 @@ _TABLES = (
     "floor_id INTEGER NOT NULL REFERENCES ref_floors(id),"
     "code TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',"
     "ground TEXT NOT NULL DEFAULT '', area REAL,"
+    "stage TEXT NOT NULL DEFAULT '',"
     "UNIQUE (floor_id, code))",
     "CREATE TABLE IF NOT EXISTS main.ref_meta (key TEXT PRIMARY KEY, value TEXT)",
 )
@@ -89,6 +90,8 @@ def ensure_tables(connection: sqlite3.Connection, seed: bool = True) -> None:
     columns = {row[1] for row in connection.execute("PRAGMA main.table_info(ref_rooms)")}
     if "area" not in columns:  # таблица создана до появления площади
         connection.execute("ALTER TABLE main.ref_rooms ADD COLUMN area REAL")
+    if "stage" not in columns:  # таблица создана до появления этапа
+        connection.execute("ALTER TABLE main.ref_rooms ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
     for table, prefix in UID_PREFIX.items():
         cols = {row[1] for row in connection.execute(f"PRAGMA main.table_info({table})")}
         if "uid" not in cols:  # таблица создана до появления идентификатора
@@ -312,13 +315,14 @@ def read_rooms(connection: sqlite3.Connection) -> list[dict[str, Any]]:
 
     Для сопоставления кодов (`core.route_rooms`): `list_reference` создаёт
     таблицы и наполняет справочник из файла, поэтому на открытой только для
-    чтения БД он не годится. Схема та же — `main.ref_*`.
+    чтения БД он не годится. Схема та же — `main.ref_*`. `stage` — этап
+    строительства помещения (`core.etap`), пусто — помещение общее.
     """
     return [
         {"building": row[0], "floor": row[1], "code": row[2],
-         "name": row[3], "uid": row[4]}
+         "name": row[3], "uid": row[4], "stage": row[5]}
         for row in connection.execute(
-            "SELECT b.code, f.code, r.code, r.name, r.uid"
+            "SELECT b.code, f.code, r.code, r.name, r.uid, r.stage"
             " FROM main.ref_rooms r"
             " JOIN main.ref_floors f ON f.id = r.floor_id"
             " JOIN main.ref_buildings b ON b.id = f.building_id"
@@ -478,17 +482,30 @@ def delete_floor(connection: sqlite3.Connection, item_id: Any) -> None:
 
 
 def add_room(connection: sqlite3.Connection, floor_id: Any, code: Any, name: Any = "",
-             ground: Any = "", area: Any = None) -> int:
+             ground: Any = "", area: Any = None, stage: Any = "") -> int:
     ensure_tables(connection)
     _row(connection, "ref_floors", floor_id)
     code = _need_code(code)
     _unique(connection, "SELECT code FROM main.ref_rooms WHERE floor_id = ?", (floor_id,), code,
             "Помещение")
     cur = connection.execute(
-        "INSERT INTO main.ref_rooms (floor_id, code, name, ground, area) VALUES (?, ?, ?, ?, ?)",
-        (floor_id, code, _clean(name), _check_ground(ground), _area(area)))
+        "INSERT INTO main.ref_rooms (floor_id, code, name, ground, area, stage)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (floor_id, code, _clean(name), _check_ground(ground), _area(area), _clean(stage)))
     connection.commit()
     return cur.lastrowid
+
+
+def set_room_stage(connection: sqlite3.Connection, item_id: Any, stage: Any) -> None:
+    """Метка этапа помещения (`core.etap`): «1»/«2», пусто — помещение общее.
+
+    Этап — не код и не название, поэтому `ensure_tables` (проверка дублей кодов)
+    здесь не нужна: правится одна колонка.
+    """
+    _row(connection, "ref_rooms", item_id)
+    connection.execute("UPDATE main.ref_rooms SET stage = ? WHERE id = ?",
+                       (_clean(stage), item_id))
+    connection.commit()
 
 
 def _room_path(connection: sqlite3.Connection, row) -> tuple[str, str]:

@@ -307,6 +307,25 @@ def to_reference(connection: sqlite3.Connection) -> reference_file.Reference:
     return ref
 
 
+def read_rooms(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Здания, этажи и помещения плоскими полями — только чтение, без seed.
+
+    Для сопоставления кодов (`core.route_rooms`): `list_reference` создаёт
+    таблицы и наполняет справочник из файла, поэтому на открытой только для
+    чтения БД он не годится. Схема та же — `main.ref_*`.
+    """
+    return [
+        {"building": row[0], "floor": row[1], "code": row[2],
+         "name": row[3], "uid": row[4]}
+        for row in connection.execute(
+            "SELECT b.code, f.code, r.code, r.name, r.uid"
+            " FROM main.ref_rooms r"
+            " JOIN main.ref_floors f ON f.id = r.floor_id"
+            " JOIN main.ref_buildings b ON b.id = f.building_id"
+            " ORDER BY r.id")
+    ]
+
+
 # ---------- правка ----------
 
 def _row(connection: sqlite3.Connection, table: str, item_id: Any):

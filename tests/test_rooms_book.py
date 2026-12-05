@@ -161,7 +161,7 @@ def test_kit_book_kzh_pom(tmp_path, rooms):
     book = books[-1]
     assert book["path"].endswith("КЖ-ПОМ_20260520_120000.xlsx")
     assert (book["rows"], book["summary_rows"], book["errors"]) == (1, 1, 1)
-    assert book["algorithm_version"] == versions.algorithm_version(kit_rows.ROOM_TYPE) == "2"
+    assert book["algorithm_version"] == versions.algorithm_version(kit_rows.ROOM_TYPE) == "3"
     assert book["template_version"] == versions.PYTHON_BOOK
 
     workbook = openpyxl.load_workbook(book["path"])

@@ -43,11 +43,11 @@
 ## Помещения и просмотр
 - «Помещения…»: `core/reference_store.py` (обмен `core/reference_exchange.py`), PDF-экспликации → `data/exports/Помещения.xlsx`, `docs/rooms.md`.
 - **Справочник — `data/reference.db` (05.12):** `database.init_ref` (main — справочник, app.db через `ATTACH` как `app`), env `WORKAI_REFERENCE_DB`, метки `PRAGMA application_id`; `ensure_tables` не создаёт `ref_*` в app.db, seed запрещён при незавершённой миграции. Перенос — `scripts/move_reference_db.py` (бэкап `data/backup/`, сверка дайджестом, `DROP app.ref_*`). `column_rules` и мёртвые `header_synonyms`/`user_roles`/`ignored_headers`/`synonym_raw` пока в app.db.
-- **Трассы КЖ (05.12):** `core/route_rooms.py` — «пом. <код>» → справочник (код по всем зданиям: найдено/неоднозначно/не найдено/кода нет), `reference_store.read_rooms` — без seed; замер `scripts/route_rooms_check.py` (90 КЖ, `data/exports/probes/Трассы_Помещения.xlsx`): начало 71,3 %, конец 58,1 %, участок 82,9 %, оба конца 35,2 %, без «пом.» 23,9 %. «Не найдено» — неполный справочник ЗДЦ Э3/Э4 (код `3.13.10` — 2 095); неоднозначных 12 (`4`, `11`, `4а`).
+- **Трассы КЖ (05.12):** `core/route_rooms.py` — «пом. <код>» → справочник (код по всем зданиям: найдено/неоднозначно/не найдено/кода нет), `reference_store.read_rooms` — без seed; замер `scripts/route_rooms_check.py` (90 КЖ, `data/exports/probes/Трассы_Помещения.xlsx`): начало 71,3 %, конец 58,1 %, участок 82,9 %, оба конца 35,2 %, без «пом.» 23,9 %. «Не найдено» — неполный справочник ЗДЦ Э3/Э4 (код `3.13.10` — 2 095); неоднозначных 12.
 - `use_viewer` (выключен): `ui/viewer.html` + `core/preview.py` (1000×60, 400 тыс. знаков).
 
 ## Состояние тестов
-- Полный прогон 01.12 (после AI-провайдеров): **784 passed, 10 skipped, 0 failed за 112 с** (`pytest -q --ignore=tests/test_rooms_to_excel.py`); `ruff` нет. **03.12 (после `ВОР+СО` в. 11): 811 passed, 10 skipped, 0 failed.**
+- Прогоны 01.12 и 03.12: 784 и 811 passed, 0 failed (`pytest -q --ignore=tests/test_rooms_to_excel.py`); `ruff` нет.
 - **05.12:** разделение БД — 824 passed; после трасс КЖ полный прогон — **837 passed, 3 skipped, 2 failed** (golden 29.11 — собран с ВОР+СО в.3, сейчас 11; `test_make_links_report` — «объёмы совпали»/«совпало»); новые `tests/test_route_rooms.py` — 13.
 
 ## Открытые задачи
@@ -67,5 +67,6 @@
 - 01.12: `0e7e9cd` (ссылки «.С», ремонт стенда PQ, `docs/pq_parity.md`; `.pq` синхронизированы в шаблон ВОР, `TEMPLATE_VERSION` не поднимали — иначе разойдётся эталон `РД/_golden`), `a208f0b` (тесты стенда, `docs/backlog.md`), `77970d0` (`Ошибки` объединённых книг по типу), AI-провайдеры — `core/ai_client.py` (`ask` + `deepseek`, `/chat/completions`, `reasoning_effort`), `core/config.py` (`ai_provider`, `ai_base_url`, `ai_reasoning`, `deepseek_api_key` в машинном слое); помещения зовут `ask_api` (PDF).
 - 03.12: `2f89ddf` (`КЖ+СО` в. 7–8, бэклог), `e18c782` (подсказка пары, `ВОР+СО` в. 4), `d692b1b` (`Сводка`/`Ошибки`, в. 5–9); затем коммит документации (`docs/error_reasons.md`, `docs/backlog.md`, эти заметки).
 - 05.12: `f5a338f` — разделение БД (`data/reference.db`, `database.init_ref`, `scripts/move_reference_db.py`, `tests/test_reference_db.py`), миграция выполнена 12/36/617.
+- 05.12: `d4c686b` — трассы КЖ (`core/route_rooms.py`, `scripts/route_rooms_check.py`, `tests/test_route_rooms.py`).
 
 

@@ -37,6 +37,9 @@ const state = {
   expanded: new Set(),
   reports: [],
   selectedReports: new Set(),
+  // Область действия «Выделить все»: что, какие типы, какое действие.
+  // Хранится только в памяти окна — settings.json и так конфликтует в git.
+  selectScope: { what: "both", types: new Set(), action: "toggle" },
   reportsAfterSave: null,
   forceUpdate: false,
   dropStaleReports: false,
@@ -626,12 +629,18 @@ function unchecked() {
 
 function updateControls() {
   const rows = visibleRows();
-  const reports = visibleReports();
+  const scope = scopeRows();
+  const scopeReportsNow = scopeReports();
   const allSelected = rows.length > 0 && rows.every((r) => state.selected.has(r.id));
-  const allItems = allSelected && rows.length + reports.length > 0
-    && reports.every((report) => state.selectedReports.has(report.id));
+  const allItems = scope.length + scopeReportsNow.length > 0
+    && scope.every((r) => state.selected.has(r.id))
+    && scopeReportsNow.every((report) => state.selectedReports.has(report.id));
   el.chkAll.checked = allSelected;
-  el.selectAll.title = allItems ? "Снять выделение" : "Выделить все";
+  // Надпись кнопки отражает действие области: «переключать» — по фактическому выделению.
+  const scopeAction = state.selectScope.action;
+  el.selectAll.title = scopeAction === "add" ? "Выделить все"
+    : scopeAction === "remove" ? "Снять выделение"
+      : allItems ? "Снять выделение" : "Выделить все";
   el.count.textContent = String(state.selected.size);
   el.hide.disabled = state.hiddenMode || state.selected.size === 0;
   el.save.disabled = state.hiddenMode
@@ -703,21 +712,94 @@ function toggleAllDocuments() {
   render();
 }
 
-// Кнопка «Выделить все»: документы и отчёты видимых комплектов.
-function toggleAll() {
+// Кнопка «Выделить все»: документы и/или отчёты в области меню (state.selectScope).
+// Область — видимые строки: фильтр и скрытый режим учитываются; типы не отмечены — все.
+function scopeRows(scope = state.selectScope) {
+  if (scope.what === "reports") return [];
   const rows = visibleRows();
+  return scope.types.size ? rows.filter((row) => scope.types.has(row.doc_type)) : rows;
+}
+
+function scopeReports(scope = state.selectScope) {
+  if (scope.what === "documents") return [];
   const reports = visibleReports();
+  return scope.types.size
+    ? reports.filter((report) => scope.types.has(report.report_type))
+    : reports;
+}
+
+function toggleAll() {
+  const rows = scopeRows();
+  const reports = scopeReports();
   const allSelected = rows.length + reports.length > 0
     && rows.every((r) => state.selected.has(r.id))
     && reports.every((report) => state.selectedReports.has(report.id));
+  // «Переключать» — прежнее поведение: всё отмечено в области, значит снимаем.
+  const action = state.selectScope.action === "toggle"
+    ? (allSelected ? "remove" : "add")
+    : state.selectScope.action;
   for (const row of rows) {
-    if (allSelected) state.selected.delete(row.id); else state.selected.add(row.id);
+    if (action === "remove") state.selected.delete(row.id); else state.selected.add(row.id);
   }
   for (const report of reports) {
-    if (allSelected) state.selectedReports.delete(report.id);
+    if (action === "remove") state.selectedReports.delete(report.id);
     else state.selectedReports.add(report.id);
   }
   render();
+}
+
+// Типы для меню области: типы документов и отчётов, которые есть в списке.
+function scopeTypes() {
+  const types = [];
+  for (const row of state.rows) {
+    if (row.doc_type && !types.includes(row.doc_type)) types.push(row.doc_type);
+  }
+  for (const report of state.reports) {
+    const type = report.report_type;
+    if (type && !types.includes(type)) types.push(type);
+  }
+  return types.sort((a, b) => String(a).localeCompare(String(b), "ru"));
+}
+
+// Меню области действия: открыть с текущим выбором.
+function openSelectScope() {
+  const scope = state.selectScope;
+  for (const input of document.querySelectorAll("input[name=scope-what]")) {
+    input.checked = input.value === scope.what;
+  }
+  for (const input of document.querySelectorAll("input[name=scope-action]")) {
+    input.checked = input.value === scope.action;
+  }
+  const list = $("select-scope-types");
+  list.replaceChildren();
+  for (const type of scopeTypes()) {
+    const li = document.createElement("li");
+    const label = document.createElement("label");
+    label.className = "scope-row";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.value = type;
+    box.checked = scope.types.has(type);
+    label.append(box, document.createTextNode(String(type)));
+    li.appendChild(label);
+    list.appendChild(li);
+  }
+  $("select-scope-popup").hidden = false;
+}
+
+// Меню области действия: применить выбор (само выделение ставит кнопка «Выделить все»).
+function applySelectScope() {
+  const what = document.querySelector("input[name=scope-what]:checked");
+  const action = document.querySelector("input[name=scope-action]:checked");
+  state.selectScope.what = what ? what.value : "both";
+  state.selectScope.action = action ? action.value : "toggle";
+  const types = new Set();
+  for (const box of document.querySelectorAll("#select-scope-types input[type=checkbox]")) {
+    if (box.checked) types.add(box.value);
+  }
+  state.selectScope.types = types;
+  $("select-scope-popup").hidden = true;
+  updateControls();
 }
 
 // ---------- Опрос статуса ----------
@@ -2227,6 +2309,9 @@ function bind() {
   $("ref-import").addEventListener("click", onRefImport);
   $("settings-close").addEventListener("click", () => { $("settings-popup").hidden = true; });
   el.selectAll.addEventListener("click", toggleAll);
+  $("btn-select-scope").addEventListener("click", openSelectScope);
+  $("select-scope-apply").addEventListener("click", applySelectScope);
+  $("select-scope-cancel").addEventListener("click", () => { $("select-scope-popup").hidden = true; });
 $("btn-toggle-tree").addEventListener("click", toggleTree);
   el.chkAll.addEventListener("change", toggleAllDocuments);
   el.filter.addEventListener("input", () => {

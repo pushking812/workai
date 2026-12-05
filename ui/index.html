@@ -48,6 +48,9 @@
     <button id="btn-select-all" class="icon small" title="Выделить все">
       <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 12l3 3 5-6"/></svg>
     </button>
+    <button id="btn-select-scope" class="icon small" title="Область действия «Выделить все»: что выделять, какие типы и как">
+      <svg viewBox="0 0 24 24"><rect x="4" y="4" width="13" height="16" rx="2"/><path d="M8 12l2 2 4-5"/><path d="M19 10l3 2-3 2"/></svg>
+    </button>
   </header>
 
   <main class="grid-wrap">
@@ -215,6 +218,28 @@
       <div class="popup-actions">
         <button id="headers-cancel">Отмена</button>
         <button id="headers-apply" class="primary">Применить и сформировать</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="select-scope-popup" class="popup" hidden>
+    <div class="popup-body small">
+      <div class="popup-title settings-title">Область действия «Выделить все»</div>
+      <div class="muted">Кнопка «Выделить все» ставит и снимает галочки у видимых строк: фильтр и скрытый режим учитываются.</div>
+      <div class="dict-head">Что выделять</div>
+      <label class="scope-row"><input type="radio" name="scope-what" value="both" checked> Документы и отчёты</label>
+      <label class="scope-row"><input type="radio" name="scope-what" value="documents"> Только документы</label>
+      <label class="scope-row"><input type="radio" name="scope-what" value="reports"> Только отчёты</label>
+      <div class="dict-head">Типы</div>
+      <div class="muted">Ни один не отмечен — все типы.</div>
+      <ul id="select-scope-types" class="dict-list scope-list"></ul>
+      <div class="dict-head">Действие</div>
+      <label class="scope-row"><input type="radio" name="scope-action" value="toggle" checked> Переключать (как сейчас)</label>
+      <label class="scope-row"><input type="radio" name="scope-action" value="add"> Выделить недостающие</label>
+      <label class="scope-row"><input type="radio" name="scope-action" value="remove"> Снять выделение</label>
+      <div class="popup-actions">
+        <button id="select-scope-cancel">Отмена</button>
+        <button id="select-scope-apply" class="primary">Применить</button>
       </div>
     </div>
   </div>

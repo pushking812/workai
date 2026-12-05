@@ -136,6 +136,9 @@ tbody tr.group:hover { background: #cfdbe8; }
 .types-layout { height: 40vh; }
 .interval-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .interval-row input { width: 80px; }
+/* Меню «Область действия "Выделить все"»: переключатели без фиксированной ширины. */
+.scope-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.scope-list { max-height: 180px; margin-bottom: 4px; }
 .confirm-text { font-size: 15px; white-space: pre-line; }
 .popup-body, .popup-body pre, .confirm-text, #error-text { user-select: text; -webkit-user-select: text; cursor: text; }
 .popup-body button, .popup-body label { user-select: none; cursor: pointer; }

@@ -34,7 +34,8 @@ sys.path.insert(0, str(ROOT))
 
 import openpyxl  # noqa: E402
 
-from core import cable_link, kit_report, kit_rows, pivot, report_book, versions  # noqa: E402
+from core import (cable_link, kit_report, kit_rows, pivot, report_book,  # noqa: E402
+                  rooms_book, versions)
 from core.doc_types import CABLE_LOG, SPEC, VOR  # noqa: E402
 
 META = report_book.SHEET_META
@@ -52,6 +53,8 @@ SHEETS: dict[str, tuple[str, ...]] = {
     + tuple(name for name, _, _ in kit_report.LINK_SHEETS) + (ERRORS,),
     kit_rows.CABLE_LINKED_TYPE: (META, DATA, cable_link.SUMMARY_SHEET, PIVOT)
     + tuple(name for name, _, _ in cable_link.SHEETS) + (ERRORS,),
+    # `КЖ-ПОМ`: сводной нет — её роль у листа `Сведение` (решения 05.12).
+    kit_rows.ROOM_TYPE: (META, DATA, rooms_book.SUMMARY_SHEET, ERRORS),
 }
 # Типы, у которых сводная кончается строкой «Общий итог». У `ВОР+СО` сводная —
 # иерархия комплект → работы → материалы → строки СО без итоговой строки

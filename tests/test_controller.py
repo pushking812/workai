@@ -489,15 +489,22 @@ def test_stop_long_search_keeps_partial_result(tmp_path):
     assert 0 < saved < 40
 
 
-def test_kit_report_plan_links_only_vor_and_so(tmp_path):
-    """План отчётов: ВОР+СО — только ВОР и СО, КЖ+СО — только КЖ и СО."""
-    ctl, _db = _make(tmp_path)
-    plan = ctl._kit_report_plan({
+def test_kit_report_plan_links_only_vor_and_so(tmp_path, monkeypatch):
+    """План отчётов: ВОР+СО — только ВОР и СО, КЖ+СО — только КЖ и СО.
+
+    `КЖ-ПОМ` появляется только при наличии справочника помещений: запись КЖ в
+    источники попадает, а без `data/reference.db` отчёта в плане нет (иначе
+    комплект с КЖ навсегда остался бы «не готов»).
+    """
+    monkeypatch.delenv("WORKAI_REFERENCE_DB", raising=False)
+    ctl, db = _make(tmp_path)
+    group = {
         "kit_id": 7,
         "by_type": {"ВОР": [], "СО": [], "КЖ": []},
         "ids_by_type": {"ВОР": [10], "СО": [11], "КЖ": [12]},
         "file_ids": [10, 11, 12],
-    })
+    }
+    plan = ctl._kit_report_plan(group)
     linked = next(item for item in plan if item["report_type"] == "ВОР+СО")
     assert linked["source_document_ids"] == [10, 11]
     cable_link = next(item for item in plan if item["report_type"] == "КЖ+СО")
@@ -505,4 +512,9 @@ def test_kit_report_plan_links_only_vor_and_so(tmp_path):
     by_type = {item["report_type"]: item["source_document_ids"] for item in plan}
     assert by_type == {"ВОР": [10], "СО": [11], "КЖ": [12], "ВОР+СО": [10, 11],
                        "КЖ+СО": [11, 12]}
+
+    database.init_ref(db, seed=False).close()
+    by_type = {item["report_type"]: item["source_document_ids"]
+               for item in ctl._kit_report_plan(group)}
+    assert by_type["КЖ-ПОМ"] == [12]
 

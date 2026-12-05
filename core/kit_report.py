@@ -27,7 +27,8 @@ import os
 import zipfile
 from typing import Any
 
-from core import cable_link, database, kit_rows, pivot, report_book, versions
+from core import (cable_link, database, kit_rows, pivot, report_book, rooms_book,
+                  route_rooms, versions)
 from core.doc_types import CABLE_LOG, SPEC, VOR
 from core.pq_model import build as pq_build
 
@@ -99,6 +100,15 @@ def is_python_book(path: str) -> bool:
     return all('name="%s"' % sheet in work
                for sheet in (report_book.SHEET_META, report_book.SHEET_DATA,
                              report_book.SHEET_ERRORS))
+
+
+def room_book_available(db_path: str | None = None) -> bool:
+    """Книга `КЖ-ПОМ` возможна: есть файл справочника помещений.
+
+    Без справочника отчёт в план не попадает — иначе `_plan_reports_ready`
+    навсегда считал бы комплект с КЖ неготовым (решения 05.12).
+    """
+    return os.path.isfile(database.reference_db_path(db_path))
 
 
 def _model(connection: Any, kind: str, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
@@ -452,13 +462,63 @@ def _write_cable_link_errors(sheet: Any, records: list[dict[str, Any]],
     return len(rows)
 
 
+def _build_room_book(connection: Any, group: dict[str, Any], path: str,
+                     created: str, db_path: str | None = None) -> dict[str, Any]:
+    """Книга `КЖ-ПОМ`: `Метаданные`, `Данные`, `Сведение`, `Ошибки`.
+
+    Строки `Данные` — канонический состав журнала (`core.kzh`) плюс помещение и
+    статус обоих концов трассы: коды ищутся в справочнике `data/reference.db`
+    (`core.route_rooms`), кандидаты «неоднозначно» видны на листе `Ошибки`.
+    `Сведение` и `Ошибки` собирает `core.rooms_book`; объединённой книги у типа
+    нет (решения 05.12, `docs/backlog.md`). Лист `Сводная` не пишется — его роль
+    у `Сведения`.
+    """
+    import openpyxl
+
+    kzh_ids = sorted(int(i) for i in group["ids_by_type"].get(CABLE_LOG) or [])
+    columns, rows = _type_rows(connection, CABLE_LOG, kzh_ids)
+    reference = database.init_ref(db_path, seed=False)
+    try:
+        index = route_rooms.RoomIndex.from_connection(reference)
+    finally:
+        reference.close()
+    columns, data = rooms_book.data_rows(columns, rows, index)
+    summary_rows = rooms_book.summary(columns, data)
+    error_rows = rooms_book.errors(columns, rows, index)
+
+    book = openpyxl.Workbook()
+    meta_sheet = book.active
+    meta_sheet.title = report_book.SHEET_META
+    _write_meta(meta_sheet, connection, group, kit_rows.ROOM_TYPE, kzh_ids, path, created)
+    data_sheet = book.create_sheet(report_book.SHEET_DATA)
+    _write_data(data_sheet, columns, data, rooms_book.DATA_TABLE)
+    summary_sheet = book.create_sheet(rooms_book.SUMMARY_SHEET)
+    _write_data(summary_sheet, list(rooms_book.SUMMARY_COLUMNS), summary_rows,
+                rooms_book.SUMMARY_TABLE)
+    errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
+    errors_sheet.append(list(rooms_book.ERROR_HEADER))
+    for row in error_rows:
+        errors_sheet.append(row)
+    if not error_rows:
+        errors_sheet.append([None] * (len(rooms_book.ERROR_HEADER) - 1)
+                            + [report_book.NO_ERRORS])
+    errors_sheet.freeze_panes = "A2"
+    for sheet in (meta_sheet, data_sheet, summary_sheet, errors_sheet):
+        report_book.bold_header(sheet)
+        report_book.wrap_line_breaks(sheet)
+    book.save(path)
+    book.close()
+    return _book(connection, group, kit_rows.ROOM_TYPE, path, len(data), kzh_ids,
+                 summary_rows=len(summary_rows), errors=len(error_rows))
+
+
 def build_kit_reports(
     groups: list[dict[str, Any]],
     out_dir: str | None = None,
     db_path: str | None = None,
     now: dt.datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Книги комплектов: папка на комплект, книга на тип, `ВОР+СО` и `КЖ+СО`.
+    """Книги комплектов: папка на комплект, книга на тип, `ВОР+СО`, `КЖ+СО` и `КЖ-ПОМ`.
 
     Заменяет сборку копий шаблонов Power Query в приложении: книги пишет Python,
     запросов и M-кода в них нет. Возвращает список словарей с теми же ключами,
@@ -493,6 +553,13 @@ def build_kit_reports(
                     connection, group,
                     os.path.join(folder, book_name(kit_rows.CABLE_LINKED_TYPE, stamp)),
                     created))
+            if CABLE_LOG in types and room_book_available(db_path):
+                # Книга `КЖ-ПОМ` — только при наличии справочника помещений: без
+                # него отчёт в плане не значится и «не готово» не зациклится.
+                books.append(_build_room_book(
+                    connection, group,
+                    os.path.join(folder, book_name(kit_rows.ROOM_TYPE, stamp)),
+                    created, db_path))
     finally:
         connection.close()
     return books

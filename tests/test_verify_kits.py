@@ -17,11 +17,14 @@ def test_types_have_expected_sheets():
     assert "Только_в_ВОР" in verify_kits.SHEETS["ВОР+СО"]
     assert "Только_в_КЖ" in verify_kits.SHEETS["КЖ+СО"]
     assert verify_kits.SHEETS["КЖ+СО"][2] == "Итоговая"
+    # `КЖ-ПОМ`: отдельной сводной нет, её роль у листа `Сведение`.
+    assert verify_kits.SHEETS["КЖ-ПОМ"] == ("Метаданные", "Данные", "Сведение", "Ошибки")
 
 
 def test_pivot_total_checked_only_for_types_with_total():
     """«Общий итог» обязателен для ВОР/СО/КЖ/`КЖ+СО`; у `ВОР+СО` сводная без итога."""
     assert "ВОР+СО" not in verify_kits.PIVOT_TOTAL_TYPES
+    assert "КЖ-ПОМ" not in verify_kits.PIVOT_TOTAL_TYPES
     assert {"ВОР", "СО", "КЖ", "КЖ+СО"} <= verify_kits.PIVOT_TOTAL_TYPES
 
 

@@ -360,7 +360,7 @@ class Controller:
         }
 
     def _kit_report_plan(self, group: dict[str, Any]) -> list[dict[str, Any]]:
-        """Отчёты одного комплекта: по отчёту на тип, `ВОР+СО` и `КЖ+СО`."""
+        """Отчёты одного комплекта: по отчёту на тип, `ВОР+СО`, `КЖ+СО`, `КЖ-ПОМ`."""
         types = sorted(group["by_type"])
         plan = [
             {"report_type": doc_type, "kit_id": group.get("kit_id"),
@@ -381,6 +381,14 @@ class Controller:
                          "source_document_ids": sorted(
                              group["ids_by_type"].get(doc_types.CABLE_LOG, [])
                              + group["ids_by_type"].get(doc_types.SPEC, []))})
+        if doc_types.CABLE_LOG in types and kit_report.room_book_available(self.db_path):
+            # `КЖ-ПОМ` — срез журналов по справочнику помещений. Без справочника
+            # (`data/reference.db`) отчёт в план не попадает: иначе комплект с КЖ
+            # навсегда остался бы «не готов» (решения 05.12).
+            plan.append({"report_type": kit_rows.ROOM_TYPE,
+                         "kit_id": group.get("kit_id"),
+                         "source_document_ids": sorted(
+                             group["ids_by_type"].get(doc_types.CABLE_LOG, []))})
         return [item for item in plan if item["source_document_ids"]]
 
     def _plan_reports_ready(self, plan: list[dict[str, Any]]) -> bool:

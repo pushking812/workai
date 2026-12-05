@@ -96,8 +96,9 @@ def test_require_templates_blocks_with_text(tmp_path):
 
 
 def test_algorithm_versions_cover_report_types():
-    for kind in ("ВОР", "СО", "ВОР+СО", "КЖ", "СВОР"):
+    for kind in ("ВОР", "СО", "ВОР+СО", "КЖ", "КЖ+СО", "КЖ-ПОМ", "СВОР"):
         assert versions.algorithm_version(kind)
+    assert versions.algorithm_version("КЖ-ПОМ") == "1"
     assert versions.algorithm_version("Нет такого") is None
 
 

@@ -52,6 +52,11 @@ SHEET_ERRORS = report_book.SHEET_ERRORS
 LINKED_TYPE = "ВОР+СО"
 # Связь кабельного журнала со спецификацией: данные — пары `core.cable_link`.
 CABLE_LINKED_TYPE = "КЖ+СО"
+# Типы, которые в объединённую книгу не входят: `КЖ-ПОМ` — срез журнала по
+# справочнику помещений, а у объединённой книги общего справочника нет
+# (решения 05.12). Тип возвращается в ключе `skipped` (`merge_reports`).
+UNMERGED_TYPES: dict[str, str] = {
+    kit_rows.ROOM_TYPE: "объединённая книга КЖ-ПОМ не собирается"}
 # Имя таблицы-списка листа `Данные`: её читает M-запрос сводной (`scripts/merged_pivot.ps1`).
 # Имя не совпадает с именем листа: Excel не даёт таблице имя, занятое листом.
 DATA_TABLE = "ДанныеОбъединённые"
@@ -220,7 +225,11 @@ def _journal_repeats(columns: list[str], rows: list[list[Any]]) -> list[tuple[st
 def merge_reports(
     connection: Any, report_ids: list[int], root: str | None = None, now: dt.datetime | None = None
 ) -> dict[str, Any]:
-    """Собирает объединённые книги: одна на каждый тип среди выделенных отчётов."""
+    """Собирает объединённые книги: одна на каждый тип среди выделенных отчётов.
+
+    Типы из `UNMERGED_TYPES` (`КЖ-ПОМ`) не собираются и возвращаются в `skipped`
+    с причиной; остальные — по книге на тип.
+    """
     root = root or MERGED_ROOT
     reports = []
     for report_id in dict.fromkeys(int(i) for i in report_ids or []):
@@ -237,13 +246,21 @@ def merge_reports(
     stamp = (now or dt.datetime.now()).strftime("%Y%m%d_%H%M%S")
     os.makedirs(root, exist_ok=True)
     books: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
     for report_type, items in sorted(by_type.items()):
+        if report_type in UNMERGED_TYPES:
+            skipped.append({"report_type": report_type,
+                            "message": UNMERGED_TYPES[report_type]})
+            continue
         path = os.path.join(root, "%s_%s.xlsx" % (report_book.safe(report_type), stamp))
         rows = _build_book(connection, path, report_type, items)
         books.append({"path": path, "report_type": report_type,
                       "reports": len(items), "rows": rows,
                       "pivot": True})
-    return {"status": "ok", "books": books}
+    result: dict[str, Any] = {"status": "ok", "books": books}
+    if skipped:
+        result["skipped"] = skipped
+    return result
 
 
 def _build_book(connection: Any, path: str, report_type: str,

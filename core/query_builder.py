@@ -23,7 +23,7 @@ import re
 import zipfile
 from datetime import datetime
 from typing import Any
-from xml.sax.saxutils import escape, unescape
+from xml.sax.saxutils import escape
 
 from core import (database, documents_store, header_dictionary, kit_rows, kits, pivot,
                   versions, workbook)

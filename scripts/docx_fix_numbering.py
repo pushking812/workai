@@ -228,8 +228,6 @@ def process_file(input_path, output_path, verbose=True):
         else:
             counters[key] += 1
 
-        current_val = counters[key]
-
         # Как в Word: пропущенные старшие уровни считаются уже начатыми (1.1 без «1.»),
         # поэтому следующий абзац старшего уровня получит следующий номер, а не 1
         for j in range(int(ilvl)):

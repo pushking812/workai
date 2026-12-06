@@ -10,7 +10,6 @@
 """
 import argparse
 import csv
-import io
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -126,7 +125,6 @@ def main():
         rr = res.get(csvname, [])
         res_sum, res_text = 0.0, []
         res_npp = defaultdict(float)
-        diffs = []
         for n, npp, q, _ in rr:
             x, empty = to_num(q)
             if x is not None:

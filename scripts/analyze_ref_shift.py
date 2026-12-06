@@ -6,7 +6,6 @@
 
 Запуск (из venv):  python -I -X utf8 scripts/analyze_ref_shift.py [РД] [data/converted] [подстрока пути]
 """
-import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -14,7 +13,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from analyze_volume_tolerance import read, unit  # noqa: E402
-from find_dup_cases import is_so, is_vor, norm, resolve, tokens, vor_refs  # noqa: E402
+from find_dup_cases import is_so, is_vor, resolve, tokens, vor_refs  # noqa: E402
 
 LOW, HIGH = 0.34, 0.75
 

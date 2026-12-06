@@ -26,7 +26,9 @@
 | КЖ+СО | марка + сечение, бухты в метры, патч-корд | `test_cable_link.py` (37) | — | покрыто |
 | КЖ-ПОМ, трассы, этап | помещения по коду, алиасы, этап из шифра | `test_route_rooms.py` (43) | `test_rooms_book.py` (9), `test_etap.py` (11) | покрыто |
 | СВОР (консоль) | статус «по РД» против ВОР, цепочка редакций | `test_svor_link.py` (8) | `test_svor.py` (6), `test_svor_chain.py` (9), `test_make_links_report.py` (3) | покрыто |
-| Окно и API | контракт id/вызовов, сценарии комплекта | `test_controller.py` (20) | `test_webview_api.py` (14), `test_ui_contract.py` (7), `test_viewer.py` (12), `test_preview.py` (13) | покрыто; вид окна — вручную |
+| Окно и API | контракт id/вызовов, сценарии комплекта | `test_controller.py` (20) | `test_webview_api.py` (14), `test_webview_api_dialogs.py` (9), `test_ui_contract.py` (7), `test_viewer.py` (12), `test_preview.py` (13) | покрыто; вид окна — вручную |
+| Правки из окна | словарь заголовков и роли столбцов, справочник помещений (добавить/изменить/удалить), выгрузка/загрузка xlsx, тексты ошибок ввода | `test_controller_edits.py` (12) | `test_header_decisions.py` (10), `test_column_rules.py` (7), `test_reference_exchange.py`, `test_reference_store.py` | покрыто |
+| Папка результатов CLI | `data/exports/<имя_бд>` для `scripts/process_folder.py` | `test_exports.py` (2) | — | покрыто |
 | Настройки | слои `settings.json` и `state.json`, флаги | `test_config.py` (9) | `test_settings_layers.py` (9) | покрыто |
 | AI-клиент | Ask API и DeepSeek, кэш, ошибки | `test_ai_client.py` (16) | `test_ai_check_list.py` (1) | покрыто (сеть подменяется) |
 | Версии книг | `template_version`, `algorithm_version`, блокер | `test_versions.py` (9) | `test_kit_report.py` (8) | покрыто |
@@ -46,6 +48,7 @@
 | Несовместимые идентификаторы и ключи | `test_link_table.py` (ключ без даты), `test_cable_link.py` (HF ≠ FRHF) |
 | Внешние библиотеки (Excel, Word, сеть) | `test_excel_refresh.py`, `test_doc_converter.py`, `test_ai_client.py` — подменяются |
 | Экранирование и недопустимые знаки | `test_pq_model.py` (`ЛистыРД`/`NППРДСО`), `test_link_table.py` |
+| Ошибки ввода в правках из окна | `test_controller_edits.py` (дубль кода, пустой код, неверный «наземный/подземный», последний синоним, чужое имя, битый xlsx), `test_column_rules.py` |
 
 ## Что осталось без теста
 

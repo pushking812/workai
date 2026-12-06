@@ -40,7 +40,7 @@
 - Полный прогон (~2,5–3 мин): `$env:PYTHONUTF8=1; & $env:TEMP\workai_venv\Scripts\python.exe -m pytest -q`; без venv — системный Python 3.11, те же команды.
 - Один файл: тот же вызов с `tests/test_kzh.py`.
 - Правки только в `ui/`: `node --check ui/js/app.js` и `tests/test_ui_contract.py` (секунды), полный прогон не нужен.
-- Когда какой прогон — `tests/README.md` §«Какой прогон когда». Baseline 06.12: 890 passed, 4 skipped, 0 failed; покрытие `core/`+`api/` 89 %; пропуски и пробелы — `docs/testing_baseline.md`.
+- Когда какой прогон — `tests/README.md` §«Какой прогон когда». Baseline 06.12 (после этапа 5): 915 passed, 3 skipped, 2 failed (известные `test_golden`); покрытие `core/`+`api/` 89 %; пропуски и пробелы — `docs/testing_baseline.md`.
 
 ## 6. Область задачи → модуль → тест → детали
 
@@ -57,7 +57,7 @@
 | КЖ+СО | `core/cable_link.py`, `core/cable_docs.py` | `test_cable_link.py` | `docs/kzh.md` |
 | КЖ-ПОМ, трассы, этап | `core/rooms_book.py`, `core/route_rooms.py`, `core/etap.py` | `test_route_rooms.py`, `test_rooms_book.py`, `test_etap.py` | `docs/rooms.md` |
 | СВОР (консоль, в GUI не включён) | `core/svor.py`, `core/svor_link.py`, `core/svor_chain.py` | `test_svor_link.py`, `test_svor_chain.py` | `docs/backlog.md` |
-| Окно и API | `api/webview_api.py`, `api/controller.py`, `ui/js/app.js` | `test_controller.py`, `test_webview_api.py`, `test_ui_contract.py` | `docs/ARCHITECTURE.md` |
+| Окно и API | `api/webview_api.py`, `api/controller.py`, `ui/js/app.js` | `test_controller.py`, `test_webview_api.py`, `test_ui_contract.py`, `test_controller_edits.py`, `test_webview_api_dialogs.py` | `docs/ARCHITECTURE.md` |
 | Настройки | `core/config.py` | `test_config.py`, `test_settings_layers.py` | `settings.json` |
 | AI-клиент | `core/ai_client.py` | `test_ai_client.py` | `docs/error_reasons.md` |
 | Версии книг | `core/versions.py` | `test_versions.py` | `docs/ARCHITECTURE.md` |

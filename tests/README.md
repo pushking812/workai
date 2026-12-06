@@ -4,7 +4,7 @@
 
     $env:PYTHONUTF8=1; & $env:TEMP\workai_venv\Scripts\python.exe -m pytest -q
 
-Один файл: `... -m pytest -q tests/test_so_share.py`. Последний прогон (2026-12-06): 890 прошли, 4 пропущены, 0 упали, 137 с под `coverage` (105 с без него); покрытие `core/` + `api/` — 89 %, причины пропусков и пробелы — `docs/testing_baseline.md`. Матрица «поведение → тест» — `docs/test_matrix.md`. Если venv нет, те же команды работают системным Python 3.11. Полный прогон дольше 30 с — запускать через `Start-Process ... -RedirectStandardOutput` и опрашивать лог.
+Один файл: `... -m pytest -q tests/test_so_share.py`. Последний прогон (2026-12-06, этап 5 ТЗ): 915 прошли, 2 упали (`test_golden` на эталоне из продуктовых книг — известный пункт, решение владельца), 3 пропущены, 113 с без `coverage`; покрытие и причины пропусков — `docs/testing_baseline.md`. Матрица «поведение → тест» — `docs/test_matrix.md`. Если venv нет, те же команды работают системным Python 3.11. Полный прогон дольше 30 с — запускать через `Start-Process ... -RedirectStandardOutput` и опрашивать лог.
 
 Excel и Word тесты не запускают: обращение к ним подменяется. Часть тестов читает реальные документы из `РД/` (поиск по имени); если файла нет, тест пропускается или падает с понятным сообщением. Не удаляйте такие тесты, чините пути.
 
@@ -26,6 +26,9 @@ Excel и Word тесты не запускают: обращение к ним �
 - `test_scanner.py`, `test_scanner_lookalikes.py`, `test_folder_filters.py`, `test_search_manager.py` — поиск файлов.
 - `test_kits.py`, `test_kits_cipher.py`, `test_kits_homoglyph.py`, `test_ambiguous_versions.py` — комплекты и шифры.
 - `test_task_manager.py`, `test_controller.py`, `test_webview_api.py` — очередь задач, API-слой и мост PyWebView.
+- `test_controller_edits.py` — правки из окна (этап 5 ТЗ): `edit_dictionary` (все операции и ошибки), `apply_header_decisions` (assign/new/ignore/skip, `DictionaryError` в ответе), `get_header_roles`/`edit_column_rule` (неверное действие, тип, состав книги которого задаёт модель), `edit_reference` (здание/этаж/помещение: добавить, изменить, удалить, тексты ошибок ввода), `export_reference`/`import_reference` (расширение `.xlsx`, отмена, книга без листов, битый файл, загрузка в другой справочник), `open_document`, `list_subfolders`, `stop_tasks`, отказ `clear_database` во время работы.
+- `test_webview_api_dialogs.py` — диалоги моста PyWebView (этап 5 ТЗ): `FileDialog` нового API и константы `*_DIALOG` старого, отмена диалога, путь строкой и списком, `exit_app` останавливает поиск/задачи и закрывает окно; `webview` подменяется.
+- `test_exports.py` — папка результатов консольного разбора (`core/exports.py`): подпапка по имени БД, другой корень.
 
 ### Power Query и книга ВОР+СО
 - `test_query_builder.py`, `test_query_kits.py`, `test_vor_so_build.py` — кнопка «Сформировать запросы» (по типам документов и режим ВОР+СО).

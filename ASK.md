@@ -55,5 +55,5 @@
 - План и ход переработки: `docs/rework.md`, `docs/rework_plan.md`.
 - Открытые задачи и решения: `docs/backlog.md`; причины замечаний — `docs/error_reasons.md`.
 - Подсистемы: `docs/rooms.md`, `docs/kzh.md`, `docs/vor_so.md`, `docs/pq_parity.md`, `docs/header_roles.md`.
-- Тесты: `tests/README.md`; baseline и покрытие — `docs/testing_baseline.md`; скрипты: `scripts/README.md`.
+- Тесты: `tests/README.md`; baseline и покрытие — `docs/testing_baseline.md`; матрица «поведение → тест» — `docs/test_matrix.md`; архитектура и границы — `docs/ARCHITECTURE.md`; скрипты: `scripts/README.md`.
 - Память и контекст: `docs/ai-token-context.md` (ТЗ по сокращению постоянного контекста).

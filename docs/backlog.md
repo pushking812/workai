@@ -79,9 +79,10 @@
 - Бэкап: `data/` и `*.db` уже в `.gitignore`; копию app.db делает миграция, reference.db бэкапить отдельно (или «Выгрузить в xlsx…»).
 
 ## Мёртвые таблицы старого `data/app.db` (этап 7 REFACTORING_TZ, 06.12)
-- В рабочей `data/app.db` остались таблицы старых схем: `header_synonyms` (89 строк), `synonym_raw` (2), `ignored_headers` (0), `user_roles` (0), `column_rules` (0).
-- `core/database.py` (v12) их не создаёт, код не читает: словарь заголовков — `dictionary.json` (`core/header_dictionary.py`), правила столбцов — `core/column_rules.py`. Регресс-тест — `tests/test_schemas_db.py::test_init_has_no_legacy_tables`.
-- Удаление — только при следующей пересборке БД (решение владельца): `DROP TABLE` в старых базах отдельным скриптом либо пересборка с нуля. Рабочую БД не трогаем.
+- **Сделано 06.12 (решение владельца «чистить можно, БД пересобираема»):** из рабочей `data/app.db` удалены `header_synonyms` (было 89 строк), `synonym_raw` (2), `ignored_headers` (0), `user_roles` (0). Порядок: `PRAGMA integrity_check` → бэкап `VACUUM INTO data/backup/app_before_legacy_drop_20261206_135604.db` (24,5 МБ, `files` 233) → `DROP TABLE` → `VACUUM`. Итог: файл 24,8 → 24,5 МБ, `integrity_check` = ok, `foreign_key_check` пуст, счётчики прежние (`files` 233, `kits` 98, `document_tables` 239, `document_rows` 28 340, `reports` 442, `report_sources` 587, `links` 90, `schemas` 29). Тесты `test_schemas_db`/`test_documents_store`/`test_kits` — 29 passed.
+- `core/database.py` (v12) их не создавал и не создаёт, код не читал: словарь заголовков — `dictionary.json` (`core/header_dictionary.py`, базовый набор — константы `SEED_SYNONYMS`/`KZH_SYNONYMS`/`SO_SYNONYMS` в том же модуле). Регресс-тест — `tests/test_schemas_db.py::test_init_has_no_legacy_tables`.
+- `column_rules` — **не мёртвая**: создаётся лениво (`core/column_rules.py`, `CREATE TABLE IF NOT EXISTS`) и используется окном «Роли столбцов…» (`api/controller.py`, `column_rules.book_supported`/`set_rule`); в рабочей БД пустая, потому что правила не отличаются от умолчаний (`DEFAULT_BOOK`/`DEFAULT_DB`).
+- Осадок в архивных копиях (`data/backup/*.db`) останется, пока их не пересоберут или не удалят; рабочие файлы чистые.
 
 ## Лист `Ошибки` ВОР+СО: причины и ИИ (план 03.12, каждый шаг — по «да»)
 Сделано (коммиты `e18c782`, `d692b1b`): подсказка пары по марке, лист `Сводка` с «Заключением», сворачивание, колонка `Важность`, сведение по пункту СО (`ВОР+СО` в. 4–9). 1575 замечаний → 437 записей на 44 комплектах. Каталог причин по типам замечаний — `docs/error_reasons.md`.

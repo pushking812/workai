@@ -14,6 +14,11 @@
 она тоже сверяется значениями. Порядок строк `Пересечение` в PQ
 культуро-зависимый — этот лист сравнивается набором строк с кратностью.
 
+Эталон бывает двух видов: query-книги стенда (`СписокВОР`…, `run_kit_check.py build`)
+и продуктовые книги (`Метаданные | Данные | Сводная | Ошибки`). Этот тест сверяет
+только query-книги; продуктовый эталон уходит в `skip` с командой пересбора
+(продукт↔продукт сверяет `test_golden_compare`).
+
 Расхождение версий шаблона или алгоритма — блокер: эталон надо пересобрать
 (процедура — `docs/rework_plan.md`, этап 8).
 """
@@ -36,6 +41,9 @@ GOLDEN_ROOT = ROOT / "РД" / "_golden"
 MANIFEST_NAME = "эталон.json"
 DATA_DB_NAME = "данные.db"
 UNORDERED = ("Пересечение",)
+# Листы продуктовой книги (`core/kit_report.py`): эталон с таким составом — не query-книги.
+PRODUCT_SHEETS = ("Метаданные", "Данные", "Сводная", "Ошибки",
+                  "Пересечение", "Только_в_СО", "Только_в_ВОР", "Сводка")
 
 
 def _load(name: str):
@@ -69,6 +77,38 @@ def _expected_sheets(doc_type: str) -> list[str]:
     return [name for name in names if name]
 
 
+def _stand_sheets(doc_type: str) -> list[str]:
+    """Листы, которых нет в продуктовой книге: признак query-книги стенда."""
+    return [name for name in _expected_sheets(doc_type) if name not in PRODUCT_SHEETS]
+
+
+def _product_books(manifest_path: Path, books: list[dict]) -> list[str]:
+    """Типы книг эталона без листов стенда: эталон собран из продуктовых книг."""
+    product = []
+    for book in books:
+        path = manifest_path.parent / book["file"]
+        if not path.is_file():
+            continue
+        workbook = openpyxl.load_workbook(path, read_only=True)
+        try:
+            names = workbook.sheetnames
+        finally:
+            workbook.close()
+        if not set(names) & set(_stand_sheets(book["doc_type"])):
+            product.append(book["doc_type"])
+    return product
+
+
+def _product_golden_message(manifest_path: Path, books: list[str]) -> str:
+    return (f"эталон {manifest_path.parent.name} собран из продуктовых книг "
+            f"({', '.join(books)}; листы Метаданные/Данные/Сводная/Ошибки), а test_golden "
+            "сверяет query-книги стенда (СписокВОР, Справочники, ФайлBinary, "
+            "ДанныеДокументов, Связь_ВОР_СО); продукт↔продукт сверяет test_golden_compare. "
+            "Пересборка эталона из query-книг: python scripts/run_kit_check.py build <комплект> "
+            "→ python scripts/golden_collect.py <метка> --folder data/_pq_work/<метка>/books "
+            "--kit <подстрока> (docs/backlog.md, golden)")
+
+
 def _label_time(label: str) -> dt.datetime | None:
     try:
         return dt.datetime.strptime(label, "%Y%m%d_%H%M%S")
@@ -100,6 +140,12 @@ def test_golden_rebuild_matches(manifest_path, tmp_path):
         # эталон снят с прежних версий алгоритмов: сравнение невозможно, нужна пересборка
         # (docs/backlog.md, «Golden 29.11»); тест не маскирует расхождение данных.
         pytest.skip(_recollect(manifest_path, label))
+
+    product = _product_books(manifest_path, manifest["books"])
+    if product:
+        # эталон из продуктовых книг сверяет test_golden_compare; здесь были бы
+        # «нет листа СписокВОР…», а не расхождение данных (docs/backlog.md, golden).
+        pytest.skip(_product_golden_message(manifest_path, product))
 
     documents = [int(item["file_id"]) for item in manifest.get("documents") or []]
     if not documents:

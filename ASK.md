@@ -28,12 +28,13 @@
 - Настройки: `settings.json` (git) — пути от корня клона, типы, алиасы, флаги, `ui.*`; ключи AI и `viewer_geometry` — `%APPDATA%\workai\state.json` (`WORKAI_STATE_DIR`). Ключи, рабочие БД и документы в репозиторий не попадают.
 
 ## Состояние на 06.12.2026
+- 06.12 (golden закрыт): `test_golden` уходит в `skip` на эталоне из продуктовых книг (признак — нет листов стенда), расхождение данных по-прежнему падает. Разбор падений: продукты из снимка `данные.db` совпали с эталоном (6 книг, 0 отличий, `data/_logs/golden_product_check.py`). Детали — `docs/backlog.md`.
 - 06.12: этап 5 закрыт — 23 теста окна и CLI (`test_controller_edits`, `test_webview_api_dialogs`, `test_exports`), программный код не менялся; покрытие `api/controller.py` 86 %, `api/webview_api.py` 80 %, `core/exports.py` 100 %.
 - 06.12: этапы 6 и 8 закрыты — `stamp_parser.py` разделён (`text.py`, `doc_codes.py`, `filename_dates.py`, публичный импорт сохранён); итоговая сверка и отчёт — `docs/refactoring_report.md`; golden — решение владельца.
-- 06.12: этапы 1–4 `docs/REFACTORING_TZ.md` закрыты — baseline (`docs/testing_baseline.md`), карта `AGENTS.md`, архитектура (`docs/ARCHITECTURE.md`), матрица (`docs/test_matrix.md`). Этап 7 закрыт: ruff F401/F841 = 0, тест `test_init_has_no_legacy_tables`, три скрипта в `scripts/README.md`; мёртвые таблицы (`header_synonyms`, `synonym_raw`, `ignored_headers`, `user_roles`) удалены из рабочей `data/app.db` 06.12 с бэкапом `data/backup/app_before_legacy_drop_20261206_135604.db` (`column_rules` живёт: создаётся лениво, окно «Роли столбцов…»). Остались 5 (пробелы), 6 (крупные модули), 8 (итог). Экспликации — без `pdfplumber`; golden — в бэклоге, пересборка за владельцем.
-- 06.12: в git добавлены исходные документы 5 комплектов `РД/` — ЭС1 (3 редакции), СКС `Р-1`, СКС `Р-2`, ЭК, АПТ: 33 файла известных типов (ВОР, СО, КЖ), 12,7 МБ (`git add -f`, остальной `РД/` вне git); список — `data/_logs/rd_pick.py` (вне git).
+- 06.12: этапы 1–8 ТЗ закрыты — baseline, карта `AGENTS.md`, архитектура, матрица «поведение → тест», пробелы покрытия, разбор `stamp_parser`, мёртвый код, итог (`docs/refactoring_report.md`). Мёртвые таблицы удалены из `data/app.db` 06.12 (бэкап `data/backup/app_before_legacy_drop_20261206_135604.db`); `column_rules` живёт (окно «Роли столбцов…»). Экспликации — без `pdfplumber`; эталон из query-книг — за владельцем.
+- 06.12: в git добавлены документы 5 комплектов `РД/` — ЭС1, СКС `Р-1`, СКС `Р-2`, ЭК, АПТ (33 файла ВОР/СО/КЖ, 12,7 МБ, `git add -f`); остальной `РД/` вне git.
 - 06.12: миграции убраны (`core/database.py` — вариант B): нет `migrate_v9`/`migrate_v10`, `SCHEMA_V9–V11_VERSION`, `REFERENCE_DB_PATH` и ALTER-блоков; `files.kit_id` теперь в DDL; `init_db` создаёт схему v12 и отклоняет чужой `user_version` (0 без таблиц = новый файл) с текстом про пересборку. Тесты: `tests/test_db_version.py` (5), `test_migrate_v9.py` и `test_init_adds_schema_hash_to_old_files_table` удалены; документы — `ARCHITECTURE.md` §5, `test_matrix`, `tests/README`.
-- 06.12 (golden): эталон `РД/_golden/20261205_173408` собран из **продуктовых** книг (АПС Изм1, ЭС1 Изм1). `test_golden_compare` 12 passed; `test_golden` 2 failed — он ждёт эталон из query-книг (`run_kit_check build` → `golden_collect --folder data/_pq_work/<метка>/books`). Собрать/удалить/skip-защита — решение владельца.
+- 06.12 (golden): эталон `РД/_golden/20261205_173408` — продуктовые книги (АПС Изм1, ЭС1 Изм1), `test_golden_compare` 12 passed. `test_golden` на продуктовом эталоне теперь `skip` (см. выше); эталон из query-книг — за владельцем.
 - БД v12; справочник вынесен в `data/reference.db`; `ref_rooms.stage` — этап помещения (Э3/Э4/Э5 2-й очереди — «2»), `core/etap.py`; окно этап не показывает.
 - КЖ: трассы, коды позиций `#2`/`#3`, повторы обозначений на `Ошибки`; КЖ+СО — ключ «марка без сечения» (HF ≠ FRHF), бухты СО в метры; КЖ-ПОМ — помещения по этапу документа.
 - Трассы КЖ ↔ справочник: `core/route_rooms.py` (алиасы, актуальная редакция — старший номер изменения); остаток по актуальным редакциям 0.
@@ -42,8 +43,8 @@
 - Открытые пункты и закрытые решения — `docs/backlog.md`; новые задачи начинаю только по «да».
 
 ## Тесты
-- 06.12.2026 (полный набор, 107 файлов, после этапов 5–8): **915 passed, 3 skipped, 2 failed** — те же два `test_golden` на эталоне из продуктовых книг (решение владельца); 143 с под coverage (111–114 с без). Покрытие `core/`+`api/` — 89 %, не исполнено 1 142 оператора. Пропуски: нет эталонов АПТ и СВОР ЭС2, старый эталон golden 29.11.
-- 06.12 профильные прогоны по ходу правок: 153 passed (чистка `app.db`), 197 passed + 1 skipped (схема и миграции убраны), golden: compare 12 passed, `test_golden` 2 failed / 2 passed / 1 skipped.
+- 06.12.2026 (полный набор, 107 файлов, после golden-правки): **915 passed, 5 skipped, 0 failed**; 143 с под coverage (111–114 с без). Покрытие `core/`+`api/` — 89 %, не исполнено 1 142 оператора. Пропуски: нет эталонов АПТ и СВОР ЭС2, старый эталон golden 29.11, эталон из продуктовых книг (skip-защита 06.12).
+- 06.12 профильные прогоны по ходу правок: 153 passed (чистка `app.db`), 197 passed + 1 skipped (схема и миграции убраны), golden: compare 12 passed, `test_golden` 2 passed / 3 skipped (до правки — 2 failed).
 
 ## Куда идти (задача → начальные файлы)
 

@@ -2,11 +2,18 @@
 
 import datetime as dt
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
 
+from core import versions
+
 ROOT = Path(__file__).resolve().parents[1]
+# Книги комплектов — `data/reports/kits`; `data/queries` — папка стенда PQ,
+# оставлена запасным путём для старых раскладок.
+BOOK_FOLDERS = (ROOT / "data" / "reports" / "kits", ROOT / "data" / "queries")
+MANIFEST_NAME = "эталон.json"
 
 
 def _load(name: str):
@@ -148,20 +155,78 @@ def test_collect_kit_folders(tmp_path):
     assert Path(other["target"]) == tmp_path / "golden2" / "20260101_000000" / "ЕСТ-АПС_Изм1_2026-05-20"
 
 
-def test_golden_matches_current_books(tmp_path):
-    """Собранный эталон совпадает с книгой в `data/queries` (если эталон собран)."""
-    golden = ROOT / "РД" / "_golden"
-    labels = sorted(p.name for p in golden.glob("*")) if golden.is_dir() else []
-    if not labels:
-        pytest.skip("эталоны не собраны: python scripts/golden_collect.py")
-    checked = 0
-    # Книги лежат и прямо в метке, и в подкаталоге комплекта (этап 8).
-    for book in sorted(golden.rglob("*.xlsx")):
-        matches = sorted((ROOT / "data" / "queries").rglob(book.name))
-        if not matches:
+def _manifests() -> list[Path]:
+    root = ROOT / "РД" / "_golden"
+    return sorted(root.rglob(MANIFEST_NAME)) if root.is_dir() else []
+
+
+def _recollect(label: str, folder: Path) -> str:
+    return (f"эталон {label} собран другой версией — пересоберите его: "
+            f"python scripts/golden_collect.py {label} --folder \"{folder}\" --kit <комплект> "
+            "(docs/testing_baseline.md, «Пересборка эталона»)")
+
+
+def _stale(manifest: dict) -> bool:
+    """Эталон снят с прежних версий шаблона или алгоритмов."""
+    versions_info = manifest.get("versions") or {}
+    algorithms = versions_info.get("algorithms") or {}
+    return (versions_info.get("template") != versions.TEMPLATE_VERSION
+            or any(algorithms.get(book["doc_type"]) != versions.algorithm_version(book["doc_type"])
+                   for book in manifest.get("books") or []))
+
+
+def _kit_folder(manifest: dict) -> Path | None:
+    """Папка комплекта `<шифр>_Изм<N>_<дата>` (манифест пишет её поля)."""
+    kit = manifest.get("kit") or {}
+    if not kit.get("code"):
+        return None
+    name = f"{kit['code']}_Изм{kit.get('revision', 0)}_{kit.get('kit_date') or ''}"
+    for root in BOOK_FOLDERS:
+        if not root.is_dir():
             continue
-        result = compare.compare_books(str(book), str(matches[0]))
-        assert result["status"] == "equal", compare.describe(result)
-        checked += 1
+        matches = sorted(root.rglob(name))
+        if matches:
+            return matches[0]
+    return None
+
+
+def _latest_book(folder: Path, doc_type: str) -> Path | None:
+    """Самая свежая книга типа: имя `<тип>_<YYYYmmdd_HHMMSS>.xlsx`."""
+    best: tuple[str, Path] | None = None
+    for path in folder.glob(f"{doc_type}_*.xlsx"):
+        parts = path.stem.split("_")
+        if len(parts) < 3:
+            continue
+        stamp = "_".join(parts[-2:])
+        if best is None or stamp > best[0]:
+            best = (stamp, path)
+    return best[1] if best else None
+
+
+def test_golden_matches_current_books():
+    """Эталон совпадает с самой свежей книгой своего комплекта в `data/reports/kits`."""
+    manifests = _manifests()
+    if not manifests:
+        pytest.skip("эталоны не собраны: python scripts/golden_collect.py")
+    loaded = [(path, json.loads(path.read_text(encoding="utf-8"))) for path in manifests]
+    fresh = [(path, data) for path, data in loaded if not _stale(data)]
+    if not fresh:
+        pytest.skip(_recollect(manifests[-1].parent.name, BOOK_FOLDERS[0]))
+
+    checked, missing = 0, []
+    for manifest_path, manifest in fresh:
+        folder = _kit_folder(manifest)
+        if folder is None:
+            missing.append(f"{manifest_path.parent.name}: папки комплекта нет")
+            continue
+        for book in manifest.get("books") or []:
+            found = _latest_book(folder, book["doc_type"])
+            if found is None:
+                missing.append(f"{folder.name}/{book['doc_type']}")
+                continue
+            result = compare.compare_books(str(manifest_path.parent / book["file"]), str(found))
+            assert result["status"] == "equal", compare.describe(result)
+            checked += 1
     if not checked:
-        pytest.skip("в data/queries нет книг, совпадающих с эталоном")
+        reason = "; ".join(missing) if missing else "в эталоне нет книг"
+        pytest.skip(f"книг для сверки нет: {reason}")

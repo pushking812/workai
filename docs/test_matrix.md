@@ -31,7 +31,7 @@
 | AI-клиент | Ask API и DeepSeek, кэш, ошибки | `test_ai_client.py` (16) | `test_ai_check_list.py` (1) | покрыто (сеть подменяется) |
 | Версии книг | `template_version`, `algorithm_version`, блокер | `test_versions.py` (9) | `test_kit_report.py` (8) | покрыто |
 | PDF-экспликации | сверка с ручным CSV, запись xlsx | `test_rooms_to_excel.py` (2) | — | частично: `parse_pdf` и OCR без покрытия (решение 06.12 — в бэклог) |
-| Golden-эталон книг | пересборка из БД = эталон | `test_golden.py` (3) | `test_golden_compare.py` (12) | **пропуск**: эталон 29.11 устарел, `golden_compare` не видит `data/reports/kits` |
+| Golden-эталон книг | пересборка из БД = эталон; эталон = свежая книга комплекта | `test_golden.py` (3) | `test_golden_compare.py` (12) | **пропуск**: эталон 29.11 устарел — пересборка за владельцем |
 
 ## Негативные сценарии (ТЗ §4)
 

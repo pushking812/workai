@@ -220,7 +220,7 @@ def test_errors_no_reference_hint_by_mark_and_section():
 def test_errors_no_reference_hint_needs_mark_and_ignores_other_projects():
     """Без марки в ВОР подсказки нет; СО другого шифра не подходит; сечение, если есть с обеих сторон, обязано совпасть."""
     s = [so("2", "Кабель силовой экранированный ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
-    assert _no_ref_explanation([vor("a", "5.1", "Разработка грунта")], s) == \
+    assert _no_ref_explanation([vor("a", "5.1", "Работа без марки")], s) == \
         "NППРДСО пуст или ссылка не распознана."
     other = dict(s[0], ШифрПроекта="Другой")
     assert "Возможная пара" not in _no_ref_explanation(
@@ -229,7 +229,7 @@ def test_errors_no_reference_hint_needs_mark_and_ignores_other_projects():
         [vor("a", "5.1", "Монтаж кабеля ПвБПнг(А)-HF-3х120/35")], s)
     # русское слово с дефисом — не марка
     assert "Возможная пара" not in _no_ref_explanation(
-        [vor("a", "5.1", "Демонтаж устройств «пассажир-кассир»")],
+        [vor("a", "5.1", "Монтаж устройств «пассажир-кассир»")],
         [so("7", "Аппаратура «Пассажир-кассир» в составе", key="K7")])
 
 
@@ -243,7 +243,7 @@ def test_errors_no_reference_hint_lists_few_candidates():
 
 def test_errors_collapse_when_most_rows_have_no_reference():
     """Ссылок нет почти ни у кого: одна запись со счётчиком; строка с подсказкой по марке остаётся отдельно."""
-    v = [vor(f"a{i}", str(i), f"Разработка грунта {i}") for i in range(1, 9)]
+    v = [vor(f"a{i}", str(i), f"Без ссылки {i}") for i in range(1, 9)]
     v.append(vor("m", "9", "Монтаж кабеля ПвБПнг(А)-HF-3х70/35"))
     s = [so("2", "Кабель силовой ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
     header, rows = sheets.errors(v, s)
@@ -271,6 +271,51 @@ def test_errors_collapse_needs_count_and_share():
     texts = [row_of(header, row)["Пояснение"] for row in rows
              if row_of(header, row)["ТипПроблемы"] == "нет ссылки на СО"]
     assert len(texts) == 7 and not any(text.startswith("Свёрнуто") for text in texts)
+
+
+def test_work_without_so_dictionary_matches_word_start():
+    """Словарь «работа без ссылки»: демонтаж, измерения, грунт, погрузка, пробивка; грунтовка — отделочная работа."""
+    for name in ("Демонтаж кабеля", "ДЕМОНТАЖНЫЕ РАБОТЫ", "Измерение сопротивления изоляции",
+                 "Измерения и испытания", "Разработка грунта в отвал", "Погрузочно-разгрузочные работы",
+                 "Пробивка отверстий"):
+        assert sheets.work_without_so(name), name
+    for name in ("Грунтовка стен", "Грунтование основания", "Монтаж кабеля", "Прокладка кабеля", ""):
+        assert not sheets.work_without_so(name), name
+
+
+def test_errors_work_without_so_is_reference_type():
+    """Словарь: работа без ссылки — отдельный тип с пояснением; обычная строка остаётся «нет ссылки на СО»."""
+    v = [vor("a", "1", "Демонтаж кабеля"), vor("b", "2", "Монтаж кабеля")]
+    header, rows = sheets.errors_ranked(v, [])
+    found = {row_of(header, row)["НаименованиеВОР"]: row_of(header, row) for row in rows}
+    assert found["Демонтаж кабеля"]["ТипПроблемы"] == "работа без ссылки"
+    assert found["Демонтаж кабеля"]["Важность"] == "справочно"
+    assert "строк СО обычно нет" in found["Демонтаж кабеля"]["Пояснение"]
+    assert found["Монтаж кабеля"]["ТипПроблемы"] == "нет ссылки на СО"
+    assert sheets.importance("работа без ссылки") == "справочно"
+    # стендовая `errors` (сверка с PQ) правило Python не применяет
+    assert "работа без ссылки" not in problems(*sheets.errors(v, []))
+
+
+def test_errors_work_without_so_is_one_reference_record():
+    """Справочные «работа без ссылки» — одна запись на документ со счётчиком и важностью «справочно»."""
+    v = [vor(f"a{i}", str(i), f"Разработка грунта {i}") for i in range(1, 4)]
+    header, rows = sheets.errors_ranked(v, [])
+    found = [row_of(header, row) for row in rows
+             if row_of(header, row)["ТипПроблемы"] == "работа без ссылки"]
+    assert len(found) == 1
+    assert found[0]["Важность"] == "справочно" and found[0]["СтрокВОР"] == 3
+    assert found[0]["Пояснение"].startswith("Свёрнуто: работы, для которых строк СО обычно нет")
+    assert "3 из 3 строк ВОР" in found[0]["Пояснение"]
+
+
+def test_work_without_so_keeps_mark_hint():
+    """Подсказка по марке важнее словаря: строка остаётся «нет ссылки на СО» со ссылкой на пару."""
+    v = [vor("a", "5.1", "Демонтаж кабеля ПвБПнг(А)-HF-3х70/35")]
+    s = [so("2", "Кабель силовой экранированный ПвБПнг(А)-HF-3х70/35", key="K2", ed="м")]
+    header, rows = sheets.errors_ranked(v, s)
+    row = row_of(header, rows[0])
+    assert row["ТипПроблемы"] == "нет ссылки на СО" and "Возможная пара" in row["Пояснение"]
 
 
 def test_errors_ranked_adds_importance_and_sorts_by_it():
@@ -311,13 +356,16 @@ def test_summary_without_references_gives_one_conclusion():
     assert got[("ВОР", "Строк ВОР")] == 3
     assert got[("ВОР", "Строк с заполненной ссылкой на СО")] == 0
     assert got[("ВОР", "Связаны с пунктом СО")] == 0
-    assert got[("ВОР", "Не связаны: нет ссылки на СО")] == 3
+    assert got[("ВОР", "Не связаны: нет ссылки на СО")] == 1
+    assert got[("ВОР", "Не связаны: работа без ссылки (справочно)")] == 2
     assert got[("ВОР", "из них с подсказкой пары по марке")] == 1
     assert got[("СО", "Пунктов СО (различных номеров)")] == 1
     assert got[("СО", "Пунктов без ссылок из ВОР")] == 1
     header, errors = sheets.errors(v, s)
     assert got[("Замечания", "Всего")] == len(errors) == 3
-    assert got[("Замечания", "нет ссылки на СО")] == 3
+    # работы из словаря («разработка грунта», «измерение») — справочные, отдельный тип
+    assert got[("Замечания", "нет ссылки на СО")] == 1
+    assert got[("Замечания", "работа без ссылки")] == 2
 
 
 def test_summary_counts_linked_and_missing_points():

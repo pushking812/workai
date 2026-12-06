@@ -178,11 +178,50 @@ IMPORTANCE_BY_TYPE = {
     "связь по наименованию": IMPORTANCE_CHECK, "связь по наименованию неоднозначна": IMPORTANCE_CHECK,
     "нечётко": IMPORTANCE_CHECK, "по остатку": IMPORTANCE_CHECK, "связь без даты": IMPORTANCE_CHECK,
     "доля по КолВо": IMPORTANCE_CHECK, "нет ссылки на СО": IMPORTANCE_CHECK,
+    "работа без ссылки": IMPORTANCE_INFO,
     "много ВОР на одну строку СО": IMPORTANCE_INFO, "нет аналога (другая единица)": IMPORTANCE_INFO,
     "ВОР без доли": IMPORTANCE_INFO, "единицы разные": IMPORTANCE_INFO, "дубль в СО": IMPORTANCE_INFO,
 }
 # Книги продукта: `ERROR_COLUMNS` стенда PQ плюс `Важность`.
 ERROR_BOOK_COLUMNS = ERROR_COLUMNS + ("Важность",)
+
+# Работы, для которых строк СО обычно нет (решение владельца 06.12, каталог — `docs/error_reasons.md`):
+# демонтаж, измерения, земляные работы, погрузка, пробивка. Совпадение — по началу слова
+# наименования ВОР, регистр и «ё» не важны. «Грунтовка» и «грунтование» — отделочные работы
+# (материал в СО обычно есть), поэтому исключены.
+WORK_WITHOUT_SO = ("демонтаж", "измерени", "грунт", "погруз", "пробивк")
+WORK_WITHOUT_SO_SKIP = ("грунтовк", "грунтован")
+# Текст пояснения и свёртки для типа `работа без ссылки`.
+WORK_WITHOUT_SO_TEXT = ("работа, для которой строк СО обычно нет (демонтаж, измерения, земляные работы, "
+                        "погрузка, пробивка)")
+
+
+def work_without_so(name: Any) -> bool:
+    """Наименование ВОР — работа, для которой строк СО обычно нет (`WORK_WITHOUT_SO`)."""
+    text = _text(name).casefold().replace("ё", "е")
+    words = re.findall(r"[a-zа-я0-9]+", text)
+    if any(word.startswith(stem) for word in words for stem in WORK_WITHOUT_SO_SKIP):
+        return False
+    return any(word.startswith(stem) for word in words for stem in WORK_WITHOUT_SO)
+
+
+def reference_work_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Строки «нет ссылки на СО», где работа есть в словаре, — тип `работа без ссылки`.
+
+    Правило только Python (в `.pq` его нет, поэтому стендовая `errors` не меняется): такую
+    работу в СО обычно не включают, замечание справочное. Строка с подсказкой пары по марке
+    остаётся «нет ссылки на СО» — подсказка важнее словаря.
+    """
+    out: list[dict[str, Any]] = []
+    for record in records:
+        if (record.get("ТипПроблемы") == "нет ссылки на СО"
+                and "Возможная пара" not in _text(record.get("Пояснение"))
+                and work_without_so(record.get("НаименованиеВОР"))):
+            record = dict(record, ТипПроблемы="работа без ссылки",
+                          Пояснение=WORK_WITHOUT_SO_TEXT[:1].upper() + WORK_WITHOUT_SO_TEXT[1:] +
+                          ": проверьте, если СО эту работу содержит.")
+        out.append(record)
+    return out
 
 
 def importance(problem: Any) -> str:
@@ -200,6 +239,7 @@ def errors_ranked(vor_rows: list[dict[str, Any]],
     """
     vor_rows, so_rows = link_table.filtered(vor_rows, so_rows)
     records, pairs = _prepared(vor_rows, so_rows)
+    records = reference_work_records(records)
     shown = _sheet_records(records, pairs, vor_rows, so_rows)
     ranked = [[record.get(name, "") for name in ERROR_COLUMNS] + [_record_importance(record)]
               for record in shown]
@@ -245,7 +285,8 @@ def _error_records(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]
 # замечания, который в документе повторяется на большую часть строк, показывается одной
 # записью со счётчиком. Основа счёта — строки ВОР (`"vor"`) или пункты СО (`"so"`).
 COLLAPSE_BASIS = {
-    "нет ссылки на СО": "vor", "нет аналога (другая единица)": "vor", "ВОР без доли": "vor",
+    "нет ссылки на СО": "vor", "работа без ссылки": "vor",
+    "нет аналога (другая единица)": "vor", "ВОР без доли": "vor",
     "единицы разные": "vor", "дубль в СО": "vor", "доля по КолВо": "vor",
     "много ВОР на одну строку СО": "so", "дубль номера в СО": "so",
 }
@@ -257,6 +298,8 @@ _COLLAPSE_TEXT = {
     "нет ссылки на СО": ("{n} из {total} строк ВОР без ссылки на СО (в колонке со ссылкой на СО "
                          "пусто или ссылка не распознана); построчно не показаны, строки с подсказкой пары по марке "
                          "вынесены отдельно."),
+    "работа без ссылки": ("работы, для которых строк СО обычно нет (демонтаж, измерения, земляные работы, "
+                          "погрузка, пробивка): {n} из {total} строк ВОР; суммы и связь не затронуты."),
     "много ВОР на одну строку СО": ("На {n} из {total} пунктов СО ссылается больше строк ВОР, чем в них "
                                     "строк СО. Суммируйте СО по СО_УчтеноОдинРаз."),
     "дубль номера в СО": ("В СО повторяются {n} из {total} номеров пунктов. Связь с ВОР идёт по "
@@ -982,6 +1025,7 @@ def summary(vor_rows: list[dict[str, Any]],
     links = link_table.link_rows(vor_rows, so_rows, numbered)
     names = name_link.name_match(vor_rows, so_rows, numbered)
     records, pairs = _prepared(vor_rows, so_rows)
+    records = reference_work_records(records)
     error_rows = [[record.get(name, "") for name in ERROR_COLUMNS] for record in records]
     shown = _sheet_records(records, pairs, vor_rows, so_rows)
     collapsed_rows = len(shown)
@@ -1019,6 +1063,7 @@ def summary(vor_rows: list[dict[str, Any]],
         ["ВОР", "Связаны с пунктом СО", len(linked_ids & vor_ids)],
         ["ВОР", "из них по наименованию", len(by_name & linked_ids & vor_ids)],
         ["ВОР", "Не связаны: нет ссылки на СО", counts.get("нет ссылки на СО", 0)],
+        ["ВОР", "Не связаны: работа без ссылки (справочно)", counts.get("работа без ссылки", 0)],
         ["ВОР", "из них с подсказкой пары по марке", hinted],
         ["ВОР", "Не связаны: пункт СО не найден", counts.get("пункт СО не найден", 0)],
         ["СО", "Строк СО", len(so_rows)],

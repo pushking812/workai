@@ -18,18 +18,13 @@ DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 # (схему меняем пересборкой) их не стирает. Путь можно переопределить переменной
 # окружения, иначе файл лежит рядом с app.db.
 REFERENCE_DB_NAME = "reference.db"
-REFERENCE_DB_PATH = os.path.join(os.path.dirname(DB_PATH), REFERENCE_DB_NAME)
 # Метка типа файла (PRAGMA application_id): app.db — документы, reference.db — справочник.
 # По ней `reference_store.ensure_tables` отказывается создавать ref_* в документной БД.
 APP_APPLICATION_ID = 0x574B4149        # "WKAI"
 REFERENCE_APPLICATION_ID = 0x574B5246  # "WKRF"
 SCHEMA_VERSION = 12
-# Версия, где комплект — папка: ключ (шифр, изм., папка), дата комплекта — производное поле.
-SCHEMA_V11_VERSION = 11
-# Версия, убравшая колонку files.csv_path: данные документа живут только в БД.
-SCHEMA_V10_VERSION = 10
-# Версия, добавившая данные документов и отчёты в БД (ТЗ на переработку workai).
-SCHEMA_V9_VERSION = 9
+# Схема не мигрируется: `init_db` создаёт таблицы текущей версии, а файл
+# чужой схемы отклоняет (БД пересобирается — `docs/ARCHITECTURE.md`).
 
 CREATE_FILES_TABLE = """
 CREATE TABLE IF NOT EXISTS files (
@@ -52,6 +47,7 @@ CREATE TABLE IF NOT EXISTS files (
     variant_group   TEXT,
     is_current      INTEGER NOT NULL DEFAULT 1,
     schema_hash     TEXT,
+    kit_id          INTEGER,
     meta_json       TEXT,
     created_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(hash, path)
@@ -432,70 +428,40 @@ def init_ref(db_path: str | None = None, seed: bool = True,
 
 
 def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Создаёт таблицы files и schemas и индексы, если их ещё нет.
+    """Создаёт таблицы схемы v12 и индексы; файл чужой схемы отклоняет.
 
+    Таблицы: `files`, `schemas`, `kits`, `document_tables`, `document_rows`,
+    `reports`, `report_sources`, `links`, `resolutions` + индексы. Миграций нет:
+    БД пересобирается, поэтому файл с `user_version` не 0/12 (или с незнакомыми
+    таблицами при нулевой версии) даёт RuntimeError вместо тихой правки.
     Справочник заголовков в БД не живёт: его источник — `dictionary.json`
     (`core.header_dictionary`), базовый набор — константы этого модуля.
     """
     connection = get_connection(db_path)
+    version = connection.execute("PRAGMA user_version").fetchone()[0]
+    tables = {row["name"] for row in
+              connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    # 0 — новый файл: так выглядят пустые БД тестов и свежий app.db.
+    if version != SCHEMA_VERSION and not (version == 0 and tables <= {"sqlite_sequence"}):
+        connection.close()
+        raise RuntimeError(
+            f"БД старой схемы: {db_path or DB_PATH} (user_version = {version}, "
+            f"ожидается {SCHEMA_VERSION} или новая). Схема меняется пересборкой: "
+            "перенесите файл в data/backup и соберите БД заново "
+            "(«Найти документы» → «Сохранить»)."
+        )
     _mark_application(connection, APP_APPLICATION_ID)
     connection.execute(CREATE_FILES_TABLE)
     connection.execute(CREATE_SCHEMAS_TABLE)
     for statement in CREATE_V9_TABLES:
         connection.execute(statement)
-    # БД, созданные до Этапа 2, могут не иметь колонки schema_hash.
-    existing = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
-    if "schema_hash" not in existing:
-        connection.execute("ALTER TABLE files ADD COLUMN schema_hash TEXT")
-    if "meta_json" not in existing:
-        connection.execute("ALTER TABLE files ADD COLUMN meta_json TEXT")
-    if "kit_id" not in existing:
-        # Версия 9: документ привязан к комплекту (шифр + изм. + дата).
-        connection.execute("ALTER TABLE files ADD COLUMN kit_id INTEGER")
     for statement in CREATE_INDEXES:
         connection.execute(statement)
     for statement in CREATE_V9_INDEXES:
         connection.execute(statement)
-    # БД до 2026-11-22 не помнят, какие колонки отброшены при разборе.
-    document_columns = {row["name"] for row in connection.execute("PRAGMA table_info(document_tables)")}
-    if "dropped_json" not in document_columns:
-        connection.execute(
-            "ALTER TABLE document_tables ADD COLUMN dropped_json TEXT NOT NULL DEFAULT '[]'"
-        )
-    previous_version = connection.execute("PRAGMA user_version").fetchone()[0]
     connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
     connection.commit()
-    if previous_version < SCHEMA_V9_VERSION:
-        migrate_v9(connection)
-    if previous_version < SCHEMA_V10_VERSION:
-        migrate_v10(connection)
     return connection
-
-
-def migrate_v9(connection: sqlite3.Connection) -> None:
-    """БД версии 8 -> 9: таблицы данных документа, отчётов, связей и решений.
-
-    Таблицы создаются заново (idempotent), существующие записи `files` не
-    меняются: `kit_id` заполняется при сохранении документа.
-    """
-    for statement in CREATE_V9_TABLES:
-        connection.execute(statement)
-    for statement in CREATE_V9_INDEXES:
-        connection.execute(statement)
-    connection.commit()
-
-
-def migrate_v10(connection: sqlite3.Connection) -> None:
-    """БД версии 9 -> 10: колонка `files.csv_path` удаляется.
-
-    CSV в пайплайне больше нет: данные документа читаются из `document_tables`,
-    книги запросов собираются из БД. Колонка удаляется, если она есть (новая БД
-    создаётся уже без неё).
-    """
-    existing = {row["name"] for row in connection.execute("PRAGMA table_info(files)")}
-    if "csv_path" in existing:
-        connection.execute("ALTER TABLE files DROP COLUMN csv_path")
-    connection.commit()
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

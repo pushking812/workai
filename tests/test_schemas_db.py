@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sqlite3
-
 from core import database as db
 
 
@@ -37,17 +35,6 @@ def test_files_linked_to_schema(tmp_path):
     db.save_schema(con, "h1", ["a"], ["A"])
     db.set_file_schema_hash(con, first, "h1")
     assert [f["id"] for f in db.get_files_by_schema(con, "h1")] == [first]
-
-
-def test_init_adds_schema_hash_to_old_files_table(tmp_path):
-    path = str(tmp_path / "old.db")
-    old = sqlite3.connect(path)
-    old.execute(db.CREATE_FILES_TABLE.replace("    schema_hash     TEXT,\n", ""))
-    old.commit()
-    old.close()
-    con = db.init_db(path)
-    columns = {row["name"] for row in con.execute("PRAGMA table_info(files)")}
-    assert "schema_hash" in columns
 
 
 def test_init_has_no_legacy_tables(tmp_path):

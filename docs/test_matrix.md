@@ -13,7 +13,7 @@
 | Тип документа | тип по штампу и по имени | `test_doc_types.py` (12) | `test_type_aliases.py` (4), `test_type_probe.py` (5) | покрыто |
 | Автонумерация Word | нумерация Word → текст на копии | `test_numbering_fix.py` (6) | `test_numbering_shared_abstract.py` (1) | частично: 2 skip (нет файлов АПТ и СВОР ЭС2) |
 | Заголовки и роли столбцов | канонические имена, синонимы, «в книгу / только в БД» | `test_header_profiles.py` (23) | `test_header_synonyms.py` (6), `test_synonyms_v4–v12` (14), `test_header_decisions.py` (10), `test_header_roles.py` (9), `test_column_rules.py` (7), `test_dictionary_file.py` (6), `test_exact_match.py` (4), `test_fuzzy_match.py` (9) | покрыто |
-| БД: схема и миграции | таблицы, `application_id`, миграции, очистка | `test_schemas_db.py` (4) | `test_schema_hash.py` (4), `test_migrate_v9.py` (4), `test_documents_store.py` (8), `test_store_tables.py` (5), `test_reference_db.py` (8) | покрыто |
+| БД: схема и версия | таблицы, `application_id`, отказ чужой схеме, очистка | `test_schemas_db.py` (4) | `test_db_version.py` (5), `test_schema_hash.py` (4), `test_documents_store.py` (8), `test_store_tables.py` (5), `test_reference_db.py` (8) | покрыто |
 | Комплекты и шифры | ключ шифр + изм. + папка, дата комплекта | `test_kits.py` (16) | `test_kits_cipher.py` (3), `test_kits_homoglyph.py` (1), `test_ambiguous_versions.py` (3), `test_kit_books_lookup.py` (4) | покрыто |
 | Поиск и очередь | скан папок, регистрация, остановка | `test_scanner.py` (5) | `test_scanner_lookalikes.py` (2), `test_folder_filters.py` (6), `test_search_manager.py` (6), `test_registrar.py` (5), `test_task_manager.py` (7) | покрыто |
 | Импорт документа в БД | разбор → строки БД, `.doc` = `.docx` | `test_store_tables.py` (5) | `test_doc_converter.py` (7), `test_document_report.py` (8) | покрыто |
@@ -38,7 +38,7 @@
 | Сценарий | Где проверено |
 |---|---|
 | Пустой комплект или пустой набор данных | `test_sheets.py` (пустой комплект), `test_kit_report.py`, `test_reconcile_totals_empty_link.py` |
-| Повторный запуск и идемпотентность | `test_kit_report.py` (`reused`), `test_force_modes.py`, `test_migrate_v9.py`, `test_task_manager.py` |
+| Повторный запуск и идемпотентность | `test_kit_report.py` (`reused`), `test_force_modes.py`, `test_db_version.py`, `test_task_manager.py` |
 | Пустая связь или лист | `test_reconcile_totals_empty_link.py`, `test_merge_reports.py` |
 | Нечисловые и «сложные» объёмы | `test_pq_model.py` (разбор `КолВо`), `test_so_allocation.py`, `test_number_clean.py` |
 | Отсутствующие обязательные поля | `test_store_tables.py` (`mapping_unresolved`), `test_documents_store.py` |

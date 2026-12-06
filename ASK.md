@@ -24,12 +24,13 @@
 - Готовность книги: `template_version = "python"` + `algorithm_version` по типу (`core/versions.py`): ВОР/СО `3`, ВОР+СО `11`, КЖ `8`, КЖ+СО `8`, КЖ-ПОМ `4`.
 - Книги комплекта — `data/reports/kits/<шифр>_Изм<N>_<дата>/<тип>_<штамп>.xlsx`; объединённые — `data/reports/_merged/`; листы `Метаданные | Данные | Сводная | Ошибки` (+профильные у ВОР+СО, КЖ+СО, КЖ-ПОМ).
 - Комплект = шифр + номер изменения из пути + папка; дата комплекта — мода дат штампов документов папки (`documents_store.refresh_kit_date(s)`); при равенстве берётся поздняя.
-- Схему БД меняем пересборкой (`core/database.py`); справочник помещений — отдельная `data/reference.db` (через `ATTACH` как `app`).
+- Схему БД меняем пересборкой (`core/database.py`; миграций нет — `init_db` отклоняет файл с чужим `user_version` и просит пересобрать); справочник помещений — отдельная `data/reference.db` (через `ATTACH` как `app`).
 - Настройки: `settings.json` (git) — пути от корня клона, типы, алиасы, флаги, `ui.*`; ключи AI и `viewer_geometry` — `%APPDATA%\workai\state.json` (`WORKAI_STATE_DIR`). Ключи, рабочие БД и документы в репозиторий не попадают.
 
 ## Состояние на 06.12.2026
 - 06.12: этапы 1–4 `docs/REFACTORING_TZ.md` закрыты — baseline (`docs/testing_baseline.md`), карта `AGENTS.md`, архитектура (`docs/ARCHITECTURE.md`), матрица (`docs/test_matrix.md`). Этап 7 закрыт: ruff F401/F841 = 0, тест `test_init_has_no_legacy_tables`, три скрипта в `scripts/README.md`; мёртвые таблицы (`header_synonyms`, `synonym_raw`, `ignored_headers`, `user_roles`) удалены из рабочей `data/app.db` 06.12 с бэкапом `data/backup/app_before_legacy_drop_20261206_135604.db` (`column_rules` живёт: создаётся лениво, окно «Роли столбцов…»). Остались 5 (пробелы), 6 (крупные модули), 8 (итог). Экспликации — без `pdfplumber`; golden — в бэклоге, пересборка за владельцем.
 - 06.12: в git добавлены исходные документы 5 комплектов `РД/` — ЭС1 (3 редакции), СКС `Р-1`, СКС `Р-2`, ЭК, АПТ: 33 файла известных типов (ВОР, СО, КЖ), 12,7 МБ (`git add -f`, остальной `РД/` вне git); список — `data/_logs/rd_pick.py` (вне git).
+- 06.12: миграции убраны (`core/database.py` — вариант B): нет `migrate_v9`/`migrate_v10`, `SCHEMA_V9–V11_VERSION`, `REFERENCE_DB_PATH` и ALTER-блоков; `files.kit_id` теперь в DDL; `init_db` создаёт схему v12 и отклоняет чужой `user_version` (0 без таблиц = новый файл) с текстом про пересборку. Тесты: `tests/test_db_version.py` (5), `test_migrate_v9.py` и `test_init_adds_schema_hash_to_old_files_table` удалены; документы — `ARCHITECTURE.md` §5, `test_matrix`, `tests/README`.
 - БД v12; справочник вынесен в `data/reference.db`; `ref_rooms.stage` — этап помещения (Э3/Э4/Э5 2-й очереди — «2»), `core/etap.py`; окно этап не показывает.
 - КЖ: трассы, коды позиций `#2`/`#3`, повторы обозначений на `Ошибки`; КЖ+СО — ключ «марка без сечения» (HF ≠ FRHF), бухты СО в метры; КЖ-ПОМ — помещения по этапу документа.
 - Трассы КЖ ↔ справочник: `core/route_rooms.py` (алиасы, актуальная редакция — старший номер изменения); остаток по актуальным редакциям 0.
@@ -39,7 +40,8 @@
 
 ## Тесты
 - 06.12.2026 (полный набор, 103 файла; из-за лимита 30 с на команду — частями по 10 файлов, сумма): **891 passed, 4 skipped, 0 failed**; покрытие `core/`+`api/` — 89 % (`docs/testing_baseline.md`). Пропуски: эталон golden 29.11 устарел, `golden_compare` ищет книги в `data/queries`, нет эталонов АПТ и СВОР ЭС2.
-- 06.12 (конец сессии): после чистки мёртвых таблиц `app.db` — профильные 153 passed (`test_schemas_db`, `test_migrate_v9`, `test_documents_store`, `test_store_tables`, `test_kits`, `test_reference_db`, `test_kit_books_lookup`, `test_kit_report`, `test_versions`, `test_kzh`, `test_rooms_book`, `test_route_rooms`, `test_ui_contract`). Код не менялся, полный набор в этой сессии не перегонялся (лимит 30 с на команду).
+- 06.12 (чистка `app.db`): профильные 153 passed (`test_schemas_db`, `test_documents_store`, `test_store_tables`, `test_kits`, `test_reference_db`, `test_kit_books_lookup`, `test_kit_report`, `test_versions`, `test_kzh`, `test_rooms_book`, `test_route_rooms`, `test_ui_contract`).
+- 06.12 (вариант B, без миграций): профильные 197 passed, 1 skipped (`test_db_version`, `test_schemas_db`, `test_schema_hash`, `test_reference_db`, `test_documents_store`, `test_store_tables`, `test_kits`, `test_kit_report`, `test_force_modes`, `test_task_manager`, `test_column_rules`, `test_dictionary_file`, `test_versions`, `test_golden`, `test_query_builder`, `test_kzh`, `test_rooms_book`, `test_controller`, `test_cable_link`); ruff по правленым файлам чисто. Полный набор не гонялся (лимит 30 с на команду).
 
 ## Куда идти (задача → начальные файлы)
 
@@ -62,5 +64,4 @@
 - Открытые задачи и решения: `docs/backlog.md`; причины замечаний — `docs/error_reasons.md`.
 - Подсистемы: `docs/rooms.md`, `docs/kzh.md`, `docs/vor_so.md`, `docs/pq_parity.md`, `docs/header_roles.md`.
 - Тесты: `tests/README.md`; baseline и покрытие — `docs/testing_baseline.md`; матрица «поведение → тест» — `docs/test_matrix.md`; архитектура и границы — `docs/ARCHITECTURE.md`; скрипты: `scripts/README.md`.
-- Переезд рабочего места (что не в git, команды, проверка) — `docs/move_workplace.md`.
 - Память и контекст: `docs/ai-token-context.md` (ТЗ по сокращению постоянного контекста).

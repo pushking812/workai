@@ -55,4 +55,5 @@ def test_real_sds_full_report(tmp_path):
     wb = openpyxl.load_workbook(out)
     assert set(wb.sheetnames) == {"СВОР_Статусы", "СВОР_ВОР", "КЖ_СО"}
     stat = [r[0].value for r in wb["СВОР_ВОР"].iter_rows(min_row=2)]
-    assert stat.count("объёмы совпали") >= 100
+    # статусы пары СВОР-ВОР задаёт core/svor_link.link: «совпало», а не «объёмы совпали» из КЖ-СО
+    assert stat.count("совпало") >= 100

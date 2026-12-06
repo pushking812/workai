@@ -15,7 +15,15 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import pdfplumber
+
+def _open_pdf(path):
+    """`pdfplumber` грузится по требованию: сверка и разбор без PDF идут без пакета."""
+    try:
+        import pdfplumber
+    except ImportError as exc:  # pragma: no cover - зависит от окружения
+        raise RuntimeError(
+            "для разбора PDF нужен пакет pdfplumber: pip install pdfplumber") from exc
+    return pdfplumber.open(path)
 
 OCR_DPI = 200
 GRID_SETTINGS = {
@@ -524,7 +532,7 @@ def parse_pdf(path: str | Path, ref=None) -> ParsedDoc:
         base["Наземный_подземный"] = ground_state(ref, b, base["Этаж_код"])
     if not b:
         doc.notes.append("здание не определено по имени файла")
-    with pdfplumber.open(path) as pdf:
+    with _open_pdf(path) as pdf:
         page = pdf.pages[0]
         text = page.extract_text() or ""
         vector = len(page.chars) < 30

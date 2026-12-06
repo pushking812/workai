@@ -29,7 +29,7 @@
 
 ## Состояние на 06.12.2026
 - 06.12: этап 5 закрыт — 23 теста окна и CLI (`test_controller_edits`, `test_webview_api_dialogs`, `test_exports`), программный код не менялся; покрытие `api/controller.py` 86 %, `api/webview_api.py` 80 %, `core/exports.py` 100 %.
-- 06.12: этап 6 закрыт — `stamp_parser.py` разделён: `text.py` (`clean_text`), `doc_codes.py` (шифр: `parse_doc_code`, проверки), `filename_dates.py` (даты и номер изменения из имени файла); публичный импорт через `stamp_parser` сохранён, поведение прежнее. Остался этап 8 (итоговая сверка и отчёт); golden — решение владельца.
+- 06.12: этапы 6 и 8 закрыты — `stamp_parser.py` разделён (`text.py`, `doc_codes.py`, `filename_dates.py`, публичный импорт сохранён); итоговая сверка и отчёт — `docs/refactoring_report.md`; golden — решение владельца.
 - 06.12: этапы 1–4 `docs/REFACTORING_TZ.md` закрыты — baseline (`docs/testing_baseline.md`), карта `AGENTS.md`, архитектура (`docs/ARCHITECTURE.md`), матрица (`docs/test_matrix.md`). Этап 7 закрыт: ruff F401/F841 = 0, тест `test_init_has_no_legacy_tables`, три скрипта в `scripts/README.md`; мёртвые таблицы (`header_synonyms`, `synonym_raw`, `ignored_headers`, `user_roles`) удалены из рабочей `data/app.db` 06.12 с бэкапом `data/backup/app_before_legacy_drop_20261206_135604.db` (`column_rules` живёт: создаётся лениво, окно «Роли столбцов…»). Остались 5 (пробелы), 6 (крупные модули), 8 (итог). Экспликации — без `pdfplumber`; golden — в бэклоге, пересборка за владельцем.
 - 06.12: в git добавлены исходные документы 5 комплектов `РД/` — ЭС1 (3 редакции), СКС `Р-1`, СКС `Р-2`, ЭК, АПТ: 33 файла известных типов (ВОР, СО, КЖ), 12,7 МБ (`git add -f`, остальной `РД/` вне git); список — `data/_logs/rd_pick.py` (вне git).
 - 06.12: миграции убраны (`core/database.py` — вариант B): нет `migrate_v9`/`migrate_v10`, `SCHEMA_V9–V11_VERSION`, `REFERENCE_DB_PATH` и ALTER-блоков; `files.kit_id` теперь в DDL; `init_db` создаёт схему v12 и отклоняет чужой `user_version` (0 без таблиц = новый файл) с текстом про пересборку. Тесты: `tests/test_db_version.py` (5), `test_migrate_v9.py` и `test_init_adds_schema_hash_to_old_files_table` удалены; документы — `ARCHITECTURE.md` §5, `test_matrix`, `tests/README`.
@@ -42,7 +42,7 @@
 - Открытые пункты и закрытые решения — `docs/backlog.md`; новые задачи начинаю только по «да».
 
 ## Тесты
-- 06.12.2026 (полный набор, 107 файлов, после этапов 5–6): **915 passed, 3 skipped, 2 failed** — те же два `test_golden` на эталоне из продуктовых книг (решение владельца); 139 с под coverage (111–114 с без). Покрытие `core/`+`api/` — 89 %, не исполнено 1 142 оператора. Пропуски: нет эталонов АПТ и СВОР ЭС2, старый эталон golden 29.11.
+- 06.12.2026 (полный набор, 107 файлов, после этапов 5–8): **915 passed, 3 skipped, 2 failed** — те же два `test_golden` на эталоне из продуктовых книг (решение владельца); 143 с под coverage (111–114 с без). Покрытие `core/`+`api/` — 89 %, не исполнено 1 142 оператора. Пропуски: нет эталонов АПТ и СВОР ЭС2, старый эталон golden 29.11.
 - 06.12 профильные прогоны по ходу правок: 153 passed (чистка `app.db`), 197 passed + 1 skipped (схема и миграции убраны), golden: compare 12 passed, `test_golden` 2 failed / 2 passed / 1 skipped.
 
 ## Куда идти (задача → начальные файлы)
@@ -63,6 +63,7 @@
 
 ## Профильные документы
 - План и ход переработки: `docs/rework.md`, `docs/rework_plan.md`.
+- Итог рефакторинга по ТЗ: `docs/refactoring_report.md`.
 - Открытые задачи и решения: `docs/backlog.md`; причины замечаний — `docs/error_reasons.md`.
 - Подсистемы: `docs/rooms.md`, `docs/kzh.md`, `docs/vor_so.md`, `docs/pq_parity.md`, `docs/header_roles.md`.
 - Тесты: `tests/README.md`; baseline и покрытие — `docs/testing_baseline.md`; матрица «поведение → тест» — `docs/test_matrix.md`; архитектура и границы — `docs/ARCHITECTURE.md`; скрипты: `scripts/README.md`.

@@ -40,7 +40,7 @@
 - Полный прогон (~2,5–3 мин): `$env:PYTHONUTF8=1; & $env:TEMP\workai_venv\Scripts\python.exe -m pytest -q`; без venv — системный Python 3.11, те же команды.
 - Один файл: тот же вызов с `tests/test_kzh.py`.
 - Правки только в `ui/`: `node --check ui/js/app.js` и `tests/test_ui_contract.py` (секунды), полный прогон не нужен.
-- Когда какой прогон — `tests/README.md` §«Какой прогон когда». Baseline 06.12 (после этапа 5): 915 passed, 3 skipped, 2 failed (известные `test_golden`); покрытие `core/`+`api/` 89 %; пропуски и пробелы — `docs/testing_baseline.md`.
+- Когда какой прогон — `tests/README.md` §«Какой прогон когда». Baseline 06.12 (после этапов 5–8): 915 passed, 3 skipped, 2 failed (известные `test_golden`); покрытие `core/`+`api/` 89 %; пропуски и пробелы — `docs/testing_baseline.md`.
 
 ## 6. Область задачи → модуль → тест → детали
 

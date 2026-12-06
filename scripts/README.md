@@ -270,6 +270,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pq_eval.ps1 -Workboo
 
     python scripts/probe_paren.py [--out папка] [папка, по умолчанию ВОР]
 
+### cable_link_report.py и svor_report.py
+
+Узкие отчёты по одному документу (без книги ВОР+СО); полный отчёт по связям — `make_links_report.py`.
+
+- `cable_link_report.py` — связь КЖ и СО по марке и сечению: сводка и (с `--rows`) таблица пар.
+
+    python -I -X utf8 scripts/cable_link_report.py <КЖ.docx> <СО.docx> [--rows]
+
+- `svor_report.py` — СВОР по статусам и цветам, замечания, где цвет не подходит к числам.
+
+    python -I -X utf8 scripts/svor_report.py <СВОР.docx> [<СВОР.docx> ...] [--rows]
+
+### check_merged.py
+Проверка объединённых книг `_merged` без Excel: имя книги, состав и порядок листов, строки `Данные` = сумма строк `Данные` книг комплектов. `--code` — подстрока шифра, `--type` — тип отчёта (можно несколько).
+
+    python -m scripts.check_merged [--db data/app.db] [--out data/reports/_merged] [--code <шифр>] [--type <тип>]
+
 ## Помещения и справочник (подробно: `docs/rooms.md`)
 
 ### rooms_to_excel.py

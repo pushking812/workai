@@ -100,6 +100,32 @@ def list_kits(connection: Any) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
+def previous_revision_files(connection: Any, code: str | None, revision: int | None,
+                            doc_type: str) -> list[int]:
+    """Документы типа `doc_type` в комплектах того же шифра с изменением на единицу меньше.
+
+    Нужны для сравнения с предыдущей редакцией: лист `Ошибки` книги `ВОР+СО`
+    (причина группового сдвига ссылок, `core.pq_model.sheets._shift_cause`).
+    Шифр сравнивается `kits.cipher_key`: регистр, пробелы и латинские двойники
+    русских букв не важны. Комплектов с такой парой может быть несколько
+    (разные папки) — берутся документы всех.
+    """
+    if not code or int(revision or 0) <= 0:
+        return []
+    target = kits.cipher_key(code)
+    kit_ids = [int(row["id"]) for row in connection.execute(
+        "SELECT id, code FROM kits WHERE revision = ?", (int(revision) - 1,))
+        if kits.cipher_key(row["code"]) == target]
+    if not kit_ids:
+        return []
+    marks = ", ".join("?" for _ in kit_ids)
+    rows = connection.execute(
+        f"SELECT id FROM files WHERE kit_id IN ({marks}) AND doc_type = ? ORDER BY id",
+        (*kit_ids, doc_type),
+    ).fetchall()
+    return [int(row["id"]) for row in rows]
+
+
 def set_file_kit(connection: Any, file_id: int, kit_id: int) -> None:
     connection.execute("UPDATE files SET kit_id = ? WHERE id = ?", (int(kit_id), int(file_id)))
     connection.commit()

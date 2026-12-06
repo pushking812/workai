@@ -23,18 +23,21 @@ KIT_CODE = "ЕСТ-ПМ-80825-Р-1-АПС"
 DATE_SERIAL = 46162  # 2026-05-20
 
 
-def _add_file(connection, name, doc_type, headers, canonical):
+def _add_file(connection, name, doc_type, headers, canonical, revision=0, rows=None):
     file_id = database.add_file(
-        connection, "h_" + name, f"/x/{KIT_CODE}/ИЗМ0/{name}", name,
-        {"doc_code": f"{KIT_CODE}.{doc_type}", "doc_type": doc_type, "revision": "0",
+        connection, "h_" + name, f"/x/{KIT_CODE}/ИЗМ{revision}/{name}", name,
+        {"doc_code": f"{KIT_CODE}.{doc_type}", "doc_type": doc_type, "revision": str(revision),
          "revision_date": "2026-05-20", "stamp_status": "OK"},
     )
+    items = rows or [canonical]
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": 1,
         "headers": list(headers),
-        "canonical_headers": list(canonical),
-        "rows": [{"row_index": 1, "cells": [str(i) for i in range(len(headers))],
-                  "canonical": canonical}],
+        "canonical_headers": list(items[0]),
+        "rows": [{"row_index": index,
+                  "cells": ([str(i) for i in range(len(headers))] if rows is None
+                            else [str(value) for value in item.values()]),
+                  "canonical": item} for index, item in enumerate(items, 1)],
     }])
     return file_id
 
@@ -293,5 +296,72 @@ def test_link_book_sources_are_vor_and_so_only(tmp_path, monkeypatch):
                                            f"/x/{KIT_CODE}/ИЗМ0/со.doc"]
     finally:
         workbook.close()
+
+
+VOR_HEADERS = ["№ п/п", "Наименование работ", "Ед. изм.", "Кол-во",
+               "Ссылка на чертежи и спецификации"]
+SO_HEADERS = ["Поз.", "Наименование и техническая характеристика", "Ед. изм.", "Кол-во"]
+
+
+def test_previous_revision_files_finds_same_cipher_previous_change(tmp_path):
+    """СО предыдущего изменения: тот же шифр и изм. N-1; чужой шифр и своё изменение не берутся."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        own0 = documents_store.get_or_create_kit(connection, KIT_CODE, 0, f"/x/{KIT_CODE}/ИЗМ0")
+        own1 = documents_store.get_or_create_kit(connection, KIT_CODE, 1, f"/x/{KIT_CODE}/ИЗМ1")
+        other = documents_store.get_or_create_kit(
+            connection, "ЕСТ-ПМ-80825-Р-2-АПС", 0, "/x/ЕСТ-ПМ-80825-Р-2-АПС/ИЗМ0")
+        so0 = _add_file(connection, "со0.doc", "СО", SO_HEADERS, {"NПП": "1"}, revision=0)
+        so1 = _add_file(connection, "со1.doc", "СО", SO_HEADERS, {"NПП": "1"}, revision=1)
+        vor1 = _add_file(connection, "вор1.docx", "ВОР", VOR_HEADERS, {"NПП": "1"}, revision=1)
+        alien = _add_file(connection, "чужой.doc", "СО", SO_HEADERS, {"NПП": "1"})
+        for file_id, kit_id in ((so0, own0), (so1, own1), (vor1, own1), (alien, other)):
+            documents_store.set_file_kit(connection, file_id, kit_id)
+        assert documents_store.previous_revision_files(connection, KIT_CODE, 1, "СО") == [so0]
+        assert documents_store.previous_revision_files(connection, KIT_CODE, 0, "СО") == []
+        assert documents_store.previous_revision_files(connection, KIT_CODE, 1, "ВОР") == []
+    finally:
+        connection.close()
+
+
+def test_link_book_names_previous_revision_in_shift_note(tmp_path, monkeypatch):
+    """Книга ВОР+СО: причина сдвига — сравнение с СО предыдущего изменения (Изм.0)."""
+    db = str(tmp_path / "t.db")
+    points = list(range(1, 7))
+    connection = database.init_db(db)
+    try:
+        prev_so = _add_file(
+            connection, "со0.doc", "СО", SO_HEADERS, {"NПП": "1"}, revision=0,
+            rows=[{"NПП": str(n), "НаименованиеИТехХар": f"Материал {n}",
+                   "ЕдИзм": "м", "КолВо": "1"} for n in points])
+        vor = _add_file(
+            connection, "вор1.docx", "ВОР", VOR_HEADERS, {"NПП": "1"}, revision=1,
+            rows=[{"NПП": f"{n}.{part}", "НаименованиеРабот": f"Работа {n}",
+                   "ЕдИзм": "м", "КолВо": str(10 * n if part == 1 else 1),
+                   "СсылкаНаЧерСпе": f"{KIT_CODE}.СО поз.{n}."}
+                  for n in points for part in (1, 2)])
+        # Текущая СО: в начале вставлен новый пункт, прежние сдвинуты на +1 (объёмы совпадают).
+        so = _add_file(
+            connection, "со1.doc", "СО", SO_HEADERS, {"NПП": "1"}, revision=1,
+            rows=[{"NПП": "1", "НаименованиеИТехХар": "Новый", "ЕдИзм": "м", "КолВо": "1"}]
+                 + [{"NПП": str(n + 1), "НаименованиеИТехХар": f"Материал {n}",
+                     "ЕдИзм": "м", "КолВо": str(10 * n + 1)} for n in points])
+        documents_store.link_file_to_kit(connection, prev_so)
+    finally:
+        connection.close()
+
+    books = _build(db, [vor, so], tmp_path / "kits", monkeypatch)
+    link = next(book for book in books if book["doc_type"] == "ВОР+СО")
+    workbook = openpyxl.load_workbook(link["path"], read_only=True)
+    try:
+        rows = list(workbook["Ошибки"].iter_rows(values_only=True))
+    finally:
+        workbook.close()
+    header = list(rows[0])
+    record = next(dict(zip(header, row)) for row in rows[1:]
+                  if row[header.index("ТипПроблемы")] == "групповой сдвиг ссылок")
+    assert "Ссылки остались с прошлой редакции" in record["Пояснение"]
+    assert "Изм.0" in record["Пояснение"]
 
 

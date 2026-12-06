@@ -27,10 +27,10 @@ import os
 import zipfile
 from typing import Any
 
-from core import (cable_link, database, etap, kit_rows, pivot, report_book, rooms_book,
-                  route_rooms, versions)
+from core import (cable_link, database, documents_store, etap, kit_rows, pivot, report_book,
+                  rooms_book, route_rooms, versions)
 from core.doc_types import CABLE_LOG, SPEC, VOR
-from core.pq_model import build as pq_build
+from core.pq_model import build as pq_build, link_table
 
 REPORTS_KITS_ROOT = os.path.join("data", "reports", "kits")
 # Имя таблицы-списка листа `Данные`: Excel не даёт таблице имя, занятое листом.
@@ -111,9 +111,14 @@ def room_book_available(db_path: str | None = None) -> bool:
     return os.path.isfile(database.reference_db_path(db_path))
 
 
-def _model(connection: Any, kind: str, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
-    """Колонки и строки таблицы модели Python (`core.pq_model.build`)."""
-    columns, rows = pq_build(kind, connection, list(file_ids))
+def _model(connection: Any, kind: str, file_ids: list[int],
+           **options: Any) -> tuple[list[str], list[list[Any]]]:
+    """Колонки и строки таблицы модели Python (`core.pq_model.build`).
+
+    `options` передаются в модель как есть: лист `Ошибки` книги `ВОР+СО` получает
+    строки СО предыдущего изменения (`so_history`) для причины группового сдвига.
+    """
+    columns, rows = pq_build(kind, connection, list(file_ids), **options)
     return list(columns), [list(row) if not isinstance(row, dict) else
                            [row.get(name) for name in columns] for row in rows]
 
@@ -179,9 +184,13 @@ def _write_errors(sheet: Any, connection: Any, file_ids: list[int],
     return len(rows)
 
 
-def _write_model_errors(sheet: Any, connection: Any, file_ids: list[int]) -> int:
-    """Лист `Ошибки` книги `ВОР+СО`: диагностика связи модели (12 колонок и `Важность`)."""
-    columns, rows = _model(connection, "errors_ranked", file_ids)
+def _write_model_errors(sheet: Any, connection: Any, file_ids: list[int],
+                        so_history: list[dict[str, Any]] | None = None) -> int:
+    """Лист `Ошибки` книги `ВОР+СО`: диагностика связи модели (12 колонок и `Важность`).
+
+    `so_history` — строки СО предыдущего изменения: причина группового сдвига ссылок.
+    """
+    columns, rows = _model(connection, "errors_ranked", file_ids, so_history=so_history)
     sheet.append(columns)
     for row in rows:
         sheet.append([report_book.model_value(name, value)
@@ -334,12 +343,18 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
 
     Источники книги — только ВОР и СО: КЖ и прочие документы комплекта в отчёт
     `ВОР+СО` не входят (ТЗ п. 7.3.2), поэтому их нет и в листе `Метаданные`.
+    Для причины группового сдвига ссылок берётся СО предыдущего изменения
+    (`documents_store.previous_revision_files`); у объединённых книг такого
+    сравнения нет — там текст замечания остаётся нейтральным.
     """
     import openpyxl
 
     ids = sorted(int(i) for i in (group["ids_by_type"].get(VOR, [])
                                   + group["ids_by_type"].get(SPEC, [])))
     link_type = kit_rows.LINKED_TYPE
+    history_ids = documents_store.previous_revision_files(
+        connection, group.get("code"), group.get("revision"), SPEC)
+    history_rows = link_table.documents(connection, history_ids)[1] if history_ids else []
     columns, rows = _model(connection, "link", ids)
 
     book = openpyxl.Workbook()
@@ -365,7 +380,7 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
     summary_sheet.column_dimensions["C"].width = 110
     sheets.append(summary_sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
-    errors = _write_model_errors(errors_sheet, connection, ids)
+    errors = _write_model_errors(errors_sheet, connection, ids, so_history=history_rows)
     sheets.append(errors_sheet)
     for sheet in sheets:
         report_book.bold_header(sheet)

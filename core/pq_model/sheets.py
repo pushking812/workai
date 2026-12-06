@@ -50,13 +50,20 @@ DISPUTED_FIELDS = ("ИдСтроки", "ШифрПроекта", "НомИзмП
 WITHOUT_DATE_LIMIT = 5
 
 
-def build(kind: str, connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
-    """Колонки листа и его строки для указанных документов комплекта."""
+def build(kind: str, connection: Any, file_ids: list[int],
+          so_history: list[dict[str, Any]] | None = None) -> tuple[list[str], list[list[Any]]]:
+    """Колонки листа и его строки для указанных документов комплекта.
+
+    `so_history` — строки СО предыдущего изменения: принимает только `errors_ranked`
+    (причина группового сдвига ссылок, в. 13), остальные листы его не знают.
+    """
     try:
         builder = BUILDERS[kind]
     except KeyError:
         raise ValueError(f"неизвестный лист: {kind} (есть: {', '.join(sorted(BUILDERS))})") from None
     vor_rows, so_rows = link_table.documents(connection, file_ids)
+    if kind == "errors_ranked":
+        return errors_ranked(vor_rows, so_rows, so_history)
     return builder(vor_rows, so_rows)
 
 
@@ -230,17 +237,20 @@ def importance(problem: Any) -> str:
 
 
 def errors_ranked(vor_rows: list[dict[str, Any]],
-                  so_rows: list[dict[str, Any]]) -> tuple[list[str], list[list[Any]]]:
+                  so_rows: list[dict[str, Any]],
+                  so_history: list[dict[str, Any]] | None = None) -> tuple[list[str], list[list[Any]]]:
     """Лист `Ошибки` книг продукта: `errors` плюс колонка `Важность`, порядок — по важности.
 
     Внутри важности порядок прежний: тип, затем `NПП`. Стенд PQ колонку не знает и берёт `errors`.
     Записи листа сведены сильнее, чем у `errors` (`_sheet_records`): одна запись на пункт СО
     с самой важной причиной, справочные причины — одной записью на тип, объёмы у «проверить вручную».
+    `so_history` — строки СО предыдущего изменения (Изм.N-1): по ним `_shift_cause` определяет
+    причину группового сдвига ссылок.
     """
     vor_rows, so_rows = link_table.filtered(vor_rows, so_rows)
     records, pairs = _prepared(vor_rows, so_rows)
     records = reference_work_records(records)
-    shown = _sheet_records(records, pairs, vor_rows, so_rows)
+    shown = _sheet_records(records, pairs, vor_rows, so_rows, so_history)
     ranked = [[record.get(name, "") for name in ERROR_COLUMNS] + [_record_importance(record)]
               for record in shown]
     ranked.sort(key=lambda row: (IMPORTANCE_ORDER.index(row[-1]),) + _errors_order(row))
@@ -394,7 +404,8 @@ _SAME_TYPE_MERGED = frozenset(DISPUTED_STATUSES)
 
 
 def _sheet_records(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
-                   vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                   vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]],
+                   so_history: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Записи листа `Ошибки` книг продукта: замечания, сведённые так, чтобы лист можно было прочесть.
 
     1. «проверить вручную» получает объёмы ВОР и СО и разницу (`_volume_notes`);
@@ -403,8 +414,9 @@ def _sheet_records(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
     3. типы по порогу «больше 5 и больше 30%» сворачиваются (`_collapse`);
     4. справочные записи одного типа — всегда одна запись на документ (`_collapse_info`).
     Связи и суммы не меняются; счётчики `Сводки` и «Заключение» считаются по `records`.
+    `so_history` — строки СО предыдущего изменения: только для причины группового сдвига.
     """
-    merged = _merge_by_point(_group_shifts(_volume_notes(records, pairs), pairs, so_rows))
+    merged = _merge_by_point(_group_shifts(_volume_notes(records, pairs), pairs, so_rows, so_history))
     return _collapse_info(_collapse(merged, vor_rows, so_rows), vor_rows, so_rows)
 
 
@@ -479,6 +491,22 @@ SHIFT_MAX = 3                  # проверяем сдвиги от -3 до +3
 SHIFT_SHARE = 0.5              # и не меньше половины расхождений объёмов между первым и последним из них
 SHIFT_ABSORBED = ("проверить вручную", "ссылка, вероятно, сдвинута")
 
+# Причина сдвига по сравнению с СО предыдущего изменения (решение владельца 03.12,
+# `docs/error_reasons.md` §3.1; в. 13): названия пунктов n в СО Изм.N-1 против пунктов n+d
+# текущей СО. Тексты — только Python (на лист `Ошибки` книг продукта), стенда PQ не меняют.
+SHIFT_CAUSE_NEUTRAL = (
+    "Возможная причина: в СО вставлен или удалён пункт, а ссылки в ВОР остались прежними, "
+    "или ВОР составлен по другой редакции СО. Проверьте и исправьте ссылки в ВОР либо сверьте СО "
+    "с актуальной редакцией.")
+SHIFT_CAUSE_PREVIOUS = (
+    "Ссылки остались с прошлой редакции СО: названия {matched} из {checked} сдвинутых пунктов "
+    "совпадают с пунктами тех же номеров в СО предыдущего изменения ({label}) — ВОР, вероятно, "
+    "составлен по предыдущей редакции СО; проверьте, какая редакция актуальна, и исправьте ссылки в ВОР.")
+SHIFT_CAUSE_INSERTED = (
+    "В СО вставили или удалили пункт: названия сдвинутых пунктов совпали с СО предыдущего изменения "
+    "({label}) у {matched} из {checked} (меньше половины); наименования ВОР совпадают с текущей СО на новых "
+    "номерах у {vor_matched} из {vor_checked} строк — ссылки в ВОР остались прежними, проверьте и исправьте их.")
+
 
 def _shift_sums(pairs: list[dict[str, Any]],
                 so_rows: list[dict[str, Any]]) -> tuple[dict, dict]:
@@ -544,13 +572,120 @@ def _find_shifts(vor: dict[int, tuple[float, str]], so: dict[int, tuple[float, s
     return step, hits
 
 
+def _name_key(value: Any) -> str:
+    """Название пункта для сравнения редакций: регистр, «ё» и пробелы не важны."""
+    return " ".join(_text(value).casefold().replace("ё", "е").split())
+
+
+def _point_names(rows: list[dict[str, Any]],
+                 document: tuple | None = None) -> dict[str, set[str]]:
+    """Названия пунктов СО по номеру (`_name_key`); `document` — только строки этого документа."""
+    names: dict[str, set[str]] = {}
+    for row in rows:
+        if document is not None and _row_key(row, ("ШифрПроекта", "НомИзмПроекта")) != document:
+            continue
+        number = _text_from(row.get("NПП")).strip()
+        name = _name_key(row.get("НаименованиеИТехХар"))
+        if number and name:
+            names.setdefault(number, set()).add(name)
+    return names
+
+
+def _point_words(rows: list[dict[str, Any]],
+                 document: tuple | None = None) -> dict[str, list[list[str]]]:
+    """Слова наименований пунктов СО (`name_link.words`) по номеру — для проверки строк ВОР."""
+    words: dict[str, list[list[str]]] = {}
+    for row in rows:
+        if document is not None and _row_key(row, ("ШифрПроекта", "НомИзмПроекта")) != document:
+            continue
+        number = _text_from(row.get("NПП")).strip()
+        item = name_link.words(row.get("НаименованиеИТехХар"))
+        if number and item:
+            words.setdefault(number, []).append(item)
+    return words
+
+
+def _vor_shift_matches(step: int, hits: list[int], document: tuple,
+                       pairs: list[dict[str, Any]],
+                       so_rows: list[dict[str, Any]]) -> tuple[int, int]:
+    """Строки ВОР в зоне сдвига, чьё наименование подходит текущему пункту n+d.
+
+    Строка ВОР берётся один раз (`ИдСтроки`), её пункт — `NППСО`. Совпадение — все слова
+    наименования СО (не меньше двух) есть в наименовании ВОР (`name_link.fits`): так видно,
+    что ВОР обновлён по текущей редакции, а ссылка осталась на прежнем номере.
+    Возвращает (совпало, проверено).
+    """
+    targets = set(hits)
+    words = _point_words(so_rows, document)
+    matched = checked = 0
+    seen: set[str] = set()
+    for pair in pairs:
+        if _row_key(pair, ("ШифрПроекта", "НомИзмПроекта")) != document:
+            continue
+        number = _text_from(pair.get("NППСО")).strip()
+        if not number.isdigit() or int(number) not in targets:
+            continue
+        identifier = _text(pair.get("ИдСтроки"))
+        if identifier in seen:
+            continue
+        seen.add(identifier)
+        checked += 1
+        vor_words = name_link.words(pair.get("НаименованиеРабот"))
+        if any(name_link.fits(item, vor_words)
+               for item in words.get(str(int(number) + step), [])):
+            matched += 1
+    return matched, checked
+
+
+def _shift_cause(step: int, hits: list[int], document: tuple,
+                 pairs: list[dict[str, Any]], so_rows: list[dict[str, Any]],
+                 so_history: list[dict[str, Any]] | None) -> str:
+    """Причина группового сдвига: сравнение с СО предыдущего изменения (Изм.N-1).
+
+    Названия пункта n в СО Изм.N-1 сравниваются с пунктом n+d текущей СО: совпали у половины
+    пунктов и больше — ссылки ВОР остались с прошлой редакции СО. Иначе, если наименования
+    строк ВОР совпадают с текущей СО на новых номерах (n+d), нумерация СО сдвинулась —
+    пункт вставили или удалили. Когда не подтверждается ни то, ни другое (или Изм.N-1 нет),
+    остаётся нейтральный текст с двумя возможными причинами.
+    """
+    if not so_history:
+        return SHIFT_CAUSE_NEUTRAL
+    labels = sorted({_text_from(row.get("НомИзмПроекта")) for row in so_history
+                     if _text_from(row.get("НомИзмПроекта"))})
+    label = "Изм." + "/".join(labels) if labels else "предыдущее изменение"
+    before = _point_names(so_history)
+    after = _point_names(so_rows, document)
+    checked = matched = 0
+    for number in hits:
+        names = before.get(str(number))
+        if not names:
+            continue
+        shifted = after.get(str(number + step)) or set()
+        if not shifted and not after.get(str(number)):
+            continue
+        checked += 1
+        if names & shifted:
+            matched += 1
+    if not checked:
+        return SHIFT_CAUSE_NEUTRAL
+    if matched * 2 >= checked:
+        return SHIFT_CAUSE_PREVIOUS.format(matched=matched, checked=checked, label=label)
+    vor_matched, vor_checked = _vor_shift_matches(step, hits, document, pairs, so_rows)
+    if vor_checked and vor_matched * 2 >= vor_checked:
+        return SHIFT_CAUSE_INSERTED.format(matched=matched, checked=checked, label=label,
+                                           vor_matched=vor_matched, vor_checked=vor_checked)
+    return SHIFT_CAUSE_NEUTRAL
+
+
 def _group_shifts(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
-                  so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                  so_rows: list[dict[str, Any]],
+                  so_history: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Замечания «проверить вручную» и «ссылка сдвинута» одного группового сдвига — одна запись.
 
     Условие: у не менее пяти пунктов (и не менее половины пунктов с расхождением объёмов) сумма
     ВОР по пункту n равна сумме СО по пункту n+d (d от -3 до +3, единицы равны). Пояснение
     называет сдвиг и пример. Связи и суммы не меняются, остальные записи не затрагиваются.
+    `so_history` — строки СО предыдущего изменения: по ним `_shift_cause` называет причину.
     """
     vor_sums, so_sums = _shift_sums(pairs, so_rows)
     out = list(records)
@@ -559,6 +694,7 @@ def _group_shifts(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
         if not found:
             continue
         step, hits = found
+        cause = _shift_cause(step, hits, doc, pairs, so_rows, so_history)
         targets = {n + step for n in hits}
         absorbed: list[int] = []
         for index, record in enumerate(out):
@@ -592,10 +728,8 @@ def _group_shifts(records: list[dict[str, Any]], pairs: list[dict[str, Any]],
                 f"Ссылки ВОР на пункты СО {hits[0]}–{hits[-1]} сдвинуты на {-step:+d}: у {len(hits)} пунктов "
                 f"объём строк ВОР, ссылающихся на пункт n, равен объёму СО по пункту n{step:+d} (например, "
                 f"ссылки на п. {example} дают {_number_text(value)} {unit}".rstrip() + f", столько же в СО п. "
-                f"{example + step}). Верная ссылка — на {abs(step)} {'больше' if step > 0 else 'меньше'}. Возможная причина: в СО "
-                "вставлен или удалён пункт, а ссылки в ВОР остались прежними, или ВОР составлен по другой "
-                "редакции СО. Проверьте и исправьте ссылки в ВОР либо сверьте СО с актуальной редакцией. "
-                "Связи и суммы не менялись. Сведено замечаний: "
+                f"{example + step}). Верная ссылка — на {abs(step)} {'больше' if step > 0 else 'меньше'}. "
+                + cause + " Связи и суммы не менялись. Сведено замечаний: "
                 + ", ".join(f"{problem} — {count}" for problem, count in counts.items()) + "."),
         }
         keep = set(absorbed)

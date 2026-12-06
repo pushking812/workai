@@ -77,8 +77,63 @@ def test_group_shift_replaces_per_point_records_with_one():
     assert not [r for r in records if r["ТипПроблемы"] == "проверить вручную"]
 
 
+def history(npp, name):
+    """Строка СО предыдущего изменения: для сравнения названий нужны номер, название и изм."""
+    return {"НомИзмПроекта": "0", "NПП": npp, "НаименованиеИТехХар": name}
+
+
+def shift_record(header, rows):
+    records = [dict(zip(header, row)) for row in rows]
+    return next(record for record in records if record["ТипПроблемы"] == sheets.SHIFT_TYPE)
+
+
 def test_group_shift_not_applied_without_pattern():
     v = [vor(f"v{n}", str(n), f"Работа {n}", kol=n * 7, refs=str(n)) for n in range(1, 9)]
     s = [so(str(n), f"Другое {n}", kol=n * 7 + 1) for n in range(1, 9)]
     header, rows = sheets.errors_ranked(v, s)
     assert sheets.SHIFT_TYPE not in [dict(zip(header, row))["ТипПроблемы"] for row in rows]
+
+
+def test_shift_cause_previous_revision_when_names_moved():
+    """Названия СО пред(n) совпали с текущей СО(n+1) — ссылки остались с прошлой редакции."""
+    v, s = shifted_case()
+    past = [history(str(n), f"Другое {n + 1}") for n in range(1, 10)]
+    record = shift_record(*sheets.errors_ranked(v, s, past))
+    assert "Ссылки остались с прошлой редакции" in record["Пояснение"]
+    assert "8 из 8" in record["Пояснение"] and "Изм.0" in record["Пояснение"]
+
+
+def test_shift_cause_half_matches_is_previous_revision():
+    """Порог: половина совпавших пунктов и больше — этого достаточно."""
+    v, s = shifted_case()
+    past = [history(str(n), f"Другое {n + 1}" if n <= 4 else f"Другое {n}")
+            for n in range(1, 10)]
+    record = shift_record(*sheets.errors_ranked(v, s, past))
+    assert "Ссылки остались с прошлой редакции" in record["Пояснение"]
+
+
+def test_shift_cause_inserted_point_when_vor_matches_new_numbers():
+    """Названия СО не совпали, а ВОР подходит текущей СО(n+1) — нумерация СО сдвинулась."""
+    v, s = shifted_case()
+    for row in v:  # ВОР обновлён по текущей редакции: наименования как у СО на новых номерах
+        row["НаименованиеРабот"] = f"Другое {int(str(row['NПП']).split('.')[0]) + 1}"
+    past = [history(str(n), f"Другое {n}") for n in range(1, 10)]
+    record = shift_record(*sheets.errors_ranked(v, s, past))
+    assert "вставили или удалили пункт" in record["Пояснение"]
+    assert "Изм.0" in record["Пояснение"] and "16 из 16" in record["Пояснение"]
+
+
+def test_shift_cause_doubtful_keeps_neutral_text():
+    """Ни СО предыдущего изменения, ни строки ВОР не подтверждают причину — нейтральный текст."""
+    v, s = shifted_case()
+    past = [history(str(n), f"Другое {n}") for n in range(1, 10)]
+    record = shift_record(*sheets.errors_ranked(v, s, past))
+    assert "Возможная причина" in record["Пояснение"]
+    assert "прошлой редакции" not in record["Пояснение"]
+
+
+def test_shift_cause_without_history_keeps_neutral_text():
+    """СО предыдущего изменения нет — прежняя формулировка с двумя возможными причинами."""
+    v, s = shifted_case()
+    record = shift_record(*sheets.errors_ranked(v, s))
+    assert "Возможная причина" in record["Пояснение"]

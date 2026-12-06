@@ -8,8 +8,8 @@ from core.parsers.docx_parser import (
     extract_tables_with_lines,
     is_numbering_row,
 )
+from core.parsers.doc_codes import parse_doc_code
 from core.parsers.stamp_parser import (
-    parse_doc_code,
     parse_revision_date,
     parse_stamp,
 )

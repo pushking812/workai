@@ -36,7 +36,7 @@
 - Открытые пункты и закрытые решения — `docs/backlog.md`; новые задачи начинаю только по «да».
 
 ## Тесты
-- 06.12.2026 (полный прогон, 105 с): 887 passed, 3 skipped, 2 failed — известные `test_golden` (эталон 29.11) и `test_make_links_report`; `test_rooms_to_excel.py` не собирается без `pdfplumber` (исключается `--ignore`). Прогоны старше в памяти не держим — они в git и `docs/backlog.md`.
+- 06.12.2026 (полный прогон): **890 passed, 4 skipped, 0 failed** (137 с под `coverage`); покрытие `core/`+`api/` — 89 %, пробелы и причины пропусков — `docs/testing_baseline.md`. Пропуски: эталон golden 29.11 устарел, `golden_compare` ищет книги в `data/queries`, нет эталонов АПТ и СВОР ЭС2.
 
 ## Куда идти (задача → начальные файлы)
 | Тип задачи | Начальные файлы |
@@ -55,5 +55,5 @@
 - План и ход переработки: `docs/rework.md`, `docs/rework_plan.md`.
 - Открытые задачи и решения: `docs/backlog.md`; причины замечаний — `docs/error_reasons.md`.
 - Подсистемы: `docs/rooms.md`, `docs/kzh.md`, `docs/vor_so.md`, `docs/pq_parity.md`, `docs/header_roles.md`.
-- Тесты: `tests/README.md`; скрипты: `scripts/README.md`.
+- Тесты: `tests/README.md`; baseline и покрытие — `docs/testing_baseline.md`; скрипты: `scripts/README.md`.
 - Память и контекст: `docs/ai-token-context.md` (ТЗ по сокращению постоянного контекста).

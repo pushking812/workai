@@ -48,3 +48,11 @@ def test_init_adds_schema_hash_to_old_files_table(tmp_path):
     con = db.init_db(path)
     columns = {row["name"] for row in con.execute("PRAGMA table_info(files)")}
     assert "schema_hash" in columns
+
+
+def test_init_has_no_legacy_tables(tmp_path):
+    """Этап 7 ТЗ: мёртвые таблицы старых схем не создаются в новой БД."""
+    con = _connect(tmp_path)
+    tables = {row["name"] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert tables.isdisjoint({"header_synonyms", "synonym_raw", "ignored_headers",
+                              "user_roles", "column_rules"})

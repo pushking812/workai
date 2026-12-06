@@ -37,7 +37,7 @@ data/app.db (SQLite) + data/reference.db      книги: data/reports/**
 
 **Окно и сценарии.** `api/webview_api.py` (мост), `api/controller.py` (сценарии: «Сформировать отчеты», «Объединить отчеты», очередь, настройки), `api/viewer.py` + `core/preview.py` (просмотр docx/xlsx, флаг `use_viewer` выключен).
 
-**Разбор документа.** `core/parsers/docx_parser.py` (таблицы, шапка), `header_profiles.py` (профили шапок, отбрасывание колонок), `stamp_parser.py` (штамп, номер и дата изменения), `numbering_fix.py` (автонумерация Word на копии), `cable_positions.py` (позиции в строке КЖ), `cells.py` (признаки ячеек); `core/doc_converter.py` (`.doc` → `.docx` через Word), `core/doc_types.py` (реестр типов), `core/documents_import.py` (разбор → БД).
+**Разбор документа.** `core/parsers/docx_parser.py` (таблицы, шапка), `header_profiles.py` (профили шапок, отбрасывание колонок), `stamp_parser.py` (таблица штампа), `doc_codes.py` (шифр документа), `filename_dates.py` (даты и номер изменения из имени файла), `text.py` (очистка текста ячейки), `numbering_fix.py` (автонумерация Word на копии), `cable_positions.py` (позиции в строке КЖ), `cells.py` (признаки ячеек); `core/doc_converter.py` (`.doc` → `.docx` через Word), `core/doc_types.py` (реестр типов), `core/documents_import.py` (разбор → БД).
 
 **Хранение.** `core/database.py` (схема и подключение), `core/documents_store.py` (данные документа, отчёты, связи), `core/reference_store.py` (справочник помещений), `core/reference_exchange.py` (обмен xlsx), `core/reference.py` (старый справочник `spravochniki.xlsx`), `core/kits.py`, `core/statuses.py`, `core/hasher.py`.
 

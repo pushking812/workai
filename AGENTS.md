@@ -47,7 +47,7 @@
 | Область | Модуль | Основной тест | Детали |
 |---|---|---|---|
 | DOCX, шапки, продолжение таблиц | `core/parsers/docx_parser.py`, `header_profiles.py` | `test_docx_parser.py`, `test_header_profiles.py` | `docs/header_roles.md` |
-| Штамп, номер и дата изменения | `core/parsers/stamp_parser.py` | `test_stamp_parser.py`, `test_stamp_dates.py` | `docs/header_roles.md` |
+| Штамп, номер и дата изменения | `core/parsers/stamp_parser.py`, `filename_dates.py`, `doc_codes.py` | `test_stamp_parser.py`, `test_stamp_dates.py` | `docs/header_roles.md` |
 | Тип документа | `core/doc_types.py`, `core/type_probe.py` | `test_doc_types.py`, `test_type_probe.py` | — |
 | БД, схема, комплекты | `core/database.py`, `core/documents_store.py`, `core/kits.py` | `test_schemas_db.py`, `test_kits.py` | `docs/ARCHITECTURE.md` |
 | Импорт документа в БД | `core/documents_import.py`, `core/doc_converter.py` | `test_store_tables.py`, `test_doc_converter.py` | `docs/rework.md` |

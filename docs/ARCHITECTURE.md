@@ -80,6 +80,6 @@ data/app.db (SQLite) + data/reference.db      книги: data/reports/**
 ## Известные ограничения
 
 - PDF-экспликации (`core/rooms_pdf.py`) практически без покрытия: `pdfplumber`/OCR не установлены (решение 06.12 — в бэклог, не актуально).
-- Golden-эталон 29.11 устарел (собран версиями ВОР+СО 3 / КЖ 6 / КЖ+СО 4, схема 10): оба golden-теста пропускаются до пересборки эталона владельцем. Поиск книг в `golden_compare` переведён на папку комплекта в `data/reports/kits` (06.12) — после пересборки сравнение заработает само (`docs/backlog.md`).
+- Golden: `test_golden_compare` работает на эталоне из продуктовых книг `data/reports/kits` (06.12, 12 passed). `test_golden` сверяет **query-книги** стенда (`СписокВОР`…, `scripts/run_kit_check.py build`) — для него нужен отдельный эталон; старый `20261129_011057` устарел по версиям (`docs/backlog.md`).
 - У `scripts/make_reconcile.py` и `reconcile_to_xlsx.py` тестов нет; DAX-меры и GUI проверяются вручную.
 - Мёртвые таблицы старой схемы (`header_synonyms`, `ignored_headers`, `synonym_raw`, `user_roles`) удалены из рабочей `data/app.db` 06.12 (бэкап `data/backup/app_before_legacy_drop_20261206_135604.db`); `column_rules` — живая таблица, создаётся лениво и пуста, пока правила не менялись. Модуль-заготовка `apply_mapping` удалён в коммите `1321264`.

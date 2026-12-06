@@ -79,7 +79,7 @@ Excel и Word тесты не запускают: обращение к ним �
 
 ## Чего нет
 - `core/rooms_pdf.py` (разбор PDF-экспликаций и OCR) — 12 % покрытия: `pdfplumber` нет в окружении и в `requirements.txt`, `parse_pdf` тестами не вызывается; `test_rooms_to_excel.py` проверяет только сверку с ручным CSV и запись xlsx.
-- `test_golden` и `test_golden_compare` пропускаются, пока эталон 29.11 не пересобран (собран версиями ВОР+СО 3 / КЖ 6 / КЖ+СО 4, схема 10; сейчас 11/8/8 и 12). Поиск книг в `test_golden_compare` переведён на папку комплекта в `data/reports/kits` (06.12): после пересборки эталон сверяется с самой свежей книгой каждого типа.
+- `test_golden` и `test_golden_compare` пропускаются, пока нет подходящего эталона: `test_golden` ждёт эталон из query-книг стенда (`СписокВОР`…, `scripts/run_kit_check.py build`), `test_golden_compare` — любой с текущими версиями. Поиск книг в `test_golden_compare` переведён на папку комплекта в `data/reports/kits` (06.12).
 - Нет тестов для `scripts/make_reconcile.py` и `reconcile_to_xlsx.py`; `reconcile_totals.py` покрыт только случаем пустого листа связи (в бэклоге).
 - Запросы `.pq` проверяются по тексту и на синтетике; настоящее обновление в Excel делают скрипты `scripts/pq_refresh_check.ps1`, `scripts/run_kit_check.py`, а не pytest.
 - Меры модели ВОР+СО (DAX) тестами не проверяются: их применяет `scripts/apply_model_measures.ps1`, проверка в Excel вручную.

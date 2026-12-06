@@ -28,7 +28,7 @@
 - Настройки: `settings.json` (git) — пути от корня клона, типы, алиасы, флаги, `ui.*`; ключи AI и `viewer_geometry` — `%APPDATA%\workai\state.json` (`WORKAI_STATE_DIR`). Ключи, рабочие БД и документы в репозиторий не попадают.
 
 ## Состояние на 06.12.2026
-- 06.12: этапы 1, 3, 4 `docs/REFACTORING_TZ.md` — baseline и покрытие (`docs/testing_baseline.md`), слои и границы (`docs/ARCHITECTURE.md`), матрица «поведение → тест» (`docs/test_matrix.md`); тест экспликаций собирается без `pdfplumber`; golden и `golden_compare` — в бэклоге, пересборка эталона за владельцем.
+- 06.12: этапы 1–4 `docs/REFACTORING_TZ.md` закрыты — baseline (`docs/testing_baseline.md`), карта `AGENTS.md`, архитектура (`docs/ARCHITECTURE.md`), матрица (`docs/test_matrix.md`); остались 5 (пробелы), 6 (крупные модули), 7 (мёртвый код), 8 (итог). Экспликации — без `pdfplumber`; golden — в бэклоге, пересборка за владельцем.
 - БД v12; справочник вынесен в `data/reference.db`; `ref_rooms.stage` — этап помещения (Э3/Э4/Э5 2-й очереди — «2»), `core/etap.py`; окно этап не показывает.
 - КЖ: трассы, коды позиций `#2`/`#3`, повторы обозначений на `Ошибки`; КЖ+СО — ключ «марка без сечения» (HF ≠ FRHF), бухты СО в метры; КЖ-ПОМ — помещения по этапу документа.
 - Трассы КЖ ↔ справочник: `core/route_rooms.py` (алиасы, актуальная редакция — старший номер изменения); остаток по актуальным редакциям 0.
@@ -40,6 +40,7 @@
 - 06.12.2026 (полный прогон): **890 passed, 4 skipped, 0 failed** (137 с под `coverage`); покрытие `core/`+`api/` — 89 %, пробелы и причины пропусков — `docs/testing_baseline.md`. Пропуски: эталон golden 29.11 устарел, `golden_compare` ищет книги в `data/queries`, нет эталонов АПТ и СВОР ЭС2.
 
 ## Куда идти (задача → начальные файлы)
+
 | Тип задачи | Начальные файлы |
 |---|---|
 | GUI/API | `ui/index.html`, `ui/js/app.js`, `api/webview_api.py`, `api/controller.py` |
@@ -51,6 +52,8 @@
 | Справочник, трассы, этап | `core/reference_store.py`, `core/reference_exchange.py`, `core/route_rooms.py`, `core/etap.py`, `docs/rooms.md` |
 | Power Query и шаблоны | `PQ/…`, `core/query_builder.py`, `scripts/pq_sync.py`, `docs/pq_parity.md` |
 | Тесты и проверки | `tests/README.md` + тесты подсистемы |
+
+Карта для AI — `AGENTS.md` (область → модуль → тест); этот файл держит состояние и маршруты по подсистемам.
 
 ## Профильные документы
 - План и ход переработки: `docs/rework.md`, `docs/rework_plan.md`.

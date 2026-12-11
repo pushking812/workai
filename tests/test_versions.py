@@ -99,7 +99,7 @@ def test_algorithm_versions_cover_report_types():
     for kind in ("ВОР", "СО", "ВОР+СО", "КЖ", "КЖ+СО", "КЖ-ПОМ", "СВОР"):
         assert versions.algorithm_version(kind)
     assert versions.algorithm_version("КЖ-ПОМ") == "4"
-    assert versions.algorithm_version("ВОР+СО") == "13"
+    assert versions.algorithm_version("ВОР+СО") == "14"
     assert versions.algorithm_version("Нет такого") is None
 
 

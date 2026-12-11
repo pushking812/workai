@@ -39,6 +39,14 @@ VOR_FIELDS = ("ШифрПроекта", "НомИзмПроекта", "Дата�
 # `СоПоля` запроса: что берётся из `СО_Строки` (в таблице идёт с префиксом `СО_`).
 SO_FIELDS = ("ИмяФайла", "Таблица", "Строка", "Раздел", "Комплект", "NПП",
              "НаименованиеИТехХар", "ЕдИзм", "КолВо", "Примечание")
+# Поля СО, которых нет в `СоПоля` запроса, но которые нужны в книге продукта
+# (лист `Данные` `ВОР+СО`, прав Python 11.12, `docs/pq_parity.md`). Шапка `COLUMNS`
+# остаётся эталоном PQ (сверка `scripts/pq_vs_python.py --kind link`).
+SO_BOOK_FIELDS = ("ТипМаркаОбозначение", "КодПродукции", "Поставщик")
+_AFTER = COLUMNS.index("СО_НаименованиеИТехХар") + 1
+# Шапка листа `Данные` книги `ВОР+СО` (37 колонок): эталон плюс `SO_BOOK_FIELDS`
+# с префиксом `СО_` сразу после наименования СО.
+BOOK_COLUMNS = COLUMNS[:_AFTER] + tuple("СО_" + name for name in SO_BOOK_FIELDS) + COLUMNS[_AFTER:]
 # Знаки, допустимые в номерах `NППРДСО` (`fnOnlyAllowedChars` в запросе).
 ALLOWED_NUMBER_CHARS = "0123456789."
 
@@ -47,6 +55,12 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
     """Колонки эталона (34) и строки связи для указанных документов."""
     vor_rows, so_rows = documents(connection, file_ids)
     return list(COLUMNS), table(vor_rows, so_rows)
+
+
+def build_book(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[Any]]]:
+    """Шапка и строки листа `Данные` книги `ВОР+СО` (`BOOK_COLUMNS`, 37 колонок)."""
+    vor_rows, so_rows = documents(connection, file_ids)
+    return list(BOOK_COLUMNS), table(vor_rows, so_rows, BOOK_COLUMNS)
 
 
 def documents(connection: Any, file_ids: list[int]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -75,9 +89,10 @@ def filtered(vor_rows: list[dict[str, Any]],
     return vor, so
 
 
-def table(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[list[Any]]:
-    """Строки `Связь_ВОР_СО` по связи `link_rows` (проекция `pair_rows` на 34 колонки)."""
-    return [[row.get(name, "") for name in COLUMNS] for row in pair_rows(vor_rows, so_rows)]
+def table(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]],
+          columns: tuple[str, ...] = COLUMNS) -> list[list[Any]]:
+    """Строки `Связь_ВОР_СО` по связи `link_rows` (проекция `pair_rows` на `columns`)."""
+    return [[row.get(name, "") for name in columns] for row in pair_rows(vor_rows, so_rows)]
 
 
 def pair_rows(vor_rows: list[dict[str, Any]], so_rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -218,7 +233,7 @@ def _pair(vor: dict[str, Any], so: dict[str, Any], link: dict[str, Any]) -> dict
         pair[name] = vor.get(name, "")
     pair["NППСО"] = link.get("NПП")
     pair["КлючСО"] = link.get("КлючСО")
-    for name in SO_FIELDS:
+    for name in SO_FIELDS + SO_BOOK_FIELDS:
         pair[f"СО_{name}"] = so.get(name, "")
     return pair
 

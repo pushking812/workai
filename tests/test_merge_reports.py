@@ -71,7 +71,7 @@ def _merge(db, report_ids, root):
 
 
 def test_merged_vor_so_uses_link_table_with_source(tmp_path):
-    """`Данные` книги ВОР+СО — таблица связи (34 + `Источник`) с типами, сводная — Python."""
+    """`Данные` книги ВОР+СО — таблица связи (37 + `Источник`) с типами, сводная — Python."""
     db = str(tmp_path / "t.db")
     connection = database.init_db(db)
     try:
@@ -89,12 +89,12 @@ def test_merged_vor_so_uses_link_table_with_source(tmp_path):
     assert workbook.sheetnames == ["Метаданные", "Данные", "Сводная", "Ошибки"]
     sheet = workbook["Данные"]
     header = [cell.value for cell in sheet[1]]
-    assert header == ["Источник"] + list(link_table.COLUMNS)
+    assert header == ["Источник"] + list(link_table.BOOK_COLUMNS)
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
     assert len(rows) == 2  # по одной паре связи из каждого отчёта
     assert {row[0] for row in rows} == {f"Отчет {first}", f"Отчет {second}"}
     table = sheet.tables[report_merge.DATA_TABLE]
-    assert table.ref == f"A1:AI{len(rows) + 1}"
+    assert table.ref == f"A1:AL{len(rows) + 1}"
     # ДатаИзм — дата с форматом ДД.ММ.ГГГГ, количества — числа с запятой в дробях
     date_column = header.index("ДатаИзм") + 1
     assert isinstance(sheet.cell(row=2, column=date_column).value, dt.date)
@@ -148,17 +148,17 @@ def test_merged_vor_so_without_rows_keeps_empty_table_row(tmp_path, monkeypatch)
         report_id = _vor_so_report(connection, "a")
     finally:
         connection.close()
-    monkeypatch.setattr(report_merge.link_table, "build",
-                        lambda connection, ids: (list(link_table.COLUMNS), []))
+    monkeypatch.setattr(report_merge.link_table, "build_book",
+                        lambda connection, ids: (list(link_table.BOOK_COLUMNS), []))
 
     result = _merge(db, [report_id], str(tmp_path / "merged"))
     book = result["books"][0]
     assert book["rows"] == 0
     workbook = openpyxl.load_workbook(book["path"])
     sheet = workbook["Данные"]
-    assert [cell.value for cell in sheet[1]] == ["Источник"] + list(link_table.COLUMNS)
-    assert list(sheet.iter_rows(min_row=2, values_only=True)) == [(None,) * 35]
-    assert sheet.tables[report_merge.DATA_TABLE].ref == "A1:AI2"
+    assert [cell.value for cell in sheet[1]] == ["Источник"] + list(link_table.BOOK_COLUMNS)
+    assert list(sheet.iter_rows(min_row=2, values_only=True)) == [(None,) * 38]
+    assert sheet.tables[report_merge.DATA_TABLE].ref == "A1:AL2"
     workbook.close()
 
 

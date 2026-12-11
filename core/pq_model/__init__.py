@@ -20,6 +20,7 @@ BUILDERS: dict[str, Callable[..., tuple[list[str], list[list[Any]]]]] = {
     "vor": vor_table.build,
     "so": so_table.build,
     "link": link_table.build,
+    "link_book": link_table.build_book,
     "crossing": partial(sheets.build, "crossing"),
     "only_so": partial(sheets.build, "only_so"),
     "only_vor": partial(sheets.build, "only_vor"),

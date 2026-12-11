@@ -15,7 +15,8 @@
 в шаблонах Power Query: у ВОР и СО строки `core.pq_model` с вычисляемыми полями
 (`Раздел`, `ДопКолВО`, `ЛистыРД`, `NППРДСО`, `Проверка`), у КЖ — канонический
 состав журнала (`core.kzh`), у `ВОР+СО` — таблица связи `Связь_ВОР_СО`
-(34 колонки `core.pq_model.link_table`, ТЗ п. 7.3.2). Модель читает все таблицы
+(`core.pq_model.link_table.BOOK_COLUMNS`: 34 колонки эталона + тип, код и
+поставщик СО; ТЗ п. 7.3.2). Модель читает все таблицы
 документа (`core.pq_model.common.document_rows`), а не только первую. Модель типа
 выбирает `core.kit_rows.model_table`, поэтому объединённая книга и книга
 комплекта показывают одни и те же обработанные данные. Типы без модели (СВОР и
@@ -118,7 +119,7 @@ def _link_rows(connection: Any, report: dict[str, Any]) -> tuple[list[str], list
     комплектах (ТЗ п. 7.2), поэтому строки комплектов не перемешиваются.
     """
     ids = [int(i) for i in report.get("source_document_ids") or []]
-    columns, rows = link_table.build(connection, ids)
+    columns, rows = link_table.build_book(connection, ids)
     source = "Отчет %s" % report["id"]
     return ["Источник"] + list(columns), [[source] + list(row) for row in rows]
 

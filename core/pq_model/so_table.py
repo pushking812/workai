@@ -361,13 +361,28 @@ def _sections(infos: list[dict[str, Any]], комплект: list[str]) -> list[
     безномерные заголовки склеиваются, если второй начинается со строчной буквы,
     а первый оканчивается на запятую или предлог. Заголовок с номером `N`, у
     которого есть `N.k` без `N.1`, остаётся строкой данных с пометкой.
+
+    Серия заголовков подряд (между ними нет строк данных) вкладывается:
+    безномерный заголовок серии становится подуровнем предыдущего
+    («Оборудование» → «Шкаф» даёт «Оборудование | Шкаф»). Безномерный заголовок
+    после строк данных, как в PQ, начинает путь заново: по таблице не видно,
+    подраздел это или новый раздел верхнего уровня (прав Python, вариант A —
+    `docs/pq_parity.md`; PQ серию сводит к последнему заголовку).
+
+    `РазделНПП` выровнен с `Раздел`: номер на каждый уровень, у уровня без
+    номера — «-» («Рабочее место РДС | АРМ РДС» → «- | 1»); нет номеров ни у
+    одного уровня — пусто. Номер безномерного заголовка берётся из названия
+    («1.Оборудование») или из строк под ним (N.1, N.2… — `_number_from_rows`);
+    такой уровень получает глубину по номеру, как заголовок с номером в «Поз.»
+    (прав Python, `docs/pq_parity.md`).
     """
     stack: list[dict[str, Any]] = []
     last = -5
+    in_run = False  # после последнего открытого уровня не было строк данных
     marks: list[dict[str, Any]] = []
     for index, info in enumerate(infos):
         path = " | ".join(level["имя"] for level in stack)
-        numbers = " | ".join(level["н"] for level in stack if level["н"])
+        numbers = _section_numbers(stack)
         mark = {"Комплект": комплект[index], "Раздел": path, "РазделНПП": numbers,
                 "Удалить": False, "Проверка": _check(info)}
         candidate = not комплект[index] and info["толькоНаим"] and not info["родитель"]
@@ -375,26 +390,56 @@ def _sections(infos: list[dict[str, Any]], комплект: list[str]) -> list[
             marks.append(_deleted(комплект[index]))
         elif not candidate:
             marks.append(mark)
+            in_run = False
         elif not _allowed(infos, index):
             if _softly(infos, index):
                 mark["Проверка"] = MARK_SECTION_SUBORDINATES.format(number=info["н"])
             marks.append(mark)
+            in_run = False
         elif (stack and last == index - 1 and not info["н"]
               and _joins(stack[-1]["имя"], info["наим"])):
-            stack = stack[:-1] + [dict(stack[-1], имя=stack[-1]["имя"] + " " + info["наим"])]
+            glued = dict(stack[-1], имя=stack[-1]["имя"] + " " + info["наим"])
+            if not glued["н"]:
+                # Номер склеенного заголовка — по строкам под второй его частью.
+                inferred = _number_from_rows(infos, index, stack[:-1])
+                if inferred:
+                    glued.update(н=inferred, гл=len(inferred.split(".")))
+            stack = stack[:-1] + [glued]
             last = index
             marks.append(_deleted(комплект[index]))
         else:
-            depth = 0 if not info["н"] else len(info["н"].split("."))
             number, name = info["н"], info["наим"]
             if not number:
-                # Номер раздела набран в названии («1.Оборудование»): он уходит в
-                # «РазделНПП», а «Раздел» остаётся без номера (прав Python, см.
+                # Номер раздела набран в названии («1.Оборудование», «1.1 Шкафы»):
+                # уровень ведёт себя как номерной из «Поз.», номер уходит в
+                # «РазделНПП», «Раздел» остаётся без номера (прав Python, см.
                 # docs/pq_parity.md; PQ такие уровни оставляет без номера).
                 number, name = _split_section_number(name)
-            stack = [level for level in stack if level["гл"] < depth] + [
-                {"гл": depth, "н": number, "имя": name}]
+            if number:
+                depth = len(number.split("."))
+                kept = [level for level in stack if level["гл"] < depth]
+            elif in_run and stack and not _lowercase(stack[-1]["имя"]):
+                # Безномерный заголовок серии — подуровень предыдущего. Под номерным
+                # родителем он глубже его, поэтому следующий номерной того же или
+                # верхнего уровня («1.1», «2») его закроет; под безномерным — на той
+                # же глубине, и номерной ниже вложится во всю серию.
+                parent = stack[-1]
+                depth = parent["гл"] + (1 if parent["н"] else 0)
+                kept = stack
+            else:
+                depth, kept = 0, []
+            if not number:
+                # Номер виден по строкам под заголовком (N.1, N.2…): он уходит в
+                # «РазделНПП», а глубина уровня — по номеру, чтобы следующий
+                # номерной заголовок («2», «1.1») закрыл его как обычный номерной.
+                # Какие уровни остаются выше — решает вариант A (серия или путь
+                # заново): номер выведен, а не набран (прав Python, pq_parity).
+                number = _number_from_rows(infos, index, kept)
+                if number:
+                    depth = len(number.split("."))
+            stack = kept + [{"гл": depth, "н": number, "имя": name}]
             last = index
+            in_run = True
             marks.append(_deleted(комплект[index]))
     return marks
 
@@ -420,6 +465,43 @@ def _split_section_number(name: str) -> tuple[str, str]:
     if not rest:
         return "", name
     return match.group(1), rest
+
+
+def _section_numbers(stack: list[dict[str, Any]]) -> str:
+    """`РазделНПП`: номер каждого уровня через « | », «-» у уровня без номера.
+
+    Нет номеров ни у одного уровня — пусто, чтобы столбец не заполнялся одними «-».
+    """
+    if not any(level["н"] for level in stack):
+        return ""
+    return " | ".join(level["н"] or "-" for level in stack)
+
+
+def _number_from_rows(infos: list[dict[str, Any]], index: int,
+                      kept: list[dict[str, Any]]) -> str:
+    """Номер безномерного заголовка по строкам под ним: «Оборудование» + 1.1, 1.2 → «1».
+
+    Строго: первая непустая строка ниже — `N.1`, и подряд идут не меньше двух
+    строк `N.k` (одиночная 1.1 в ГИВ и 11.12… в середине АХС 2 номера не дают).
+    Номер должен продолжать ближайший номерной уровень выше («1» → «1.2»),
+    иначе (тот же «1» или чужой «2») его не берём.
+    """
+    following = [item for item in infos[index + 1:] if not item["пусто"]]
+    first = following[0]["н"] if following else ""
+    if not first.endswith(".1") or len(first) < 3:
+        return ""
+    number = first[:-2]
+    count = 0
+    for item in following:
+        if not item["н"].startswith(number + "."):
+            break
+        count += 1
+    if count < 2:
+        return ""
+    parent = next((level["н"] for level in reversed(kept) if level["н"]), "")
+    if parent and not number.startswith(parent + "."):
+        return ""
+    return number
 
 
 def _deleted(комплект: str) -> dict[str, Any]:
@@ -459,6 +541,16 @@ def _joins(previous: str, following: str) -> bool:
     first = (following + " ")[0]
     words = previous.lower().split(" ")
     return first != first.upper() or previous.endswith(",") or words[-1] in PREPOSITIONS
+
+
+def _lowercase(name: str) -> bool:
+    """Название начинается со строчной буквы — это продолжение наименования, а не раздел.
+
+    Такие строки (АПТ: «со встроенным в станцию управления АВР…») ошибочно
+    принимаются за заголовки; родителем серии они не становятся.
+    """
+    first = (name or " ").lstrip()[:1]
+    return first != first.upper()
 
 
 def _subordinate(number: str, parent: str) -> bool:

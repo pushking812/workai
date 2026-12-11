@@ -32,6 +32,29 @@ def test_link_header_is_the_template_header():
                                        "СО_Справочно", "Сравнимо")
 
 
+def test_book_header_adds_so_type_code_supplier():
+    """Книга `ВОР+СО`: эталон плюс тип, код и поставщик СО сразу после наименования СО."""
+    cols = link_table.BOOK_COLUMNS
+    assert len(cols) == 37
+    assert [c for c in cols if c not in link_table.COLUMNS] == [
+        "СО_ТипМаркаОбозначение", "СО_КодПродукции", "СО_Поставщик"]
+    at = cols.index("СО_НаименованиеИТехХар")
+    assert cols[at + 1:at + 5] == ("СО_ТипМаркаОбозначение", "СО_КодПродукции",
+                                   "СО_Поставщик", "СО_ЕдИзм")
+
+
+def test_book_table_carries_so_type_code_supplier():
+    """Значения типа, кода и поставщика берутся из строки СО пары."""
+    key = link_table._key("Ш", "1", 100, "4")
+    v = [vor("v1", "1.1", "Работа", refs="4")]
+    s = [dict(so("4", "Работа", key=key), ТипМаркаОбозначение="ВВГнг(А)-LS 3х2,5",
+              КодПродукции="1234", Поставщик="ООО «Завод»")]
+    row = dict(zip(link_table.BOOK_COLUMNS, link_table.table(v, s, link_table.BOOK_COLUMNS)[0]))
+    assert (row["СО_ТипМаркаОбозначение"], row["СО_КодПродукции"], row["СО_Поставщик"]) == (
+        "ВВГнг(А)-LS 3х2,5", "1234", "ООО «Завод»")
+    assert len(link_table.table(v, s)[0]) == 34  # эталон PQ не меняется
+
+
 def test_strict_key_links_row_to_so():
     """Точный ключ `Шифр|НомИзм|Дата|NПП` связывает строки без флага «без даты»."""
     key = link_table._key("Ш", "1", 100, "4")

@@ -10,7 +10,7 @@
 
 `Данные` — вывод модели Python (`core.pq_model`, сверен с запросами,
 `docs/pq_parity.md`): `vor` и `so` — таблица `ФайлBinary` шаблонов, `link` —
-таблица `Связь_ВОР_СО` (34 колонки). У кабельного журнала (`КЖ`) `Данные` —
+таблица `Связь_ВОР_СО` (34 колонки эталона + тип, код и поставщик СО). У кабельного журнала (`КЖ`) `Данные` —
 канонический состав `core.kzh` (7 колонок журнала, без прохода через трубу и
 бирок). Сводная считается по строкам связи (`core.pivot`), даты и числа
 пишутся значениями (локаль ru_RU).
@@ -337,7 +337,8 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
                      created: str) -> dict[str, Any]:
     """Книга `ВОР+СО`: `Метаданные`, `Данные` (связь), `Сводная` и диагностика связи.
 
-    `Данные` — таблица связи `Связь_ВОР_СО` под именем `Данные` (34 колонки),
+    `Данные` — таблица связи `Связь_ВОР_СО` под именем `Данные` (34 колонки эталона
+    и `СО_ТипМаркаОбозначение`, `СО_КодПродукции`, `СО_Поставщик` — `link_table.BOOK_COLUMNS`),
     сводная считается по её строкам с ключом комплекта, поэтому два комплекта
     одного шифра не сливаются в одну ветку.
 
@@ -355,7 +356,7 @@ def _build_link_book(connection: Any, group: dict[str, Any], path: str,
     history_ids = documents_store.previous_revision_files(
         connection, group.get("code"), group.get("revision"), SPEC)
     history_rows = link_table.documents(connection, history_ids)[1] if history_ids else []
-    columns, rows = _model(connection, "link", ids)
+    columns, rows = _model(connection, "link_book", ids)
 
     book = openpyxl.Workbook()
     meta_sheet = book.active

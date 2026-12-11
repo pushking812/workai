@@ -86,6 +86,8 @@ def build(connection: Any, file_ids: list[int]) -> tuple[list[str], list[list[An
             item: list[Any] = [row.get(name) if name in common.IDENTITY else "" for name in COLUMNS]
             for name, canonical in ROLES.items():
                 item[COLUMNS.index(name)] = common.role_value(row, canonical)
+            if mark.get("Наименование"):
+                item[COLUMNS.index("НаименованиеИТехХар")] = mark["Наименование"]
             item[COLUMNS.index("NПП")] = number
             item[COLUMNS.index("КлючСО")] = key_so(row, number)
             item[COLUMNS.index("Комплект")] = mark["Комплект"]
@@ -280,10 +282,74 @@ def mark_sections(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     уровня пишется отдельно в `РазделНПП`. Строки-заголовки, пустые строки и
     склеенные заголовки помечаются `Удалить`, спорные строки получают пометку
     в `Проверка` (решает пользователь).
+
+    Строка-продолжение наименования (`_continuations`) в разметку не идёт:
+    она удаляется, а её текст дописывается к наименованию пункта над ней
+    (ключ `Наименование` в разметке пункта).
     """
     infos = _infos(rows)
-    комплект = _sets(infos)
-    return _sections(infos, комплект)
+    owners = _continuations(infos)
+    kept = [index for index, owner in enumerate(owners) if owner is None]
+    kept_infos = [infos[index] for index in kept]
+    kept_marks = _sections(kept_infos, _sets(kept_infos))
+    marks: list[dict[str, Any]] = [{} for _ in infos]
+    for index, mark in zip(kept, kept_marks):
+        marks[index] = mark
+    for index, owner in enumerate(owners):
+        if owner is None:
+            continue
+        target = marks[owner]
+        marks[index] = _deleted(target["Комплект"])
+        target["Наименование"] = ((target.get("Наименование") or infos[owner]["наим"])
+                                  + " " + infos[index]["наим"]).strip()
+    return marks
+
+
+# Параметр в начале строки: «Q=36 м3/час», «H=8,5 МПа», «P ≤ 37 кВт».
+PARAMETER = re.compile(r"^[A-Za-zА-Яа-яЁё]{1,3}\s*[=≤≥<>]")
+
+
+def _continuations(infos: list[dict[str, Any]]) -> list[int | None]:
+    """Строки-продолжения наименования: индекс пункта, к которому они относятся, иначе `None`.
+
+    В спецификациях (АПТ) длинное наименование разбито на несколько строк таблицы
+    без номера и данных: «Задвижка … фланцевая,» + «с невыдвижным штоком…»,
+    «Агрегат насосный AFSP-6-1» + «Q=36 м3/час…» + «насосным агрегатом…». Разбор
+    документа их не склеил (`merge_wrapped_names` пропускает таблицу, где
+    пронумерованных строк меньше порога), и PQ принимает их за заголовки разделов.
+
+    Продолжение — строка «только наименование» без номера сразу под строкой с
+    данными (или под другим продолжением), которая начинается со строчной буквы,
+    со знака («Ø100…», «(6 рабочих…)»), с параметра («Q=…») или с кода в первом
+    слове («УУ-С100/1,6В…»). Заголовок раздела («Трубопроводная арматура»,
+    «Кабельная продукция» после пункта на запятую) так не начинается: на всех
+    СО базы правило срабатывает только в АПТ (прав Python, `docs/pq_parity.md`).
+    """
+    owners: list[int | None] = [None] * len(infos)
+    owner: int | None = None
+    for index, info in enumerate(infos):
+        plain = info["толькоНаим"] and info["безНомера"] and not info["родитель"]
+        if plain and owner is not None and _continues(info["наим"]):
+            owners[index] = owner
+            continue
+        owner = index if info["данные"] and not info["пусто"] else None
+    return owners
+
+
+def _continues(name: str) -> bool:
+    """Начало строки выдаёт продолжение наименования, а не заголовок раздела."""
+    text = (name or "").lstrip()
+    first = text[:1]
+    if not first:
+        return False
+    if first.isalpha() and first != first.upper():
+        return True
+    if not first.isalnum():
+        return True
+    if PARAMETER.match(text):
+        return True
+    word = text.split(" ")[0]
+    return first.isalpha() and any(char.isdigit() for char in word)
 
 
 def _infos(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -300,6 +366,7 @@ def _infos(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "н": tail,
             "данные": data,
             "пусто": not name and not number and not data,
+            "безНомера": not number,
             "толькоНаим": bool(name) and not data and (not number or bool(tail)),
             "родитель": _is_parent(name),
             "счётчик": _is_counter(name),

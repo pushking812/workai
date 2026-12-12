@@ -97,3 +97,10 @@ def test_viewer_checkbox_wired():
     app = APP_JS.read_text(encoding="utf-8")
     assert "use_viewer" in app and "open_viewer" in app
 
+
+def test_select_scope_actual_wired():
+    """Настройка «Только актуальные» есть в окне области «Выделить все» и работает в app.js."""
+    assert 'id="chk-scope-actual"' in INDEX.read_text(encoding="utf-8")
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "actualOnly" in app and 'chk-scope-actual' in app
+

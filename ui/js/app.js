@@ -37,9 +37,9 @@ const state = {
   expanded: new Set(),
   reports: [],
   selectedReports: new Set(),
-  // Область действия «Выделить все»: что, какие типы, какое действие.
+  // Область действия «Выделить все»: что, какие типы, актуальность, какое действие.
   // Хранится только в памяти окна — settings.json и так конфликтует в git.
-  selectScope: { what: "both", types: new Set(), action: "toggle" },
+  selectScope: { what: "both", types: new Set(), action: "toggle", actualOnly: false },
   reportsAfterSave: null,
   forceUpdate: false,
   dropStaleReports: false,
@@ -712,17 +712,56 @@ function toggleAllDocuments() {
   render();
 }
 
+// Актуальные комплекты: у каждого шифра — максимальный номер изменения.
+// Считается по всем строкам базы: фильтр и скрытый режим актуальность не сужают.
+function actualKits() {
+  const maxRevision = new Map();
+  const byId = new Map();
+  for (const row of state.rows) {
+    const code = row.kit_code || "";
+    const revision = Number(row.kit_revision ?? 0);
+    if (row.kit_id != null) byId.set(row.kit_id, { code, revision });
+    if (!code) continue;
+    const best = maxRevision.get(code);
+    if (best == null || revision > best) maxRevision.set(code, revision);
+  }
+  return { maxRevision, byId };
+}
+
+function isActualRow(row, actual) {
+  const code = row.kit_code || "";
+  // Файл вне структуры комплектов: номер изменения сравнить не с чем.
+  if (!code) return true;
+  return Number(row.kit_revision ?? 0) === actual.maxRevision.get(code);
+}
+
+function isActualReport(report, actual) {
+  // Объединённый отчёт не принадлежит одному комплекту (kit_id == null).
+  if (report.kit_id == null) return false;
+  const kit = actual.byId.get(report.kit_id);
+  if (!kit || !kit.code) return false;
+  return kit.revision === actual.maxRevision.get(kit.code);
+}
+
 // Кнопка «Выделить все»: документы и/или отчёты в области меню (state.selectScope).
 // Область — видимые строки: фильтр и скрытый режим учитываются; типы не отмечены — все.
 function scopeRows(scope = state.selectScope) {
   if (scope.what === "reports") return [];
-  const rows = visibleRows();
+  let rows = visibleRows();
+  if (scope.actualOnly) {
+    const actual = actualKits();
+    rows = rows.filter((row) => isActualRow(row, actual));
+  }
   return scope.types.size ? rows.filter((row) => scope.types.has(row.doc_type)) : rows;
 }
 
 function scopeReports(scope = state.selectScope) {
   if (scope.what === "documents") return [];
-  const reports = visibleReports();
+  let reports = visibleReports();
+  if (scope.actualOnly) {
+    const actual = actualKits();
+    reports = reports.filter((report) => isActualReport(report, actual));
+  }
   return scope.types.size
     ? reports.filter((report) => scope.types.has(report.report_type))
     : reports;
@@ -770,6 +809,7 @@ function openSelectScope() {
   for (const input of document.querySelectorAll("input[name=scope-action]")) {
     input.checked = input.value === scope.action;
   }
+  $("chk-scope-actual").checked = scope.actualOnly;
   const list = $("select-scope-types");
   list.replaceChildren();
   for (const type of scopeTypes()) {
@@ -793,6 +833,7 @@ function applySelectScope() {
   const action = document.querySelector("input[name=scope-action]:checked");
   state.selectScope.what = what ? what.value : "both";
   state.selectScope.action = action ? action.value : "toggle";
+  state.selectScope.actualOnly = $("chk-scope-actual").checked;
   const types = new Set();
   for (const box of document.querySelectorAll("#select-scope-types input[type=checkbox]")) {
     if (box.checked) types.add(box.value);

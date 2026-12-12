@@ -225,7 +225,7 @@
   <div id="select-scope-popup" class="popup" hidden>
     <div class="popup-body small">
       <div class="popup-title settings-title">Область действия «Выделить все»</div>
-      <div class="muted">Кнопка «Выделить все» ставит и снимает галочки у видимых строк: фильтр и скрытый режим учитываются.</div>
+      <div class="muted">Кнопка «Выделить все» ставит и снимает галочки у видимых строк: фильтр и скрытый режим учитываются. «Только актуальные» оставляет комплекты с самым большим номером изменения для каждого шифра.</div>
       <div class="dict-head">Что выделять</div>
       <label class="scope-row"><input type="radio" name="scope-what" value="both" checked> Документы и отчёты</label>
       <label class="scope-row"><input type="radio" name="scope-what" value="documents"> Только документы</label>
@@ -233,6 +233,10 @@
       <div class="dict-head">Типы</div>
       <div class="muted">Ни один не отмечен — все типы.</div>
       <ul id="select-scope-types" class="dict-list scope-list"></ul>
+      <div class="dict-head">Актуальность</div>
+      <label class="scope-row" title="Актуальные — комплекты с максимальным номером изменения в своём шифре. Фильтр и скрытый режим актуальность не сужают.">
+        <input type="checkbox" id="chk-scope-actual"> Только актуальные (комплекты самых новых изменений)
+      </label>
       <div class="dict-head">Действие</div>
       <label class="scope-row"><input type="radio" name="scope-action" value="toggle" checked> Переключать (как сейчас)</label>
       <label class="scope-row"><input type="radio" name="scope-action" value="add"> Выделить недостающие</label>

@@ -65,19 +65,78 @@ def project_doc_code(row: dict[str, Any]) -> str:
     return code
 
 
-def find_ambiguous_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Файлы с одинаковой версией (шифр, номер изменения, дата изменения).
+# Колонки штампа на листе `Метаданные` книг отчётов: заголовок -> поле разбора
+# штампа (`files.stamp_raw["values"]`, `core.parsers.stamp_parser`) или колонка
+# `files` (`files:<имя>`), если в штампе поля нет. Пишутся после колонок книги,
+# поэтому прежние колонки листа остаются на своих местах.
+STAMP_COLUMNS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Тип документа", ("files:doc_type",)),
+    ("Шифр", ("шифр", "files:doc_code")),
+    ("Изм.", ("изм", "files:revision")),
+    ("Дата изм.", ("files:revision_date",)),
+    ("Дата в штампе", ("дата",)),
+    ("Наименование документа", ("документ",)),
+    ("Титул", ("наименование",)),
+    ("Объект", ("объект",)),
+    ("Стадия", ("стадия",)),
+    ("Лист", ("лист", "files:sheet")),
+    ("Листов", ("листов", "files:sheets_total")),
+    ("Кол. уч.", ("колуч",)),
+    ("Статус листа", ("статуслиста",)),
+    ("№ док.", ("№док",)),
+    ("Организация", ("организация",)),
+    ("Статус штампа", ("files:stamp_status",)),
+)
+STAMP_HEADER: tuple[str, ...] = tuple(name for name, _sources in STAMP_COLUMNS)
 
-    По такой тройке ВОР связывается с СО; если у неё больше одного файла, связь
-    неоднозначна: пользователь должен выбрать нужный файл или убрать лишний.
+
+def stamp_values(document: dict[str, Any] | None) -> dict[str, str]:
+    """Поля штампа документа, как их прочитал разбор (`stamp_raw["values"]`)."""
+    try:
+        raw = json.loads((document or {}).get("stamp_raw") or "{}")
+    except (TypeError, ValueError):
+        return {}
+    values = raw.get("values") if isinstance(raw, dict) else None
+    if not isinstance(values, dict):
+        return {}
+    return {str(key): str(value or "").strip() for key, value in values.items()}
+
+
+def stamp_row(document: dict[str, Any] | None) -> list[str]:
+    """Значения `STAMP_HEADER` для строки листа `Метаданные`."""
+    document = document or {}
+    values = stamp_values(document)
+    row: list[str] = []
+    for _name, sources in STAMP_COLUMNS:
+        found = ""
+        for source in sources:
+            if source.startswith("files:"):
+                raw = document.get(source[len("files:"):])
+                found = "" if raw is None else str(raw).strip()
+            else:
+                found = values.get(source, "")
+            if found:
+                break
+        row.append(found)
+    return row
+
+
+def find_ambiguous_versions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Файлы одного типа с одинаковой версией (шифр, номер изменения, дата изменения).
+
+    Файлы из обработки не выбрасываются — все идут в книги. Но по этой тройке ВОР
+    связывается с СО: если у неё больше одного файла, связь неоднозначна. У
+    кабельных журналов так бывает штатно (магистральный и абонентский журнал
+    одного комплекта), поэтому `doc_type` уходит в окно: текст предупреждения
+    объясняет последствия для своего типа.
     """
     groups: dict[tuple, dict[int, str]] = {}
     for r in rows:
         key = (r.get("project_doc_code") or "", str(r.get("revision") or ""),
-               str(r.get("revision_date") or "")[:10])
+               str(r.get("revision_date") or "")[:10], r.get("doc_type") or "")
         groups.setdefault(key, {})[r["file_id"]] = r.get("filename") or ""
     return [
-        {"doc_code": k[0], "revision": k[1], "revision_date": k[2],
+        {"doc_code": k[0], "revision": k[1], "revision_date": k[2], "doc_type": k[3],
          "files": [{"id": i, "filename": n} for i, n in files.items()]}
         for k, files in groups.items() if len(files) > 1
     ]
@@ -101,6 +160,7 @@ def version_rows(connection: Any, file_ids: list[int]) -> list[dict[str, Any]]:
         rows.append({
             "file_id": int(file_id),
             "filename": document.get("filename") or "",
+            "doc_type": document.get("doc_type") or "",
             "project_doc_code": info.get("kit_code") or project_doc_code(document),
             "revision": info.get("kit_revision") if in_folder else document.get("revision"),
             "revision_date": kit.get("kit_date") or info.get("kit_date")

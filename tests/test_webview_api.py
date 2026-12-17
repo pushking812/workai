@@ -138,7 +138,10 @@ def test_add_files_and_stat(tmp_path):
     row = next(r for r in data["files"] if r["path"].endswith("a.docx"))
     assert row["size"] == 3
     assert row["file_mtime"] is not None
-    assert data["found"][0]["filename"] == "a.docx"
+    # Окну из найденного нужны только file_id и ui_status (без путей и os.stat).
+    found = data["found"][0]
+    assert found["file_id"] == row["id"] and found["ui_status"] == "FOUND"
+    assert set(found) == {"file_id", "ui_status"}
 
 
 def test_hide_and_restore(tmp_path):

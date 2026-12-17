@@ -24,6 +24,7 @@ const state = {
   stoppedByUser: false,
   hiddenMode: false,
   timer: null,
+  pollBusy: false,
   root: "",
   kits: [],
   subfolders: [],
@@ -856,6 +857,22 @@ function stopPolling() {
 }
 
 async function poll() {
+  // Ответ по сети может идти дольше интервала опроса: не запускаем новый
+  // опрос, пока предыдущий не вернулся, иначе вызовы копятся в потоках
+  // pywebview и память уходит в MemoryError.
+  if (state.pollBusy) return;
+  state.pollBusy = true;
+  try {
+    await pollOnce();
+  } catch (e) {
+    // Ошибка опроса не должна молча заморить окно: снимаем «занят» и выходим,
+    // следующий тик опроса повторит попытку.
+  } finally {
+    state.pollBusy = false;
+  }
+}
+
+async function pollOnce() {
   const status = await api().get_status();
   const search = status.search, tasks = status.tasks;
   state.searching = search.running;
@@ -1135,16 +1152,44 @@ async function onBuildReportsFor(ids) {
   setStatus(`Отчёты сформированы: книг ${books.length}, строк ${rows}` +
     (result.skipped_existing ? `, пропущено комплектов ${result.skipped_existing}` : ""), null);
 
-  const notes = [];
-  const ambiguous = books.flatMap((b) => b.ambiguous_versions || []);
-  if (ambiguous.length) {
-    notes.push("Одна версия документа (шифр, номер и дата изменения) найдена в нескольких файлах. " +
-      "Связь ВОР и СО будет неоднозначной: выберите в таблице нужный файл или уберите лишний.\n" +
-      ambiguous.map((a) => `${a.doc_code}, изм. ${a.revision || "—"}, ${a.revision_date || "без даты"}:\n  ` +
-        a.files.map((f) => f.filename).join("\n  ")).join("\n"));
-  }
+  const notes = ambiguousNotes(books.flatMap((b) => b.ambiguous_versions || []));
   if (notes.length) showError(notes.join("\n\n"));
   await refresh();
+}
+
+// Одна версия (шифр, изм., дата) в нескольких файлах одного типа. Файлы не
+// выбрасываются: текст объясняет, что это значит для книг этого типа. Каждый
+// комплект — один раз (его проверяют книги КЖ и КЖ-ПОМ).
+const AMBIGUOUS_TEXT = {
+  "КЖ": "В комплекте несколько кабельных журналов с одним шифром, номером и датой изменения. " +
+    "Файлы не отбрасываются: все журналы идут в книги КЖ, КЖ+СО и КЖ-ПОМ, их строки " +
+    "складываются, а на листе «Сводная» книги КЖ у каждого журнала свой уровень. " +
+    "Для журналов разных частей (магистральный, абонентский) так и должно быть. " +
+    "Если какой-то файл — лишняя копия, уберите его, иначе его длины посчитаются дважды.",
+};
+const AMBIGUOUS_DEFAULT =
+  "Одна версия документа (шифр, номер и дата изменения) найдена в нескольких файлах. " +
+  "Файлы не отбрасываются: все идут в книги своего типа и в ВОР+СО. Но связь ВОР и СО " +
+  "неоднозначна: ссылка ВОР на пункт СО находит этот пункт в каждом файле СО этой версии, " +
+  "а при нескольких файлах ВОР объём пункта СО делится между строками всех этих файлов. " +
+  "Проверьте книгу ВОР+СО или оставьте один файл: выберите в таблице нужный или уберите лишний.";
+
+function ambiguousNotes(items) {
+  const byType = new Map();
+  const seen = new Set();
+  for (const a of items) {
+    const ids = a.files.map((f) => f.id).sort((x, y) => x - y).join(",");
+    const key = [a.doc_type || "", a.doc_code, a.revision, a.revision_date, ids].join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const type = a.doc_type || "";
+    if (!byType.has(type)) byType.set(type, []);
+    byType.get(type).push(a);
+  }
+  return [...byType].map(([type, list]) =>
+    (AMBIGUOUS_TEXT[type] || (type ? `${type}: ` : "") + AMBIGUOUS_DEFAULT) + "\n" +
+    list.map((a) => `${a.doc_code}, изм. ${a.revision || "—"}, ${a.revision_date || "без даты"}:\n  ` +
+      a.files.map((f) => f.filename).join("\n  ")).join("\n"));
 }
 
 // «Объединить отчеты»: выделенные отчёты разных комплектов и типов; алгоритм сам

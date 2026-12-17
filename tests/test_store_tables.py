@@ -103,3 +103,62 @@ def test_store_document_reports_unresolved_headers(tmp_path, monkeypatch):
     meta = __import__("json").loads(row["meta_json"] or "{}")
     assert meta["mapping_unresolved"] == ["Совершенно новый столбец"]
     assert documents_store.load_document(con, file_id)["rows"][0]["cells"] == ["1", "Работа"]
+
+
+def _network_error(winerror=53):
+    error = OSError("Не найден сетевой путь")
+    error.winerror = winerror
+    return error
+
+
+def _flaky_reader(monkeypatch, failures, error_factory=_network_error):
+    """Чтение docx, которое первые `failures` раз падает с ошибкой сети."""
+    calls = {"read": 0, "sleep": []}
+    table = [["№ п/п", "Наименование работ"], ["1", "Работа"]]
+    lines = [[[[cell] for cell in row] for row in table]]
+
+    def read(path):
+        calls["read"] += 1
+        if calls["read"] <= failures:
+            raise error_factory()
+        return [table], lines
+
+    monkeypatch.setattr(documents_import, "extract_tables_with_lines", read)
+    monkeypatch.setattr(
+        documents_import, "numbering_fixed", lambda path: contextlib.nullcontext(path)
+    )
+    monkeypatch.setattr(documents_import, "_sleep", calls["sleep"].append)
+    return calls
+
+
+def test_store_document_retries_short_network_outage(tmp_path, monkeypatch):
+    """Сетевой диск кратко не ответил (WinError 53): чтение повторяется и проходит."""
+    con = _con(tmp_path)
+    document = database.get_file_by_id(con, _file(con))
+    calls = _flaky_reader(monkeypatch, failures=2)
+    summary = documents_import.store_document(document, con)
+    assert summary["rows"] == 1
+    assert calls["read"] == 3
+    assert calls["sleep"] == list(documents_import.NETWORK_RETRY_DELAYS)
+
+
+def test_store_document_network_outage_message_after_all_attempts(tmp_path, monkeypatch):
+    con = _con(tmp_path)
+    document = database.get_file_by_id(con, _file(con))
+    calls = _flaky_reader(monkeypatch, failures=10)
+    summary = documents_import.store_document(document, con)
+    assert summary["rows"] == 0
+    assert calls["read"] == len(documents_import.NETWORK_RETRY_DELAYS) + 1
+    assert summary["message"].startswith("сетевой диск не ответил за 3 попытки")
+    assert "сохраните документ ещё раз" in summary["message"]
+
+
+def test_store_document_does_not_retry_other_errors(tmp_path, monkeypatch):
+    """Файл не найден или занят — не сеть: повторов нет, прежнее сообщение."""
+    con = _con(tmp_path)
+    document = database.get_file_by_id(con, _file(con))
+    calls = _flaky_reader(monkeypatch, failures=10,
+                          error_factory=lambda: FileNotFoundError("нет файла"))
+    summary = documents_import.store_document(document, con)
+    assert calls["read"] == 1 and calls["sleep"] == []
+    assert summary["message"] == "не удалось прочитать документ: нет файла"

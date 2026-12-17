@@ -159,13 +159,18 @@ def _write_data(sheet: Any, columns: list[str], rows: list[list[Any]],
 
 def _write_meta(sheet: Any, connection: Any, group: dict[str, Any], doc_type: str,
                 file_ids: list[int], path: str, created: str) -> None:
-    """Лист `Метаданные`: комплект, тип отчёта, документы-источники и файл книги."""
+    """Лист `Метаданные`: комплект, тип отчёта, документы-источники и файл книги.
+
+    После колонок книги — штамп документа целиком (`kit_rows.STAMP_HEADER`: шифр,
+    изменение, наименование документа, титул, объект, стадия, листы, организация).
+    """
     label = kit_label(group)
     book_path = os.path.abspath(path)
-    sheet.append(list(META_HEADER))
+    sheet.append(list(META_HEADER) + list(kit_rows.STAMP_HEADER))
     for file_id in file_ids:
         document = database.get_file_by_id(connection, int(file_id)) or {}
-        sheet.append([label, doc_type, document.get("path") or "", book_path, created])
+        sheet.append([label, doc_type, document.get("path") or "", book_path, created]
+                     + kit_rows.stamp_row(document))
 
 
 def _write_errors(sheet: Any, connection: Any, file_ids: list[int],
@@ -318,8 +323,10 @@ def _build_type_book(connection: Any, group: dict[str, Any], doc_type: str,
         from core import kzh as kzh_model
 
         pivot_sheet = book.create_sheet(kzh_model.PIVOT_SHEET)
+        # Несколько журналов в комплекте — уровень на журнал (наименование из штампа).
         pivot_rows = kzh_model.write_pivot_sheet(
-            pivot_sheet, kzh_model.pivot_groups(rows, columns))
+            pivot_sheet, kzh_model.pivot_groups(
+                rows, columns, titles=kzh_model.journal_titles(connection, ids)))
         sheets.append(pivot_sheet)
     errors_sheet = book.create_sheet(report_book.SHEET_ERRORS)
     errors = _write_errors(errors_sheet, connection, ids, duplicates)

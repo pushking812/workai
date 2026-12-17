@@ -126,6 +126,24 @@ def test_restart_after_finish(tmp_path, monkeypatch):
     assert manager.get_status()["processed"] == 2
 
 
+def test_errors_of_previous_batch_are_not_shown_again(tmp_path, monkeypatch):
+    # Сбой чтения в одном пакете не должен всплывать в окне после каждого
+    # следующего «Сформировать отчеты», когда документ уже сохранён.
+    db = _db(tmp_path, monkeypatch)
+    bad, other = _add(db, "bad"), _add(db, "other")
+    manager = TaskManager(db, _saver(fail_on="bad"))
+    manager.save_files([bad])
+    assert manager.wait(10)
+    assert len(manager.get_status()["errors"]) == 1
+
+    manager.save_files([other])
+    assert manager.wait(10)
+    assert manager.get_status()["errors"] == []
+
+    manager.save_files([other])  # данные в БД: в очередь ничего не встаёт
+    assert manager.get_status()["errors"] == []
+
+
 def test_document_with_data_is_not_saved_again(tmp_path, monkeypatch):
     db = _db(tmp_path, monkeypatch)
     file_id = _add(db, "done")

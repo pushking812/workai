@@ -27,7 +27,6 @@ class SearchManager:
         self.stop_event = threading.Event()
         self.processed_files = 0
         self.total_found = 0
-        self.found_paths: list[str] = []
         self.errors: list[str] = []
         self.stopped = False
 
@@ -58,7 +57,6 @@ class SearchManager:
             self.stop_event.clear()
             self.processed_files = 0
             self.total_found = 0
-            self.found_paths = []
             self.errors = []
             self.stopped = False
             self.thread = threading.Thread(
@@ -108,7 +106,6 @@ class SearchManager:
             if self.stop_event.is_set():
                 break
             self.total_found += 1
-            self.found_paths.append(path)
             if on_file is not None:
                 try:
                     on_file(path)

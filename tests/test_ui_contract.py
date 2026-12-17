@@ -104,3 +104,19 @@ def test_select_scope_actual_wired():
     app = APP_JS.read_text(encoding="utf-8")
     assert "actualOnly" in app and 'chk-scope-actual' in app
 
+
+def test_polling_does_not_overlap():
+    """Опрос статуса не накладывается сам на себя (сетевой диск → MemoryError в pywebview)."""
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "pollBusy" in app
+    assert "if (state.pollBusy) return;" in app
+    assert "state.pollBusy = true;" in app and "state.pollBusy = false;" in app
+
+
+def test_ambiguous_versions_note_explains_effect():
+    """Предупреждение «одна версия в нескольких файлах» — по типу, с последствиями для книг."""
+    app = APP_JS.read_text(encoding="utf-8")
+    assert "function ambiguousNotes(" in app and "AMBIGUOUS_TEXT" in app
+    assert '"КЖ":' in app
+    assert app.count("Файлы не отбрасываются") >= 2
+

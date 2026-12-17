@@ -108,7 +108,6 @@ class Controller:
             reports = documents_store.list_reports(connection)
         finally:
             connection.close()
-        found = self.registrar.get_items()
         for item in rows:
             item.update(_file_stat(item.get("path")))
             tables_count = table_counts.get(int(item["id"]), 0)
@@ -123,9 +122,13 @@ class Controller:
             # Дата комплекта — мода дат его документов; своя дата документа даёт пометку.
             kit = kits_by_id.get(item.get("kit_id")) or {}
             item.update(kits.kit_info(item, kit_date=kit.get("kit_date")))
-        for item in found:
-            item.update(_file_stat(item.get("path")))
-            item["filename"] = os.path.basename(item.get("path") or "")
+        # Окну из найденного нужна только связь file_id -> ui_status (mergeRows /
+        # effectiveStatus): полные поля и os.stat по сети на каждом опросе зря
+        # раздували ответ и тормозили окно (сетевой диск, MemoryError в pywebview).
+        found = [
+            {"file_id": item.get("file_id"), "ui_status": item.get("ui_status")}
+            for item in self.registrar.get_items()
+        ]
         return {
             "files": rows,
             "found": found,

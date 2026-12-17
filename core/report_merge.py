@@ -106,7 +106,8 @@ def _collect(connection: Any, report: dict[str, Any], report_type: str) -> dict[
             continue
         meta_rows.append([source, report_type, kit_label, report.get("file_path") or "",
                           document.get("path") or "",
-                          str(report.get("created_at") or "")])
+                          str(report.get("created_at") or "")]
+                         + kit_rows.stamp_row(document))
         for name, message in kit_rows.document_errors(connection, [int(file_id)]):
             error_rows.append([source, name, message])
     return {"meta": meta_rows, "errors": error_rows, "kit": kit_label}
@@ -288,12 +289,16 @@ def _build_book(connection: Any, path: str, report_type: str,
     # Типы, где `Данные` — модель: у них значения уже типизированы (дата — серийник).
     model_based = not linked and not cable_linked and (
         report_type in kit_rows.MODEL_BY_TYPE or report_type == CABLE_LOG)
-    meta_rows: list[list[str]] = [list(META_HEADER)]
+    # После колонок книги — штамп документа целиком, как в книге комплекта.
+    meta_rows: list[list[str]] = [list(META_HEADER) + list(kit_rows.STAMP_HEADER)]
     errors_header = (MODEL_ERRORS_HEADER if linked else
                      CABLE_ERRORS_HEADER if cable_linked else DOCUMENT_ERRORS_HEADER)
     error_rows: list[list[Any]] = []
     columns: list[str] = ["Источник"]
     items: list[tuple[str, dict[str, Any]]] = []
+    # Комплект каждой строки `items` и журналы КЖ — уровни сводной КЖ (по этапам).
+    kits_of_items: list[str] = []
+    journal_ids: list[int] = []
     link_columns: list[str] = []
     link_rows: list[list[Any]] = []
     records: list[dict[str, Any]] = []
@@ -340,9 +345,12 @@ def _build_book(connection: Any, path: str, report_type: str,
         for name in header:
             if name not in columns:
                 columns.append(name)
+        if report_type == CABLE_LOG:
+            journal_ids.extend(int(i) for i in report.get("source_document_ids") or [])
         for row in rows:
             values = dict(zip(header, row))
             items.append((source, values))
+            kits_of_items.append(collected["kit"] or source)
             name = values.get(name_column) if name_column else None
             amount = values.get(AMOUNT_COLUMN)
             # строки разделов и пустые строки документа в сводную не идут
@@ -421,9 +429,12 @@ def _build_book(connection: Any, path: str, report_type: str,
     elif report_type == CABLE_LOG:
         from core import kzh as kzh_model
 
-        # У КЖ сводная своя: тип кабеля -> марка и жильность -> длина и число строк.
-        kzh_model.write_pivot_sheet(pivot_sheet,
-                                    kzh_model.pivot_groups(values for _source, values in items))
+        # У КЖ сводная своя: [комплект ->] [журнал ->] раздел -> тип кабеля -> марка и
+        # жильность. Комплекты (этапы) не складываются: каждый — своя ветка.
+        kzh_model.write_pivot_sheet(pivot_sheet, kzh_model.pivot_groups(
+            [dict(values, **{kzh_model.PIVOT_KIT: kit})
+             for (_source, values), kit in zip(items, kits_of_items)],
+            titles=kzh_model.journal_titles(connection, journal_ids)))
     elif report_type in PIVOT_SUM:
         # У ВОР и СО сводная того же вида, что у книг комплекта: комплект ->
         # раздел -> пункты, колонка `Пункт` и исходный порядок строк.

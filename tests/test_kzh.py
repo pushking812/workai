@@ -89,14 +89,36 @@ SUB_TRACE_CANONICAL = [
     "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
     "КабельПровод|ПоПроекту|ДлинаМ",
 ]
+# Журналы СКС I этапа (ЕСТ-ПМ-80825-Р-1-СКС, 17.12): у блока «Кабель, провод» нет
+# уровня «по проекту» — марка и длина раньше оставались без роли.
+SKS_STAGE1_HEADER = [
+    "ОбозначениеКабеляПро",
+    "Трасса|Начало|Стойка", "Трасса|Начало|ПатчПанельКроПан", "Трасса|Начало|ПортПлинт",
+    "Трасса|Конец|Помещение", "Трасса|Конец|ПатчПанельРоз", "Трасса|Конец|ПортПлинт",
+    "УчастокТрассыКабПро",
+    "КабельПровод|Марка", "КабельПровод|КолЧислоИСечЖил", "КабельПровод|ДлинаМ",
+]
+SKS_STAGE1_CANONICAL = [
+    "ОбозначениеКабеляПро",
+    "Трасса|Начало", "Трасса|Начало", "Трасса|Начало",
+    "Трасса|Конец", "Трасса|Конец", "Трасса|Конец",
+    "УчастокТрассыКаб",
+    "КабельПровод|ПоПроекту|Марка", "КабельПровод|ПоПроекту|КолЧислоИСечЖил",
+    "КабельПровод|ПоПроекту|ДлинаМ",
+]
 
 
-def _add_cable(connection, name="kzh.doc", table_no=1, rows=None):
-    """Документ КЖ в БД: шапка журнала и строки с каноническими ролями."""
+def _add_cable(connection, name="kzh.doc", table_no=1, rows=None, title=""):
+    """Документ КЖ в БД: шапка журнала и строки с каноническими ролями.
+
+    `title` — наименование документа в штампе (`stamp_raw["values"]["документ"]`).
+    """
+    stamp_raw = ('{"values": {"документ": "%s", "стадия": "Р", "лист": "16.1"}}' % title
+                 if title else None)
     file_id = database.add_file(
         connection, "h_" + name, f"/x/{KIT_CODE}/ИЗМ0/{name}", name,
         {"doc_code": f"{KIT_CODE}.КЖ", "doc_type": "КЖ", "revision": "0",
-         "revision_date": "2026-05-20", "stamp_status": "OK"},
+         "revision_date": "2026-05-20", "stamp_status": "OK", "stamp_raw": stamp_raw},
     )
     documents_store.save_document_tables(connection, file_id, [{
         "table_no": table_no,
@@ -182,6 +204,7 @@ def test_order_is_cable_columns_only():
     (WRAPPED_HEADER, WRAPPED_CANONICAL),
     (TRASS_HEADER, TRASS_CANONICAL),
     (SUB_TRACE_HEADER, SUB_TRACE_CANONICAL),
+    (SKS_STAGE1_HEADER, SKS_STAGE1_CANONICAL),
 ])
 def test_parser_headers_map_to_known_roles(headers, expected):
     """Все шапки КЖ из 22 файлов разбираются без «заголовков без роли»."""
@@ -509,6 +532,87 @@ def test_kit_book_has_canonical_sheet(cable, tmp_path):
         assert pivot_sheet["A1"].fill.start_color.rgb.endswith("1F4E78")  # шапка как у сводных
         errors = workbook["Ошибки"]
         assert errors.cell(row=2, column=2).value == "Замечаний нет"
+    finally:
+        workbook.close()
+
+
+def test_pivot_journal_level_when_kit_has_several_journals():
+    """Несколько журналов в комплекте — журнал верхний уровень, подпись из штампа."""
+    columns = list(kzh.COLUMNS)
+    rows = [
+        ["маг.doc", 1, 1, "", "5009", "5009", "А", "Б", "", "FOC", "8", 10],
+        ["аб.doc", 1, 1, "", "5011", "5011", "А", "В", "", "LC1", "4x2", 5],
+        ["аб.doc", 1, 2, "", "5012", "5012", "А", "Г", "", "LC1", "4x2", 7],
+    ]
+    titles = {"маг.doc": "Кабельный журнал магистральный",
+              "аб.doc": "Кабельный журнал абонентский"}
+    groups = kzh.pivot_groups(rows, columns, titles=titles)
+    assert [(group["Имя"], group["Вид"]) for group in groups] == [
+        ("Кабельный журнал магистральный", kzh.PIVOT_JOURNAL_KIND),
+        ("Кабельный журнал абонентский", kzh.PIVOT_JOURNAL_KIND)]
+    assert [child["Имя"] for child in groups[1]["Дети"]] == ["LC1"]
+    assert groups[1]["Итог"] == [12.0, 2.0]
+    # без наименования в штампе — имя файла; одинаковые наименования не сливаются
+    same = kzh.pivot_groups(rows, columns, titles={"маг.doc": "КЖ", "аб.doc": "КЖ"})
+    assert [group["Имя"] for group in same] == ["маг.doc", "аб.doc"]
+    assert [group["Имя"] for group in kzh.pivot_groups(rows, columns)] == ["маг.doc", "аб.doc"]
+    # один журнал — уровня журнала нет
+    single = kzh.pivot_groups(rows[1:], columns, titles=titles)
+    assert [(group["Имя"], group["Вид"]) for group in single] == [("LC1", kzh.PIVOT_MARK_KIND)]
+
+
+def test_pivot_kit_level_keeps_stages_apart():
+    """Объединённая книга: комплекты (этапы) — отдельные ветки, внутри — журналы."""
+    rows = [
+        {"Комплект": "Р-1", "Документ": "маг1.doc", kzh.MARK_COLUMN: "FOC", kzh.LENGTH_COLUMN: 10},
+        {"Комплект": "Р-1", "Документ": "аб1.doc", kzh.MARK_COLUMN: "LC1", kzh.LENGTH_COLUMN: 5},
+        {"Комплект": "Р-2", "Документ": "маг2.doc", kzh.MARK_COLUMN: "FOC", kzh.LENGTH_COLUMN: 80},
+    ]
+    groups = kzh.pivot_groups(rows, titles={"маг1.doc": "Магистральный",
+                                            "аб1.doc": "Абонентский",
+                                            "маг2.doc": "Магистральный"})
+    assert [(group["Имя"], group["Вид"]) for group in groups] == [
+        ("Р-1", kzh.PIVOT_KIT_KIND), ("Р-2", kzh.PIVOT_KIT_KIND)]
+    assert [child["Имя"] for child in groups[0]["Дети"]] == ["Магистральный", "Абонентский"]
+    # во втором комплекте журнал один — сразу тип кабеля
+    assert [(child["Имя"], child["Вид"]) for child in groups[1]["Дети"]] == [
+        ("FOC", kzh.PIVOT_MARK_KIND)]
+    assert groups[1]["Итог"] == [80.0, 1.0]
+
+
+def test_kit_book_two_journals_pivot_and_stamp_metadata(tmp_path):
+    """Книга КЖ с двумя журналами: уровень журнала в `Сводной`, штамп в `Метаданных`."""
+    db = str(tmp_path / "t.db")
+    connection = database.init_db(db)
+    try:
+        first = _add_cable(connection, name="16. маг.doc", rows=[_cable_row(1, "5009")],
+                           title="СКС Кабельный журнал магистральный")
+        second = _add_cable(connection, name="17. аб.doc", rows=[_cable_row(1, "5011")],
+                            title="СКС Кабельный журнал абонентский")
+    finally:
+        connection.close()
+    groups = _run(db, lambda connection, ids: kit_rows.collect_groups(connection, ids)[0],
+                  [first, second])
+    books = kit_report.build_kit_reports(groups, out_dir=str(tmp_path / "kits"),
+                                         db_path=db, now=dt.datetime(2026, 5, 20, 12, 0, 0))
+    book = next(item for item in books if item["doc_type"] == "КЖ")
+    # одна версия в двух журналах: предупреждение с типом документа
+    assert [(item["doc_type"], len(item["files"])) for item in book["ambiguous_versions"]] == [
+        ("КЖ", 2)]
+    workbook = openpyxl.load_workbook(book["path"])
+    try:
+        pivot_sheet = workbook["Сводная"]
+        assert pivot_sheet["A2"].value == "СКС Кабельный журнал магистральный"
+        labels = [row[0] for row in pivot_sheet.iter_rows(min_row=2, values_only=True)]
+        assert "Итог по журналу СКС Кабельный журнал абонентский" in labels
+        meta = list(workbook["Метаданные"].iter_rows(values_only=True))
+        header = list(meta[0])
+        assert header[:5] == list(kit_report.META_HEADER)
+        assert header[5:] == list(kit_rows.STAMP_HEADER)
+        row = dict(zip(header, meta[1]))
+        assert row["Наименование документа"] == "СКС Кабельный журнал магистральный"
+        assert (row["Тип документа"], row["Стадия"], row["Лист"]) == ("КЖ", "Р", "16.1")
+        assert row["Изм."] == "0" and row["Статус штампа"] == "OK"
     finally:
         workbook.close()
 

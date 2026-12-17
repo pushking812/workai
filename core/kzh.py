@@ -82,6 +82,13 @@ PIVOT_HEADERS = ("Названия строк", "Длина, м", "Строк")
 # Вид узла сводной — подпись итога: «Итог по разделу …», «Итог по типу …».
 PIVOT_SECTION_KIND = "разделу"
 PIVOT_MARK_KIND = "типу"
+# Верхние уровни сводной: комплект (только в объединённой книге, если комплектов
+# несколько) и журнал (если в комплекте несколько журналов) — «Итог по журналу …».
+PIVOT_KIT_KIND = "комплекту"
+PIVOT_JOURNAL_KIND = "журналу"
+# Ключ комплекта в строке сводной (объединённая книга передаёт его словарём).
+PIVOT_KIT = "Комплект"
+DOCUMENT = "Документ"
 # Колонки сводной: тип кабеля — `…|Марка`, марка и жильность — `…|КолЧислоИСечЖил`.
 MARK_COLUMN = "КабельПровод|ПоПроекту|Марка"
 SECTION_COLUMN = "КабельПровод|ПоПроекту|КолЧислоИСечЖил"
@@ -291,30 +298,81 @@ def _place(values: Sequence[Any], names: Sequence[str]) -> str:
     return ""
 
 
-def pivot_groups(rows: Iterable[Any], columns: Sequence[str] | None = None) -> list[dict[str, Any]]:
-    """Сводная книги КЖ: раздел → тип кабеля → марка и жильность (длина, строки).
+def journal_titles(connection: Any, file_ids: Iterable[int]) -> dict[str, str]:
+    """Наименование журнала по имени файла: поле «документ» штампа.
+
+    «Структурированная кабельная система Кабельный журнал магистральный» — так
+    журнал назван в штампе; это подпись уровня журнала на листе `Сводная`. Если
+    штамп наименования не дал, остаётся имя файла (колонка `Документ`).
+    """
+    from core import kit_rows  # локальный импорт: `kit_rows` сам импортирует `kzh`
+
+    titles: dict[str, str] = {}
+    for file_id in dict.fromkeys(int(i) for i in file_ids or []):
+        document = database.get_file_by_id(connection, file_id) or {}
+        filename = document.get("filename") or ""
+        title = kit_rows.stamp_values(document).get("документ", "")
+        if filename:
+            titles[filename] = " ".join(title.split()) or filename
+    return titles
+
+
+def _journal_names(documents: Sequence[str], titles: Mapping[str, str]) -> dict[str, str]:
+    """Подписи журналов одного комплекта; одинаковые наименования — по имени файла."""
+    names = {document: titles.get(document) or document for document in documents}
+    counts: dict[str, int] = {}
+    for name in names.values():
+        counts[name] = counts.get(name, 0) + 1
+    return {document: (name if counts[name] == 1 else document)
+            for document, name in names.items()}
+
+
+def pivot_groups(rows: Iterable[Any], columns: Sequence[str] | None = None, *,
+                 titles: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """Сводная книги КЖ: [комплект →] [журнал →] раздел → тип кабеля → марка и жильность.
 
     Тип — значение колонки `…|Марка` (`ВВГнг(А)-LS`, `КПСЭСнг(А)-FRHF`), марка и
     жильность — `…|КолЧислоИСечЖил` (`3х2,5`, `1x2x0,5`); длины суммируются,
     строки считаются. `rows` — строки листа `Данные` словарями или списками с
     `columns` (для объединённой книги передаются словари). Раздел (колонка
-    `Раздел`) — верхний уровень, если он заполнен; строки без марки в сводную не
-    идут. Узлы дерева — как у `core.pivot.build_sections`: итоги считает
-    `core.pivot._finalize`.
+    `Раздел`) — уровень, если он заполнен; строки без марки в сводную не идут.
+
+    Верхние уровни. Комплект (`PIVOT_KIT` в строке — так его передаёт объединённая
+    книга) — уровень, если комплектов больше одного: журналы этапов не
+    складываются. Журнал (колонка `Документ`) — уровень, если в комплекте больше
+    одного журнала (магистральный и абонентский СКС); подпись — наименование из
+    штампа (`titles`, см. `journal_titles`), иначе имя файла. Узлы дерева — как у
+    `core.pivot.build_sections`: итоги считает `core.pivot._finalize`.
     """
     names = list(columns or [])
-    root = pivot.new_tree(PIVOT_SECTION_KIND)
+    titles = titles or {}
+    records: list[Mapping[str, Any]] = []
     for row in rows or []:
         if isinstance(row, Mapping):
-            values = row
+            records.append(row)
         elif names:
-            values = dict(zip(names, row))
-        else:
-            continue
+            records.append(dict(zip(names, row)))
+    documents: dict[str, list[str]] = {}
+    for values in records:
+        kit = str(values.get(PIVOT_KIT) or "")
+        listed = documents.setdefault(kit, [])
+        document = str(values.get(DOCUMENT) or "")
+        if document not in listed:
+            listed.append(document)
+    journals = {kit: _journal_names(listed, titles) for kit, listed in documents.items()}
+    with_kits = len(documents) > 1
+    root = pivot.new_tree(PIVOT_SECTION_KIND)
+    for values in records:
         mark = str(values.get(MARK_COLUMN) or "").strip()
         if not mark:
             continue
         node = root
+        kit = str(values.get(PIVOT_KIT) or "")
+        if with_kits:
+            node = pivot.child(node, kit or "без комплекта", PIVOT_KIT_KIND)
+        if len(journals[kit]) > 1:
+            node = pivot.child(node, journals[kit][str(values.get(DOCUMENT) or "")],
+                               PIVOT_JOURNAL_KIND)
         section = str(values.get(SECTION) or "").strip()
         if section:
             node = pivot.child(node, section, PIVOT_SECTION_KIND)

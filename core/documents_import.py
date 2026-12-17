@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
 from core import database, doc_types, documents_store, header_dictionary
@@ -135,6 +136,41 @@ def table_payload(
     return payload, unresolved
 
 
+# Сетевой диск (`X:` → `\\share\...`) иногда кратко не отвечает: Windows
+# отдаёт «Не найден сетевой путь» на файл, который через секунду читается.
+# Такие ошибки повторяются с паузами, остальные — сразу в error_message.
+NETWORK_WINERRORS = frozenset({
+    51,    # удалённый компьютер недоступен
+    53,    # не найден сетевой путь
+    59,    # непредвиденная сетевая ошибка
+    64,    # сетевое имя больше недоступно
+    67,    # не найдено сетевое имя
+    121,   # превышен таймаут семафора
+    1231,  # сетевое размещение недоступно
+})
+NETWORK_RETRY_DELAYS = (1.0, 3.0)
+_sleep = time.sleep
+
+
+def _is_network_error(exc: BaseException) -> bool:
+    return isinstance(exc, OSError) and getattr(exc, "winerror", None) in NETWORK_WINERRORS
+
+
+def _read_tables(path: str) -> tuple[list, list]:
+    """Таблицы документа с повтором при кратком сбое сетевого диска."""
+    for delay in (*NETWORK_RETRY_DELAYS, None):
+        try:
+            # `.doc` сначала конвертируется в `.docx` (кэш в `data/converted`).
+            source = read_doc_stamp_source(path, CONVERTED_DIR) if path else path
+            with numbering_fixed(source) as readable_path:
+                return extract_tables_with_lines(readable_path)
+        except OSError as exc:
+            if delay is None or not _is_network_error(exc):
+                raise
+            _sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     """Разбирает документ и пишет его таблицы в БД.
 
@@ -148,11 +184,12 @@ def store_document(document: dict[str, Any], connection: Any) -> dict[str, Any]:
     # ролью одна, и склейка не нужна (там же лежит вывод, сверяемый с PQ).
     merge_roles = document.get("doc_type") == doc_types.CABLE_LOG
     try:
-        # `.doc` сначала конвертируется в `.docx` (кэш в `data/converted`).
-        source = read_doc_stamp_source(path, CONVERTED_DIR) if path else path
-        with numbering_fixed(source) as readable_path:
-            tables, lines = extract_tables_with_lines(readable_path)
+        tables, lines = _read_tables(path)
     except Exception as exc:  # noqa: BLE001 — сообщение уходит в error_message
+        if _is_network_error(exc):
+            return {"tables": 0, "rows": 0, "unresolved": [],
+                    "message": ("сетевой диск не ответил за %d попытки (%s); файл не изменён, "
+                                "сохраните документ ещё раз" % (len(NETWORK_RETRY_DELAYS) + 1, exc))}
         return {"tables": 0, "rows": 0, "unresolved": [],
                 "message": f"не удалось прочитать документ: {exc}"}
 
